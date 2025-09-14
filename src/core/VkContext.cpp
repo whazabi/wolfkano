@@ -1,6 +1,9 @@
 #define VOLK_IMPLEMENTATION
 #include "VkContext.h"
 
+#include <string>
+#include <vector>
+
 #include "Utils.h"
 
 namespace whzcore {
