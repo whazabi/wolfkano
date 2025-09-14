@@ -27,3 +27,5 @@ FetchContent_MakeAvailable(glm)
 
 include_directories(${volk_SOURCE_DIR})
 include_directories(${glm_SOURCE_DIR})
+
+add_subdirectory(src/core)
