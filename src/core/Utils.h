@@ -1,12 +1,32 @@
 #pragma once
 
+#ifdef _WIN32
+#ifndef VK_USE_PLATFORM_WIN32_KHR
+#define VK_USE_PLATFORM_WIN32_KHR
+#endif
+#elif defined(__linux__)
+#ifndef VK_USE_PLATFORM_XLIB_KHR
+#define VK_USE_PLATFORM_XLIB_KHR
+#endif
+#endif
+
+#include <cassert>
 #include <iostream>
+#include <string>
+#include <unordered_set>
+#include <vector>
 
 #define VK_NO_PROTOTYPES
 #include <volk.h>
 
 #define GLM_ENABLE_EXPERIMENTAL
 #include <glm/glm.hpp>
+
+#define ASSERT(expr, msg) \
+  {                       \
+    void(msg);            \
+    assert(expr);         \
+  }
 
 #define VK_CHECK(func)                                                             \
   {                                                                                \
@@ -17,3 +37,9 @@
       assert(false);                                                               \
     }                                                                              \
   }
+
+namespace utils {
+std::unordered_set<std::string> filterExtensions(
+    std::vector<std::string> availableExtensions,
+    std::vector<std::string> requestedExtensions);
+}
