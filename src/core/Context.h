@@ -1,0 +1,133 @@
+#pragma once
+
+#include <any>
+#include <array>
+#include <memory>
+#include <string>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include "PhysicalDevice.h"
+#include "Swapchain.h"
+#include "Utils.h"
+
+namespace whzcore {
+
+class Swapchain;
+
+template <size_t CHAIN_SIZE = 10>
+class VkFeatureChain {
+ public:
+  VkFeatureChain() = default;
+  VkFeatureChain(const VkFeatureChain&) = delete;
+  VkFeatureChain& operator=(const VkFeatureChain&) = delete;
+  VkFeatureChain(VkFeatureChain&&) noexcept = default;
+  VkFeatureChain& operator=(VkFeatureChain&&) noexcept = default;
+
+  auto& push_back(auto nextChainStruct) {
+    ASSERT(_currentIdx < CHAIN_SIZE, "Chain is full");
+    _data[_currentIdx] = nextChainStruct;
+
+    auto& next = std::any_cast<decltype(nextChainStruct)&>(_data[_currentIdx]);
+
+    next.pNext = std::exchange(_firstNext, &next);
+    ++_currentIdx;
+
+    return next;
+  }
+
+  [[nodiscard]] void* firstNextPtr() const { return _firstNext; };
+
+ private:
+  std::array<std::any, CHAIN_SIZE> _data;
+  VkBaseInStructure* _root = nullptr;
+  int _currentIdx = 0;
+  void* _firstNext = VK_NULL_HANDLE;
+};
+
+class Context final {
+ public:
+  Context(const Context&) = delete;
+  Context& operator=(const Context&) = delete;
+  Context(Context&&) noexcept = default;
+  Context& operator=(Context&&) noexcept = default;
+
+  explicit Context(void* window, const std::vector<std::string>& requestedLayers,
+                   const std::vector<std::string>& requestedInstanceExts,
+                   const std::vector<std::string>& requestedDeviceExts,
+                   VkQueueFlags requestedQueueTypes, const std::string& name);
+
+  ~Context();
+
+  static bool _enableMultiViewFlag;
+  static void enableMultiView();
+
+  static bool isMultiviewEnabled();
+
+  static void enableFragmentDensityMapFeatures();
+
+  static void enableFragmentDensityMapOffsetFeatures();
+
+  void createSwapchain(VkFormat format, VkColorSpaceKHR colorSpace,
+                       VkPresentModeKHR presentMode, const VkExtent2D& extent);
+
+  VkDevice device() const { return _device; }
+  const PhysicalDevice& physicalDevice() const { return _physicalDevice; }
+  Swapchain* swapchain() const;
+
+  template <typename T>
+  void setVkObjectname(T handle, VkObjectType type, const std::string& name) const {
+    (void)handle;
+    (void)type;
+    (void)name;
+  }
+
+ private:
+  [[nodiscard]] static std::vector<std::string> enumerateInstanceLayers(
+      bool print = false);
+
+  [[nodiscard]] std::vector<std::string> enumerateInstanceExtensions(bool print = false);
+
+  [[nodiscard]] std::vector<PhysicalDevice> enumerateRenderDevices(
+      const std::vector<std::string>& requestedExts, bool print = false) const;
+
+  [[nodiscard]] PhysicalDevice chooseRenderDevice(
+      std::vector<PhysicalDevice>&& devices,
+      const std::vector<std::string>& requestedExts) const;
+
+  const VkApplicationInfo _applicationInfo = {
+      .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
+      .pApplicationName = "Whazabi Engine",
+      .applicationVersion = VK_MAKE_VERSION(0, 0, 1),
+      .apiVersion = VK_API_VERSION_1_4,
+  };
+  VkInstance _instance = VK_NULL_HANDLE;
+  PhysicalDevice _physicalDevice;
+  VkDevice _device = VK_NULL_HANDLE;
+  VkSurfaceKHR _surface = VK_NULL_HANDLE;
+
+  VkQueue _presentQueue = VK_NULL_HANDLE;
+  std::vector<VkQueue> _gfxQueues;
+  std::vector<VkQueue> _compQueues;
+  std::vector<VkQueue> _transferQueues;
+  std::vector<VkQueue> _sparseQueues;
+
+  std::unique_ptr<Swapchain> _swapchain;
+  std::unordered_set<std::string> _enabledLayers;
+  std::unordered_set<std::string> _enabledInstanceExtensions;
+
+  static VkPhysicalDeviceFeatures _physicalDeviceFeatures;
+  static VkPhysicalDeviceVulkan11Features _enable11Features;
+  static VkPhysicalDeviceVulkan12Features _enable12Features;
+  static VkPhysicalDeviceVulkan13Features _enable13Features;
+
+  static VkPhysicalDeviceAccelerationStructureFeaturesKHR _accelStructFeatures;
+  static VkPhysicalDeviceRayTracingPipelineFeaturesKHR _rayTracingPipelineFeatures;
+  static VkPhysicalDeviceRayQueryFeaturesKHR _rayQueryFeatures;
+  static VkPhysicalDeviceMultiviewFeatures _multiviewFeatures;
+  static VkPhysicalDeviceFragmentDensityMapFeaturesEXT _fragmentDensityMapFeatures;
+  static VkPhysicalDeviceFragmentDensityMapOffsetFeaturesQCOM
+      _fragmentDensityMapOffsetFeatures;
+};
+}  // namespace whzcore

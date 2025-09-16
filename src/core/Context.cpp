@@ -1,0 +1,403 @@
+#define VOLK_IMPLEMENTATION
+#include "Context.h"
+
+#ifdef VK_USE_PLATFORM_XLIB_KHR
+#include <X11/Xlib.h>
+#endif
+
+#include <algorithm>
+#include <functional>
+#include <iostream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+#include "Utils.h"
+
+constexpr bool DEBUG_SHADER_PRINTF_CALLBACK = false;
+
+namespace whzcore {
+
+VkPhysicalDeviceFeatures Context::_physicalDeviceFeatures = {
+    .independentBlend = VK_TRUE,
+    .vertexPipelineStoresAndAtomics = VK_TRUE,
+    .fragmentStoresAndAtomics = VK_TRUE,
+};
+
+VkPhysicalDeviceVulkan11Features Context::_enable11Features = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
+};
+
+VkPhysicalDeviceVulkan12Features Context::_enable12Features = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+};
+
+VkPhysicalDeviceVulkan13Features Context::_enable13Features = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+};
+
+VkPhysicalDeviceAccelerationStructureFeaturesKHR Context::_accelStructFeatures = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
+};
+
+VkPhysicalDeviceMultiviewFeatures Context::_multiviewFeatures = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES,
+};
+
+VkPhysicalDeviceFragmentDensityMapFeaturesEXT Context::_fragmentDensityMapFeatures = {
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_FEATURES_EXT,
+};
+
+VkPhysicalDeviceFragmentDensityMapOffsetFeaturesQCOM
+    Context::_fragmentDensityMapOffsetFeatures = {
+        .sType =
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_OFFSET_FEATURES_QCOM,
+};
+
+Context::Context(void* window, const std::vector<std::string>& requestedLayers,
+                 const std::vector<std::string>& requestedInstanceExts,
+                 const std::vector<std::string>& requestedDeviceExts,
+                 VkQueueFlags requestedQueueTypes, const std::string& name) {
+  VK_CHECK(volkInitialize());
+
+  _enabledLayers = utils::filterExtensions(enumerateInstanceLayers(), requestedLayers);
+  _enabledInstanceExtensions =
+      utils::filterExtensions(enumerateInstanceExtensions(), requestedInstanceExts);
+
+  // Transform lists of extensions from std::string to const char*
+  std::vector<const char*> instanceLayers(_enabledLayers.size());
+  std::transform(_enabledLayers.begin(), _enabledLayers.end(), instanceLayers.begin(),
+                 std::mem_fn(&std::string::c_str));
+
+  std::vector<const char*> instanceExtensions(_enabledInstanceExtensions.size());
+  std::transform(_enabledInstanceExtensions.begin(), _enabledInstanceExtensions.end(),
+                 instanceExtensions.begin(), std::mem_fn(&std::string::c_str));
+
+  // Create the instance
+  std::vector<VkValidationFeatureEnableEXT> validationFeaturesEnabled;
+#if defined(VK_EXT_layer_settings)
+  if constexpr (!DEBUG_SHADER_PRINTF_CALLBACK) {
+    validationFeaturesEnabled.push_back(VK_VALIDATION_FEATURE_ENABLE_GPU_ASSISTED_EXT);
+  } else {
+    validationFeaturesEnabled.push_back(VK_VALIDATION_FEATURE_ENABLE_DEBUG_PRINTF_EXT);
+  }
+
+  const std::string layer_name = "VK_LAYER_KHRONOS_validation";
+  const std::array<const char*, 1> setting_debug_action = {"VK_DEBUG_ACTION_BREAK"};
+  const std::array<const char*, 1> setting_gpu_based_action = {"GPU_BASED_DEBUG_PRINTF"};
+  const std::array<VkBool32, 1> setting_printf_to_stdout = {VK_TRUE};
+  const std::array<VkBool32, 1> setting_printf_verbose = {VK_TRUE};
+  const std::array<VkLayerSettingEXT, 4> layer_settings = {
+      VkLayerSettingEXT{
+          .pLayerName = layer_name.c_str(),
+          .pSettingName = "debug_action",
+          .type = VK_LAYER_SETTING_TYPE_STRING_EXT,
+          .valueCount = 1,
+          .pValues = setting_debug_action.data(),
+      },
+      VkLayerSettingEXT{
+          .pLayerName = layer_name.c_str(),
+          .pSettingName = "validate_gpu_based",
+          .type = VK_LAYER_SETTING_TYPE_STRING_EXT,
+          .valueCount = 1,
+          .pValues = setting_gpu_based_action.data(),
+      },
+      VkLayerSettingEXT{
+          .pLayerName = layer_name.c_str(),
+          .pSettingName = "printf_to_stdout",
+          .type = VK_LAYER_SETTING_TYPE_BOOL32_EXT,
+          .valueCount = 1,
+          .pValues = setting_printf_to_stdout.data(),
+      },
+      VkLayerSettingEXT{
+          .pLayerName = layer_name.c_str(),
+          .pSettingName = "printf_verbose",
+          .type = VK_LAYER_SETTING_TYPE_BOOL32_EXT,
+          .valueCount = 1,
+          .pValues = setting_printf_verbose.data(),
+      },
+  };
+
+  const VkLayerSettingsCreateInfoEXT layer_settings_create_info = {
+      .sType = VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT,
+      .pNext = nullptr,
+      .settingCount = static_cast<uint32_t>(layer_settings.size()),
+      .pSettings = layer_settings.data(),
+  };
+#endif
+
+  const VkValidationFeaturesEXT features = {
+      .sType = VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT,
+#if defined(VK_EXT_layer_settings)
+      .pNext = DEBUG_SHADER_PRINTF_CALLBACK ? &layer_settings_create_info : nullptr,
+#endif
+      .enabledValidationFeatureCount =
+          static_cast<uint32_t>(validationFeaturesEnabled.size()),
+      .pEnabledValidationFeatures = validationFeaturesEnabled.data(),
+  };
+
+  const VkInstanceCreateInfo instanceInfo = {
+      .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+      .pNext = &features,
+      .pApplicationInfo = &_applicationInfo,
+      .enabledLayerCount = static_cast<uint32_t>(instanceLayers.size()),
+      .ppEnabledLayerNames = instanceLayers.data(),
+      .enabledExtensionCount = static_cast<uint32_t>(instanceExtensions.size()),
+      .ppEnabledExtensionNames = instanceExtensions.data(),
+  };
+  VK_CHECK(vkCreateInstance(&instanceInfo, nullptr, &_instance));
+
+  // Initialize volk
+  volkLoadInstance(_instance);
+
+// Surface
+#if defined(VK_USE_PLATFORM_WIN32_KHR) && defined(VK_KHR_win32_surface)
+  if (_enabledInstanceExtensions.contains(VK_KHR_WIN32_SURFACE_EXTENSION_NAME)) {
+    if (window != nullptr) {
+      const VkWin32SurfaceCreateInfoKHR surfaceCreateInfo = {
+          .sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR,
+          .hinstance = GetModuleHandle(nullptr),
+          .hwnd = reinterpret_cast<HWND>(window),
+      };
+      VK_CHECK(
+          vkCreateWin32SurfaceKHR(_instance, &surfaceCreateInfo, nullptr, &_surface));
+    }
+  }
+#elif defined(VK_USE_PLATFORM_XLIB_KHR) && defined(VK_KHR_xlib_surface)
+  if (_enabledInstanceExtensions.contains(VK_KHR_XLIB_SURFACE_EXTENSION_NAME)) {
+    if (window != nullptr) {
+      const VkXlibSurfaceCreateInfoKHR surfaceCreateInfo = {
+          .sType = VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR,
+          .dpy = XOpenDisplay(nullptr),
+          .window = reinterpret_cast<Window>(window),
+      };
+      VK_CHECK(vkCreateXlibSurfaceKHR(_instance, &surfaceCreateInfo, nullptr, &_surface));
+    }
+  }
+#endif
+
+  // Find physical devices
+  _physicalDevice = chooseRenderDevice(enumerateRenderDevices(requestedDeviceExts),
+                                       requestedDeviceExts);
+  _physicalDevice.reserveQueues(requestedQueueTypes | VK_QUEUE_GRAPHICS_BIT, _surface);
+
+  // Create device
+  std::vector<const char*> deviceExts(_physicalDevice.enabledExtensions().size());
+  std::transform(_physicalDevice.enabledExtensions().begin(),
+                 _physicalDevice.enabledExtensions().end(), deviceExts.begin(),
+                 std::mem_fn(&std::string::c_str));
+
+  const auto famIdxs = _physicalDevice.queueFamilyIdxAndCount();
+
+  std::vector<VkDeviceQueueCreateInfo> queueCreateInfos;
+  std::vector<std::vector<float>> famPriorities(famIdxs.size());
+  for (size_t idx = 0; const auto& [queueFamIdx, queueCount] : famIdxs) {
+    famPriorities[idx] = std::vector<float>(queueCount, 1.0f);
+    queueCreateInfos.emplace_back(VkDeviceQueueCreateInfo{
+        .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+        .queueFamilyIndex = queueFamIdx,
+        .queueCount = queueCount,
+        .pQueuePriorities = famPriorities[idx].data(),
+    });
+    ++idx;
+  }
+
+  const VkPhysicalDeviceFeatures2 deviceFeatures = {
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+      .features = _physicalDeviceFeatures,
+  };
+
+  VkFeatureChain<> featureChain;
+
+  featureChain.push_back(deviceFeatures);
+  featureChain.push_back(_enable11Features);
+  featureChain.push_back(_enable12Features);
+  featureChain.push_back(_enable13Features);
+
+  if (_physicalDevice.isMultiviewSupported() && _enableMultiViewFlag) {
+    _enable11Features.multiview = VK_TRUE;
+  }
+
+  if (_physicalDevice.isFragmentDensityMapSupported()) {
+    featureChain.push_back(_fragmentDensityMapFeatures);
+  }
+
+  if (_physicalDevice.isFragmentDensityMapOffsetSupported()) {
+    featureChain.push_back(_fragmentDensityMapOffsetFeatures);
+  }
+
+  const VkDeviceCreateInfo createInfo = {
+      .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+      .pNext = featureChain.firstNextPtr(),
+      .queueCreateInfoCount = static_cast<uint32_t>(queueCreateInfos.size()),
+      .pQueueCreateInfos = queueCreateInfos.data(),
+      .enabledLayerCount = static_cast<uint32_t>(instanceLayers.size()),
+      .ppEnabledLayerNames = instanceLayers.data(),
+      .enabledExtensionCount = static_cast<uint32_t>(deviceExts.size()),
+      .ppEnabledExtensionNames = deviceExts.data(),
+  };
+  VK_CHECK(
+      vkCreateDevice(_physicalDevice.vkPhysicalDevice(), &createInfo, nullptr, &_device));
+  setVkObjectname(_device, VK_OBJECT_TYPE_DEVICE, "Device");
+
+  if (_physicalDevice.graphicsFamilyIndex().has_value()) {
+    if (_physicalDevice.graphicsFamilyCount() > 0) {
+      _gfxQueues.resize(_physicalDevice.graphicsFamilyCount(), VK_NULL_HANDLE);
+
+      for (int i = 0; i < _gfxQueues.size(); ++i) {
+        vkGetDeviceQueue(_device, _physicalDevice.graphicsFamilyIndex().value(),
+                         uint32_t(i), &_gfxQueues[i]);
+      }
+    }
+  }
+  if (_physicalDevice.computeFamilyIndex().has_value()) {
+    if (_physicalDevice.computeFamilyCount() > 0) {
+      _compQueues.resize(_physicalDevice.computeFamilyCount(), VK_NULL_HANDLE);
+
+      for (int i = 0; i < _compQueues.size(); ++i) {
+        vkGetDeviceQueue(_device, _physicalDevice.computeFamilyIndex().value(),
+                         uint32_t(i), &_compQueues[i]);
+      }
+    }
+  }
+  if (_physicalDevice.transferFamilyIndex().has_value()) {
+    if (_physicalDevice.transferFamilyCount() > 0) {
+      _transferQueues.resize(_physicalDevice.transferFamilyCount(), VK_NULL_HANDLE);
+
+      for (int i = 0; i < _transferQueues.size(); ++i) {
+        vkGetDeviceQueue(_device, _physicalDevice.transferFamilyIndex().value(),
+                         uint32_t(i), &_transferQueues[i]);
+      }
+    }
+  }
+  if (_physicalDevice.sparseFamilyIndex().has_value()) {
+    if (_physicalDevice.sparseFamilyCount() > 0) {
+      _sparseQueues.resize(_physicalDevice.sparseFamilyCount(), VK_NULL_HANDLE);
+
+      for (int i = 0; i < _sparseQueues.size(); ++i) {
+        vkGetDeviceQueue(_device, _physicalDevice.sparseFamilyIndex().value(),
+                         uint32_t(i), &_sparseQueues[i]);
+      }
+    }
+  }
+  if (_physicalDevice.presentationFamilyIndex().has_value()) {
+    vkGetDeviceQueue(_device, _physicalDevice.presentationFamilyIndex().value(), 0,
+                     &_presentQueue);
+  }
+
+  // Initialize device
+  volkLoadDevice(_device);
+
+  // TODO HIER GEHTS WEITER
+}
+
+Context::~Context() {
+  vkDeviceWaitIdle(_device);
+  _swapchain.reset();
+  vmaDestroyAllocator(_allocator);
+  vkDestroyDevice(_device, nullptr);
+  if (_surface != VK_NULL_HANDLE) {
+    vkDestroySurfaceKHR(_instance, _surface, nullptr);
+  }
+  vkDestroyInstance(_instance, nullptr);
+}
+
+void Context::enableMultiView() { _enableMultiViewFlag = true; }
+
+bool Context::isMultiviewEnabled() { return _enableMultiViewFlag; }
+
+void Context::enableFragmentDensityMapFeatures() {
+  _fragmentDensityMapFeatures.fragmentDensityMap = VK_TRUE;
+}
+
+void Context::enableFragmentDensityMapOffsetFeatures() {
+  _fragmentDensityMapOffsetFeatures.fragmentDensityMapOffset = VK_TRUE;
+}
+
+void Context::createSwapchain(VkFormat format, VkColorSpaceKHR colorSpace,
+                              VkPresentModeKHR presentMode, const VkExtent2D& extent) {
+  ASSERT(_surface != VK_NULL_HANDLE, "Surface is null");
+  _swapchain =
+      std::make_unique<Swapchain>(*this, _physicalDevice, _surface, _presentQueue, format,
+                                  colorSpace, presentMode, extent);
+}
+
+Swapchain* Context::swapchain() const { return _swapchain.get(); }
+
+std::vector<std::string> Context::enumerateInstanceLayers(bool print) {
+  uint32_t layerCount{0};
+  VK_CHECK(vkEnumerateInstanceLayerProperties(&layerCount, nullptr));
+  std::vector<VkLayerProperties> layers(layerCount);
+  VK_CHECK(vkEnumerateInstanceLayerProperties(&layerCount, layers.data()));
+
+  std::vector<std::string> layerNames;
+  std::transform(
+      layers.begin(), layers.end(), std::back_inserter(layerNames),
+      [](const VkLayerProperties& props) { return std::string(props.layerName); });
+
+  if (print) {
+    std::cerr << "Found " << layerCount << " available layers:" << std::endl;
+    for (const auto& layerName : layerNames) {
+      std::cerr << "\t " << layerName << std::endl;
+    }
+  }
+
+  return layerNames;
+}
+
+std::vector<std::string> Context::enumerateInstanceExtensions(bool print) {
+  uint32_t extensionCount{0};
+  vkEnumerateInstanceExtensionProperties(nullptr, &extensionCount, nullptr);
+  std::vector<VkExtensionProperties> extensions(extensionCount);
+  vkEnumerateInstanceExtensionProperties(nullptr, &extensionCount, extensions.data());
+
+  std::vector<std::string> extensionNames;
+  std::transform(extensions.begin(), extensions.end(), std::back_inserter(extensionNames),
+                 [](const VkExtensionProperties& props) { return props.extensionName; });
+
+  if (print) {
+    std::cerr << "Found " << extensionCount << " available extensions:" << std::endl;
+    for (const auto& extensionName : extensionNames) {
+      std::cerr << "\t " << extensionName << std::endl;
+    }
+  }
+
+  return extensionNames;
+}
+
+std::vector<PhysicalDevice> Context::enumerateRenderDevices(
+    const std::vector<std::string>& requestedExts, bool print) const {
+  uint32_t deviceCount{0};
+  VK_CHECK(vkEnumeratePhysicalDevices(_instance, &deviceCount, nullptr));
+  ASSERT(deviceCount > 0, "No physical devices found");
+  std::vector<VkPhysicalDevice> devices(deviceCount);
+  VK_CHECK(vkEnumeratePhysicalDevices(_instance, &deviceCount, devices.data()));
+
+  if (print) {
+    std::cerr << "Found " << deviceCount << " physical devices:" << std::endl;
+  }
+  std::vector<PhysicalDevice> physicalDevices;
+  for (const auto& device : devices) {
+    physicalDevices.emplace_back(PhysicalDevice(device, _surface, requestedExts, print));
+  }
+  return physicalDevices;
+}
+
+PhysicalDevice Context::chooseRenderDevice(
+    std::vector<PhysicalDevice>&& devices,
+    const std::vector<std::string>& deviceExts) const {
+  (void)deviceExts;
+  ASSERT(!devices.empty(), "No devices available");
+
+  for (const auto& device : devices) {
+    std::string deviceName(device.properties().properties.deviceName);
+    const auto result = deviceName.find("NVIDIA");
+    if (result != std::string::npos) {
+      return device;
+    }
+  }
+
+  return devices[0];
+}
+
+}  // namespace whzcore
