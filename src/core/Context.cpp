@@ -345,8 +345,15 @@ void Context::endDebugUtilsLabel(VkCommandBuffer cmdBuffer) const {
 #endif
 }
 
+std::vector<std::string> Context::enumerateInstanceLayers(bool print) {
+  uint32_t numInstanceLayers = 0;
+  VK_CHECK(vkEnumerateInstanceLayerProperties(&numInstanceLayers, nullptr));
+  std::vector<VkLayerProperties> instanceLayers(numInstanceLayers);
+  VK_CHECK(vkEnumerateInstanceLayerProperties(&numInstanceLayers, instanceLayers.data()));
+}
+
 std::vector<std::string> Context::enumerateInstanceExtensions(bool print) {
-  uint32_t extensionCount{0};
+  uint32_t extensionCount = 0;
   vkEnumerateInstanceExtensionProperties(nullptr, &extensionCount, nullptr);
   std::vector<VkExtensionProperties> extensions(extensionCount);
   vkEnumerateInstanceExtensionProperties(nullptr, &extensionCount, extensions.data());
