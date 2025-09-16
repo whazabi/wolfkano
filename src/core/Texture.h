@@ -32,7 +32,7 @@ class Texture final {
 
   VkFormat vkFormat() const { return _format; }
 
-  VkImageView vkImageView() const { return _imageView; }
+  VkImageView vkImageView(uint32_t mipLevel = UINT32_MAX);
 
   VkImage vkImage() const { return _image; }
 
@@ -62,13 +62,13 @@ class Texture final {
 
   uint32_t pixelSizeInBytes() const;
 
-  uint32_t numMipLevels() const;
+  uint32_t numMipLevels() const { return _mipLevels; }
 
   void generateMipMaps(VkCommandBuffer cmdBuffer);
 
   std::vector<std::shared_ptr<VkImageView>> generateViewForMips();
 
-  VkSampleCountFlagBits VkSampleCount() const;
+  VkSampleCountFlagBits VkSampleCount() const { return _msaaSamples; }
 
  private:
   uint32_t getMipLevelsCount(uint32_t texWidth, uint32_t texHeight) const;

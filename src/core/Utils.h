@@ -42,4 +42,7 @@ namespace utils {
 std::unordered_set<std::string> filterExtensions(
     std::vector<std::string> availableExtensions,
     std::vector<std::string> requestedExtensions);
+
+VkImageViewType imageTypeToImageViewType(VkImageType imageType, VkImageCreateFlags flags,
+                                         bool multiview);
 }
