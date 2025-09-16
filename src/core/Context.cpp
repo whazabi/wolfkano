@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "Utils.h"
+#include "vk_mem_alloc.h"
 
 constexpr bool DEBUG_SHADER_PRINTF_CALLBACK = false;
 

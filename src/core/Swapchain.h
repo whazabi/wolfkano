@@ -18,7 +18,7 @@ class Swapchain {
   explicit Swapchain() = default;
   explicit Swapchain(const Context& context, const PhysicalDevice& physicalDevice,
                      VkSurfaceKHR surface, VkQueue presentQueue, VkFormat imageFormat,
-                     VkColorspaceKHR imageColorSpace, VkPresentModeKHR presentMode,
+                     VkColorSpaceKHR imageColorSpace, VkPresentModeKHR presentMode,
                      VkExtent2D extent, const std::string& name = "");
 
   ~Swapchain();

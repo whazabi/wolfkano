@@ -18,6 +18,13 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(volk)
 
 FetchContent_Declare(
+        vma
+        GIT_REPOSITORY https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git
+        GIT_TAG v3.3.0
+)
+FetchContent_MakeAvailable(vma)
+
+FetchContent_Declare(
     glm
     GIT_REPOSITORY https://github.com/g-truc/glm.git
     GIT_TAG 1.0.1
@@ -27,5 +34,6 @@ FetchContent_MakeAvailable(glm)
 
 include_directories(${volk_SOURCE_DIR})
 include_directories(${glm_SOURCE_DIR})
+include_directories(${vma_SOURCE_DIR}/include)
 
 add_subdirectory(src/core)
