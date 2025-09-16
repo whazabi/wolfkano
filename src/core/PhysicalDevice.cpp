@@ -1,11 +1,11 @@
+#include "PhysicalDevice.h"
+
 #include <algorithm>
 #include <iostream>
 #include <iterator>
 #include <set>
 #include <string>
 #include <vector>
-
-#include "PhysicalDevice.h"
 
 namespace whzcore {
 

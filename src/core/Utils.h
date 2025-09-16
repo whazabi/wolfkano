@@ -45,4 +45,5 @@ std::unordered_set<std::string> filterExtensions(
 
 VkImageViewType imageTypeToImageViewType(VkImageType imageType, VkImageCreateFlags flags,
                                          bool multiview);
+uint32_t bytesPerPixel(VkFormat format);
 }

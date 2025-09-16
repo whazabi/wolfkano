@@ -9,6 +9,8 @@
 
 namespace whzcore {
 
+class Context;
+
 class Buffer final {
  public:
   Buffer(const Buffer&) = delete;
@@ -18,14 +20,14 @@ class Buffer final {
 
   explicit Buffer(const Context* ctx, VmaAllocator vmaAllocator, VkDeviceSize size,
                   VkBufferUsageFlags usage, Buffer* actualBuffer,
-                  const std::string* name = "");
+                  const std::string& name = "");
   explicit Buffer(const Context* ctx, VmaAllocator vmaAllocator,
                   const VkBufferCreateInfo& createInfo,
-                  const VmaAllocationCreateInfo& allocInfo, const std::string name = "");
+                  const VmaAllocationCreateInfo& allocInfo, const std::string& name = "");
 
   ~Buffer();
 
-  VkDeviceSize size() const;
+  VkDeviceSize size() const { return _size; }
   void upload(VkDeviceSize offset = 0) const;
 
   void upload(VkDeviceSize offset, VkDeviceSize size) const;

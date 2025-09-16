@@ -6,6 +6,7 @@
 
 #include "Context.h"
 #include "PhysicalDevice.h"
+#include "Texture.h"
 #include "Utils.h"
 
 namespace whzcore {
@@ -15,9 +16,9 @@ Swapchain::Swapchain(const Context& context, const PhysicalDevice& physicalDevic
                      VkExtent2D extent, const std::string& name)
     : _device{context.device()}, _presentQueue{presentQueue}, _extent{extent} {
   const uint32_t imgCount =
-      std::clamp(physicalDevice.surfaceCapabilities().minImgCount + 1,
-                 physicalDevice.surfaceCapabilities().minImgCount,
-                 physicalDevice.surfaceCapabilities().maxImgCount);
+      std::clamp(physicalDevice.surfaceCapabilities().minImageCount + 1,
+                 physicalDevice.surfaceCapabilities().minImageCount,
+                 physicalDevice.surfaceCapabilities().maxImageCount);
 
   const auto presentFamIdx = physicalDevice.presentationFamilyIndex();
   ASSERT(presentFamIdx.has_value(), "Physical device does not support presentation");
@@ -59,7 +60,7 @@ Swapchain::Swapchain(const Context& context, const PhysicalDevice& physicalDevic
       .flags = VK_FENCE_CREATE_SIGNALED_BIT,
   };
 
-  VK_CHECK(vkCreateFence(_device, &fenceInfo, nullptr, &_fence));
+  VK_CHECK(vkCreateFence(_device, &fenceInfo, nullptr, &_acquireFence));
 }
 
 Swapchain::~Swapchain() {
@@ -73,7 +74,7 @@ Swapchain::~Swapchain() {
 std::shared_ptr<Texture> Swapchain::acquireImage() {
   VK_CHECK(vkWaitForFences(_device, 1, &_acquireFence, VK_TRUE, UINT64_MAX));
   VK_CHECK(vkResetFences(_device, 1, &_acquireFence));
-  VK_CHECK(vkAcquireNextImageKHR(_device, _swapchain, UINT64_MAX, _imgAvailables,
+  VK_CHECK(vkAcquireNextImageKHR(_device, _swapchain, UINT64_MAX, _imgAvailable,
                                  _acquireFence, &_imgIdx));
   return _images[_imgIdx];
 }

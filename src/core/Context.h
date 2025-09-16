@@ -2,6 +2,7 @@
 
 #include <any>
 #include <array>
+#include <glm/glm.hpp>
 #include <memory>
 #include <string>
 #include <unordered_set>
@@ -11,6 +12,7 @@
 #include "PhysicalDevice.h"
 #include "Swapchain.h"
 #include "Utils.h"
+#include "vk_mem_alloc.h"
 
 namespace whzcore {
 
@@ -74,14 +76,22 @@ class Context final {
 
   VkDevice device() const { return _device; }
   const PhysicalDevice& physicalDevice() const { return _physicalDevice; }
+
+  [[nodiscard]] inline VmaAllocator memoryAllocator() const { return _allocator; }
+
   Swapchain* swapchain() const;
 
   template <typename T>
-  void setVkObjectname(T handle, VkObjectType type, const std::string& name) const {
+  void setVkObjectName(T handle, VkObjectType type, const std::string& name) const {
     (void)handle;
     (void)type;
     (void)name;
   }
+
+  void beginDebugUtilsLabel(VkCommandBuffer cmdBuffer, const std::string& name,
+                            const glm::vec4& color) const;
+
+  void endDebugUtilsLabel(VkCommandBuffer comdBuffer) const;
 
  private:
   [[nodiscard]] static std::vector<std::string> enumerateInstanceLayers(
@@ -105,6 +115,7 @@ class Context final {
   VkInstance _instance = VK_NULL_HANDLE;
   PhysicalDevice _physicalDevice;
   VkDevice _device = VK_NULL_HANDLE;
+  VmaAllocator _allocator = nullptr;
   VkSurfaceKHR _surface = VK_NULL_HANDLE;
 
   VkQueue _presentQueue = VK_NULL_HANDLE;

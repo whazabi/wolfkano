@@ -5,6 +5,7 @@
 
 #include "Context.h"
 #include "PhysicalDevice.h"
+#include "Texture.h"
 #include "Utils.h"
 
 namespace whzcore {

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <glm/glm.hpp>
 #include <iostream>
 #include <iterator>
 #include <string>
@@ -239,7 +240,7 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
   };
   VK_CHECK(
       vkCreateDevice(_physicalDevice.vkPhysicalDevice(), &createInfo, nullptr, &_device));
-  setVkObjectname(_device, VK_OBJECT_TYPE_DEVICE, "Device");
+  setVkObjectName(_device, VK_OBJECT_TYPE_DEVICE, "Device");
 
   if (_physicalDevice.graphicsFamilyIndex().has_value()) {
     if (_physicalDevice.graphicsFamilyCount() > 0) {
@@ -325,25 +326,23 @@ void Context::createSwapchain(VkFormat format, VkColorSpaceKHR colorSpace,
 
 Swapchain* Context::swapchain() const { return _swapchain.get(); }
 
-std::vector<std::string> Context::enumerateInstanceLayers(bool print) {
-  uint32_t layerCount{0};
-  VK_CHECK(vkEnumerateInstanceLayerProperties(&layerCount, nullptr));
-  std::vector<VkLayerProperties> layers(layerCount);
-  VK_CHECK(vkEnumerateInstanceLayerProperties(&layerCount, layers.data()));
+void Context::beginDebugUtilsLabel(VkCommandBuffer cmdBuffer, const std::string& name,
+                                   const glm::vec4& color) const {
+#if defined(VK_EXT_debug_utils) && defined(_WIN32)
+  VkDebugUtilsLabelEXT utilsLabelInfo = {
+      .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT,
+      .pLabelName = name.c_str(),
+  };
+  memcpy(utilsLabelInfo.color, &color[0], sizeof(float) * 4);
+  vkCmdBeginDebugUtilsLabelEXT(cmdBuffer, &utilsLabelInfo);
 
-  std::vector<std::string> layerNames;
-  std::transform(
-      layers.begin(), layers.end(), std::back_inserter(layerNames),
-      [](const VkLayerProperties& props) { return std::string(props.layerName); });
+#endif
+}
 
-  if (print) {
-    std::cerr << "Found " << layerCount << " available layers:" << std::endl;
-    for (const auto& layerName : layerNames) {
-      std::cerr << "\t " << layerName << std::endl;
-    }
-  }
-
-  return layerNames;
+void Context::endDebugUtilsLabel(VkCommandBuffer cmdBuffer) const {
+#if defined(VK_EXT_debug_utils) && defined(_WIN32)
+  vkCmdEndDebugUtilsLabelEXT(cmdBuffer);
+#endif
 }
 
 std::vector<std::string> Context::enumerateInstanceExtensions(bool print) {

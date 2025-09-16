@@ -39,6 +39,7 @@ Texture::Texture(const Context& ctx, VkImageType type, VkFormat format,
 
   const VkImageCreateInfo imageInfo = {
       .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+      .flags = _flags,
       .imageType = _type,
       .format = _format,
       .extent = _extents,
@@ -47,16 +48,15 @@ Texture::Texture(const Context& ctx, VkImageType type, VkFormat format,
       .samples = _msaaSamples,
       .tiling = _imageTiling,
       .usage = _usageFlags,
-      .flags = _flags,
       .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
       .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
   };
 
   const VmaAllocationCreateInfo allocCreateInfo = {
+      .flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT,
       .usage = memoryFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
                    ? VMA_MEMORY_USAGE_AUTO_PREFER_HOST
                    : VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
-      .flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT,
       .priority = 1.0f,
   };
 
@@ -110,7 +110,7 @@ Texture::~Texture() {
   }
 }
 
-VkImageView Texture::vkImageView(uint32_t mipLevel) const {
+VkImageView Texture::vkImageView(uint32_t mipLevel) {
   ASSERT(mipLevel == UINT32_MAX || mipLevel < _mipLevels, "Invalid mip level");
 
   if (mipLevel == UINT32_MAX) {
@@ -134,7 +134,7 @@ void Texture::uploadAndGenMips(VkCommandBuffer cmdBuffer, const Buffer* stagingB
   _context.beginDebugUtilsLabel(cmdBuffer,
                                 "Transition to Shader_Read_Only & Generate mips",
                                 {1.0f, 0.0f, 0.0f, 1.0f});
-  generateMips(cmdBuffer);
+  generateMipMaps(cmdBuffer);
   if (_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
     transitionImageLayout(cmdBuffer, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
   }
@@ -178,9 +178,9 @@ void Texture::addReleaseBarrier(VkCommandBuffer cmdBuffer, uint32_t srcQueueFamI
   VkImageMemoryBarrier2 releaseBarrier = {
       .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
       .srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-      .srcAccessMask = VK_PIPELINE_ACCESS_2_TRANSFER_WRITE_BIT,
+      .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
       .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-      .dstAccessMask = VK_PIPELINE_ACCESS_2_SHADER_READ_BIT,
+      .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
       .srcQueueFamilyIndex = srcQueueFamIdx,
       .dstQueueFamilyIndex = dstQueueFamIdx,
       .image = _image,
@@ -233,7 +233,7 @@ void Texture::transitionImageLayout(VkCommandBuffer cmdBuffer, VkImageLayout new
 
   auto oldLayout = _layout;
 
-  if (oldLayout == _newLayout) {
+  if (oldLayout == newLayout) {
     return;
   }
 
@@ -364,19 +364,19 @@ void Texture::transitionImageLayout(VkCommandBuffer cmdBuffer, VkImageLayout new
 }
 
 bool Texture::isDepth() const {
-  return (format_ == VK_FORMAT_D16_UNORM || format_ == VK_FORMAT_D16_UNORM_S8_UINT ||
-          format_ == VK_FORMAT_D24_UNORM_S8_UINT || format_ == VK_FORMAT_D32_SFLOAT ||
-          format_ == VK_FORMAT_D32_SFLOAT_S8_UINT ||
-          format_ == VK_FORMAT_X8_D24_UNORM_PACK32);
+  return (_format == VK_FORMAT_D16_UNORM || _format == VK_FORMAT_D16_UNORM_S8_UINT ||
+          _format == VK_FORMAT_D24_UNORM_S8_UINT || _format == VK_FORMAT_D32_SFLOAT ||
+          _format == VK_FORMAT_D32_SFLOAT_S8_UINT ||
+          _format == VK_FORMAT_X8_D24_UNORM_PACK32);
 }
 
 bool Texture::isStencil() const {
-  return (format_ == VK_FORMAT_S8_UINT || format_ == VK_FORMAT_D16_UNORM_S8_UINT ||
-          format_ == VK_FORMAT_D24_UNORM_S8_UINT ||
-          format_ == VK_FORMAT_D32_SFLOAT_S8_UINT);
+  return (_format == VK_FORMAT_S8_UINT || _format == VK_FORMAT_D16_UNORM_S8_UINT ||
+          _format == VK_FORMAT_D24_UNORM_S8_UINT ||
+          _format == VK_FORMAT_D32_SFLOAT_S8_UINT);
 }
 
-uint32_t Texture::pixelSizeInBytes() const { return bytesPerPixel(_format); }
+uint32_t Texture::pixelSizeInBytes() const { return utils::bytesPerPixel(_format); }
 
 uint32_t Texture::getMipLevelsCount(uint32_t texWidth, uint32_t texHeight) const {
   return static_cast<uint32_t>(std::floor(std::log2(std::max(texWidth, texHeight)))) + 1;
@@ -433,7 +433,14 @@ void Texture::generateMipMaps(VkCommandBuffer cmdBuffer) {
     const int32_t newMipWidth = mipWidth > 1 ? mipWidth >> 1 : mipWidth;
     const int32_t newMipHeight = mipHeight > 1 ? mipHeight >> 1 : mipHeight;
 
-    VkImageBlit blit = {
+    VkImageBlit blit{
+        .srcSubresource =
+            {
+                .aspectMask = aspectMask,
+                .mipLevel = i - 1,
+                .baseArrayLayer = 0,
+                .layerCount = 1,
+            },
         .srcOffsets = {{
                            0,
                            0,
@@ -444,6 +451,13 @@ void Texture::generateMipMaps(VkCommandBuffer cmdBuffer) {
                            mipHeight,
                            1,
                        }},
+        .dstSubresource =
+            {
+                .aspectMask = aspectMask,
+                .mipLevel = i,
+                .baseArrayLayer = 0,
+                .layerCount = 1,
+            },
         .dstOffsets = {{
                            0,
                            0,
@@ -454,20 +468,6 @@ void Texture::generateMipMaps(VkCommandBuffer cmdBuffer) {
                            newMipHeight,
                            1,
                        }},
-        .srcSubresource =
-            {
-                .aspectMask = aspectMask,
-                .mipLevel = i - 1,
-                .baseArrayLayer = 0,
-                .layerCount = 1,
-            },
-        .dstSubresource =
-            {
-                .aspectMask = aspectMask,
-                .mipLevel = i,
-                .baseArrayLayer = 0,
-                .layerCount = 1,
-            },
     };
 
     vkCmdBlitImage(cmdBuffer, _image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, _image,

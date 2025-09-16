@@ -18,6 +18,12 @@ class PhysicalDevice final {
 
   [[nodiscard]] VkPhysicalDevice vkPhysicalDevice() const;
 
+  const VkSurfaceCapabilitiesKHR& surfaceCapabilities() const {
+    return _surfaceCapabilities;
+  }
+
+  const VkPhysicalDeviceFeatures2& features() const { return _features; }
+
   const VkPhysicalDeviceProperties2& properties() const { return _properties; }
 
   const std::unordered_set<std::string>& enabledExtensions() const {
