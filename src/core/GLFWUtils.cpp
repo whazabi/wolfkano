@@ -10,11 +10,12 @@
 
 #if defined(_WIN32) || defined(__linux__)
 
-bool initWindow(GLFWwindow* outWindow, whzcore::Camera* camPtr, int width = 0,
-                int height = 0) {
+bool initWindow(GLFWwindow** outWindow, whzcore::Camera* camPtr, int width, int height) {
   if (!glfwInit()) {
     return false;
   }
+
+  _camera = camPtr;
 
   glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
   glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
@@ -60,8 +61,8 @@ bool initWindow(GLFWwindow* outWindow, whzcore::Camera* camPtr, int width = 0,
     glm::vec2 newMousePos = glm::vec2(x / width, y / height);
     if (_mouseRightPressed) {
       const auto delta = newMousePos - _mousePos;
-      if (camPtr) {
-        camPtr->rotate(delta);
+      if (_camera) {
+        _camera->rotate(delta);
       }
     }
     _mousePos = newMousePos;
@@ -98,38 +99,38 @@ bool initWindow(GLFWwindow* outWindow, whzcore::Camera* camPtr, int width = 0,
           glfwSetWindowShouldClose(window, GLFW_TRUE);
         }
         if (key == GLFW_KEY_W && pressed) {
-          if (camPtr) {
-            camPtr->move(-camPtr->direction(), deltaT);
+          if (_camera) {
+            _camera->move(-_camera->direction(), deltaT);
           }
         }
         if (key == GLFW_KEY_S && pressed) {
-          if (camPtr) {
-            camPtr->move(camPtr->direction(), deltaT);
+          if (_camera) {
+            _camera->move(_camera->direction(), deltaT);
           }
         }
         if (key == GLFW_KEY_A && pressed) {
-          if (camPtr) {
-            camPtr->move(-camPtr->right(), deltaT);
+          if (_camera) {
+            _camera->move(-_camera->right(), deltaT);
           }
         }
         if (key == GLFW_KEY_D && pressed) {
-          if (camPtr) {
-            camPtr->move(camPtr->right(), deltaT);
+          if (_camera) {
+            _camera->move(_camera->right(), deltaT);
           }
         }
         if (key == GLFW_KEY_SPACE && pressed) {
-          if (camPtr) {
-            camPtr->move(camPtr->up(), deltaT);
+          if (_camera) {
+            _camera->move(_camera->up(), deltaT);
           }
         }
         if (key == GLFW_KEY_C && pressed) {
-          if (camPtr) {
-            camPtr->move(camPtr->down(), deltaT);
+          if (_camera) {
+            _camera->move(-_camera->up(), deltaT);
           }
         }
       });
 
-  glfwGetWindowSize(window, &width, &height);
+  glfwGetWindowSize(window, &_width, &_height);
 
   if (outWindow) {
     *outWindow = window;
