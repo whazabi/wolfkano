@@ -2,6 +2,7 @@
 
 #ifdef _WIN32
 #ifndef VK_USE_PLATFORM_WIN32_KHR
+#define NOMINMAX
 #define VK_USE_PLATFORM_WIN32_KHR
 #endif
 #elif defined(__linux__)

@@ -1,0 +1,141 @@
+#include "GLFWUtils.h"
+
+#include <imgui.h>
+
+#include <cstdio>
+#include <glm/glm.hpp>
+
+#include "Camera.h"
+#include "Utils.h"
+
+#if defined(_WIN32) || defined(__linux__)
+
+bool initWindow(GLFWwindow* outWindow, whzcore::Camera* camPtr, int width = 0,
+                int height = 0) {
+  if (!glfwInit()) {
+    return false;
+  }
+
+  glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+  glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
+  const char* title = "Whazabi Renderer";
+
+  GLFWmonitor* monitor = glfwGetPrimaryMonitor();
+  const GLFWvidmode* mode = glfwGetVideoMode(monitor);
+
+  uint32_t posX = (mode->width - width) / 2;
+  uint32_t posY = (mode->height - height) / 2;
+
+  GLFWwindow* window = glfwCreateWindow(width, height, title, monitor, nullptr);
+  if (!window) {
+    glfwTerminate();
+    return false;
+  }
+
+#if defined(GLFW_EXPOSE_NATIVE_WIN32)
+  HWND hwnd = glfwGetWin32Window(window);
+  SetWindowLongPtr(
+      hwnd, GWL_STYLE,
+      GetWindowLongPtrA(hwnd, GWL_STYLE) & ~(WS_MAXIMIZEBOX | WS_MINIMIZEBOX));
+#elif defined(GLFW_EXPOSE_NATIVE_X11)
+  Display* display = glfwGetX11Display();
+  Window x11Window = glfwGetX11Window(window);
+  XSetWindowAttributes attributes;
+  attributes.override_redirect = True;
+  XChangeWindowAttributes(display, x11Window, CWOverrideRedirect, &attributes);
+#endif
+
+  glfwSetWindowPos(window, posX, posY);
+  glfwSetErrorCallback([](int error, const char* description) {
+    fprintf(stderr, "GLFW Error %d: %s\n", error, description);
+  });
+
+  glfwSetCursorPosCallback(window, [](auto* window, double x, double y) {
+    // Handle cursor position updates
+    if (ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureMouse) {
+      return;
+    }
+    int width, height;
+    glfwGetFramebufferSize(window, &width, &height);
+    glm::vec2 newMousePos = glm::vec2(x / width, y / height);
+    if (_mouseRightPressed) {
+      const auto delta = newMousePos - _mousePos;
+      if (camPtr) {
+        camPtr->rotate(delta);
+      }
+    }
+    _mousePos = newMousePos;
+  });
+
+  glfwSetMouseButtonCallback(window, [](auto* window, int button, int action, int mods) {
+    if (ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureMouse) {
+      return;
+    }
+    if (button == GLFW_MOUSE_BUTTON_LEFT) {
+      _mouseLeftPressed = (action == GLFW_PRESS);
+    } else if (button == GLFW_MOUSE_BUTTON_RIGHT) {
+      _mouseRightPressed = (action == GLFW_PRESS);
+    }
+  });
+
+  glfwSetKeyCallback(
+      window, [](auto* window, int key, int scancode, int action, int mods) {
+        if (ImGui::GetCurrentContext() && ImGui::GetIO().WantCaptureKeyboard) {
+          return;
+        }
+
+        const bool pressed = action != GLFW_RELEASE;
+        if (key == GLFW_KEY_ESCAPE && pressed) {
+          glfwSetWindowShouldClose(window, GLFW_TRUE);
+        }
+
+        double deltaT = 1.0;
+        if (mods & GLFW_MOD_SHIFT) {
+          deltaT = 50.0f;
+        }
+
+        if (key == GLFW_KEY_ESCAPE && pressed) {
+          glfwSetWindowShouldClose(window, GLFW_TRUE);
+        }
+        if (key == GLFW_KEY_W && pressed) {
+          if (camPtr) {
+            camPtr->move(-camPtr->direction(), deltaT);
+          }
+        }
+        if (key == GLFW_KEY_S && pressed) {
+          if (camPtr) {
+            camPtr->move(camPtr->direction(), deltaT);
+          }
+        }
+        if (key == GLFW_KEY_A && pressed) {
+          if (camPtr) {
+            camPtr->move(-camPtr->right(), deltaT);
+          }
+        }
+        if (key == GLFW_KEY_D && pressed) {
+          if (camPtr) {
+            camPtr->move(camPtr->right(), deltaT);
+          }
+        }
+        if (key == GLFW_KEY_SPACE && pressed) {
+          if (camPtr) {
+            camPtr->move(camPtr->up(), deltaT);
+          }
+        }
+        if (key == GLFW_KEY_C && pressed) {
+          if (camPtr) {
+            camPtr->move(camPtr->down(), deltaT);
+          }
+        }
+      });
+
+  glfwGetWindowSize(window, &width, &height);
+
+  if (outWindow) {
+    *outWindow = window;
+  }
+
+  return true;
+}
+
+#endif
