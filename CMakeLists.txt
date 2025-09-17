@@ -29,11 +29,23 @@ FetchContent_Declare(
     GIT_REPOSITORY https://github.com/g-truc/glm.git
     GIT_TAG 1.0.1
 )
-
 FetchContent_MakeAvailable(glm)
+
+FetchContent_Declare(
+  glfw
+  GIT_REPOSITORY https://github.com/glfw/glfw.git
+  GIT_TAG 3.4
+)
+if(NOT glfw_POPULATED)
+  set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  FetchContent_Populate(glfw)
+endif()
 
 include_directories(${volk_SOURCE_DIR})
 include_directories(${glm_SOURCE_DIR})
 include_directories(${vma_SOURCE_DIR}/include)
+include_directories(${GLFW_SOURCE_DIR}/include)
 
 add_subdirectory(src/core)

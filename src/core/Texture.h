@@ -10,6 +10,9 @@
 
 namespace whzcore {
 
+class Buffer;
+class Context;
+
 class Texture final {
  public:
   Texture(const Texture&) = delete;

@@ -1,12 +1,15 @@
 #include "Buffer.h"
 
+#include <cstring>
+#include <string>
+
 #include "Context.h"
 #include "vk_mem_alloc.h"
 
 namespace whzcore {
 
 Buffer::Buffer(const Context* ctx, VmaAllocator vmaAllocator, VkDeviceSize size,
-               VkBufferUsageFlags usage, Buffer* actualBuffer, const std::string* name)
+               VkBufferUsageFlags usage, Buffer* actualBuffer, const std::string& name)
     : _context(ctx),
       _allocator(vmaAllocator),
       _size(size),
@@ -39,7 +42,7 @@ Buffer::Buffer(const Context* ctx, VmaAllocator vmaAllocator, VkDeviceSize size,
 
 Buffer::Buffer(const Context* ctx, VmaAllocator vmaAllocator,
                const VkBufferCreateInfo& createInfo,
-               const VmaAllocationCreateInfo& allocInfo, const std::string name)
+               const VmaAllocationCreateInfo& allocInfo, const std::string& name)
     : _context(ctx),
       _allocator(vmaAllocator),
       _size(createInfo.size),
@@ -88,17 +91,12 @@ VkDeviceAddress Buffer::vkDeviceAddress() const {
   if (_actualBufferIfStaging) {
     return _actualBufferIfStaging->vkDeviceAddress();
   }
-
-#if defined(VK_KHR_buffer_device_address) && define(_WIN32)
   if (!_bufferDeviceAddress) {
     const VkBufferDeviceAddressInfo bdAddressInfo = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = _buffer};
     _bufferDeviceAddress = vkGetBufferDeviceAddress(_context->device(), &bdAddressInfo);
   }
   return _bufferDeviceAddress;
-#else
-  return 0;
-#endif
 }
 
 VkBufferView Buffer::requestBufferView(VkFormat viewFormat) {
