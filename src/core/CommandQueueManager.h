@@ -29,6 +29,12 @@ class CommandQueueManager {
   VkCommandBuffer startRecordCommands();
   void endRecordCommands(VkCommandBuffer commandBuffer);
 
+  void goToNextCmdBuffer();
+
+  void waitForCompletion();
+
+  void waitForAllCompletions();
+
  private:
   void deallocateResources();
   uint32_t _concurrentCommands = 1;

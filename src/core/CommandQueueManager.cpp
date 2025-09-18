@@ -105,4 +105,36 @@ void CommandQueueManager::endRecordCommands(VkCommandBuffer commandBuffer) {
   VK_CHECK(vkEndCommandBuffer(commandBuffer));
 }
 
+void CommandQueueManager::goToNextCmdBuffer() {
+  _commandBufferCurrentIndex = (_commandBufferCurrentIndex + 1) % _commandBuffers.size();
+  _fenceCurrentIndex = (_fenceCurrentIndex + 1) % _concurrentCommands;
+}
+
+void CommandQueueManager::waitForCompletion() {
+  if (!_isSubmitted[_fenceCurrentIndex]) {
+    return;
+  }
+
+  const auto result =
+      vkWaitForFences(_device, 1, &_fences[_fenceCurrentIndex], true, UINT32_MAX);
+  if (result == VK_TIMEOUT) {
+    std::cerr << "Timeout! " << std::endl;
+    vkDeviceWaitIdle(_device);
+  }
+
+  _isSubmitted[_fenceCurrentIndex] = false;
+  _bufferToDispose[_fenceCurrentIndex].clear();
+  deallocateResources();
+}
+
+void CommandQueueManager::waitForAllCompletions() {
+  for (size_t i = 0; auto& fence : _fences) {
+    VK_CHECK(vkWaitForFences(_device, 1, &fence, true, UINT32_MAX));
+    VK_CHECK(vkResetFences(_device, 1, &fence));
+    _isSubmitted[i++] = false;
+  }
+  _bufferToDispose.clear();
+  deallocateResources();
+}
+
 }  // namespace whzcore
