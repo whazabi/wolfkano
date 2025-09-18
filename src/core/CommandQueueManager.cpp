@@ -77,4 +77,32 @@ void CommandQueueManager::disposeWhenSubmitCompletes(
     std::function<void()>&& deallocator) {
   _deallocators[_fenceCurrentIndex].push_back(std::move(deallocator));
 }
+
+void CommandQueueManager::deallocateResources() {
+  for (auto& deallocators : _deallocators) {
+    for (auto& deallocator : deallocators) {
+      deallocator();
+    }
+  }
+}
+
+VkCommandBuffer CommandQueueManager::startRecordCommands() {
+  VK_CHECK(vkWaitForFences(_device, 1, &_fences[_fenceCurrentIndex], true, UINT32_MAX));
+  VK_CHECK(vkResetCommandBuffer(_commandBuffers[_commandBufferCurrentIndex],
+                                VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT));
+
+  const VkCommandBufferBeginInfo beginInfo = {
+      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+      .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+  };
+
+  VK_CHECK(vkBeginCommandBuffer(_commandBuffers[_commandBufferCurrentIndex], &beginInfo));
+
+  return _commandBuffers[_commandBufferCurrentIndex];
+}
+
+void CommandQueueManager::endRecordCommands(VkCommandBuffer commandBuffer) {
+  VK_CHECK(vkEndCommandBuffer(commandBuffer));
+}
+
 }  // namespace whzcore

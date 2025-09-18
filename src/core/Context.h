@@ -17,6 +17,7 @@
 
 namespace whzcore {
 
+class CommandQueueManager;
 class Swapchain;
 
 template <size_t CHAIN_SIZE = 10>

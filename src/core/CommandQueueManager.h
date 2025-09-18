@@ -26,7 +26,11 @@ class CommandQueueManager {
   void disposeWhenSubmitCompletes(std::shared_ptr<Buffer> buffer);
   void disposeWhenSubmitCompletes(std::function<void()>&& deallocator);
 
+  VkCommandBuffer startRecordCommands();
+  void endRecordCommands(VkCommandBuffer commandBuffer);
+
  private:
+  void deallocateResources();
   uint32_t _concurrentCommands = 1;
   uint32_t _queueFamilyIndex = 0;
   VkQueue _queue = VK_NULL_HANDLE;
