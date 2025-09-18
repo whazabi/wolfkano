@@ -1,0 +1,80 @@
+#include "CommandQueueManager.h"
+
+namespace whzcore {
+CommandQueueManager::CommandQueueManager(const Context& ctx, VkDevice device,
+                                         uint32_t count, uint32_t concurrentCmdCount,
+                                         uint32_t queueFamIdx, VkQueue queue,
+                                         VkCommandPoolCreateFlags flags,
+                                         const std::string& name)
+    : _concurrentCommands(concurrentCmdCount),
+      _queueFamilyIndex(queueFamIdx),
+      _queue(queue),
+      _device(device) {
+  _fences.reserve(_concurrentCommands);
+  _isSubmitted.reserve(_concurrentCommands);
+  _bufferToDispose.reserve(_concurrentCommands);
+  _deallocators.reserve(_concurrentCommands);
+
+  const VkCommandPoolCreateInfo poolInfo = {
+      .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+      .flags = flags,
+      .queueFamilyIndex = _queueFamilyIndex,
+  };
+  VK_CHECK(vkCreateCommandPool(_device, &poolInfo, nullptr, &_commandPool));
+  ctx.setVkObjectName(_commandPool, VK_OBJECT_TYPE_COMMAND_POOL, "Command pool: " + name);
+
+  const VkCommandBufferAllocateInfo allocInfo = {
+      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+      .commandPool = _commandPool,
+      .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+      .commandBufferCount = 1,
+  };
+  for (size_t i = 0; i < count; ++i) {
+    VkCommandBuffer cmdBuffer;
+    VK_CHECK(vkAllocateCommandBuffers(_device, &allocInfo, &cmdBuffer));
+    ctx.setVkObjectName(cmdBuffer, VK_OBJECT_TYPE_COMMAND_BUFFER,
+                        "Command buffer: " + name + " [" + std::to_string(i) + "]");
+    _commandBuffers.push_back(cmdBuffer);
+  }
+
+  for (size_t i = 0; i < _concurrentCommands; ++i) {
+    VkFence fence;
+    const VkFenceCreateInfo fenceInfo = {
+        .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+        .flags = VK_FENCE_CREATE_SIGNALED_BIT,
+    };
+    VK_CHECK(vkCreateFence(_device, &fenceInfo, nullptr, &fence));
+    _fences.push_back(std::move(fence));
+    _isSubmitted.push_back(false);
+  }
+}
+
+CommandQueueManager::~CommandQueueManager() {
+  deallocateResources();
+
+  for (size_t i = 0; i < _concurrentCommands; ++i) {
+    vkDestroyFence(_device, _fences[i], nullptr);
+  }
+
+  for (size_t i = 0; i < _commandBuffers.size(); ++i) {
+    vkFreeCommandBuffers(_device, _commandPool, 1, &_commandBuffers[i]);
+  }
+
+  vkDestroyCommandPool(_device, _commandPool, nullptr);
+}
+
+void CommandQueueManager::submit(const VkSubmitInfo* info) {
+  VK_CHECK(vkResetFences(_device, 1, &_fences[_fenceCurrentIndex]));
+  VK_CHECK(vkQueueSubmit(_queue, 1, info, _fences[_fenceCurrentIndex]));
+  _isSubmitted[_fenceCurrentIndex] = true;
+}
+
+void CommandQueueManager::disposeWhenSubmitCompletes(std::shared_ptr<Buffer> buffer) {
+  _bufferToDispose[_fenceCurrentIndex].push_back(std::move(buffer));
+}
+
+void CommandQueueManager::disposeWhenSubmitCompletes(
+    std::function<void()>&& deallocator) {
+  _deallocators[_fenceCurrentIndex].push_back(std::move(deallocator));
+}
+}  // namespace whzcore

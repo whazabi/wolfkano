@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "CommandQueueManager.h"
 #include "PhysicalDevice.h"
 #include "Swapchain.h"
 #include "Utils.h"
@@ -81,6 +82,36 @@ class Context final {
 
   Swapchain* swapchain() const;
 
+  VkQueue graphicsQueue(int idx = 0) const { return _gfxQueues[idx]; }
+
+  std::shared_ptr<Buffer> createBuffer(size_t size, VkBufferUsageFlags flags,
+                                       VmaMemoryUsage memoryUsage,
+                                       const std::string& name = "") const;
+
+  std::shared_ptr<Buffer> createPersistentBuffer(size_t size, VkBufferUsageFlags flags,
+                                                 VmaMemoryUsage memoryUsage,
+                                                 const std::string& name = "") const;
+
+  std::shared_ptr<Buffer> createStagingBuffer(VkDeviceSize size, VkBufferUsageFlags flags,
+                                              const std::string& name = "") const;
+
+  std::shared_ptr<Buffer> createStagingBuffer(VkDeviceSize size, VkBufferUsageFlags flags,
+                                              Buffer* actualBuffer,
+                                              const std::string& name = "") const;
+
+  void uploadToGPUBuffer(CommandQueueManager& cmdManager, VkCommandBuffer commandBuffer,
+                         Buffer* gpuBuffer, const void* data, long totalSize,
+                         uint64_t gpuBufferOffset = 0) const;
+
+  CommandQueueManager createGraphicsCommandQueue(uint32_t count,
+                                                 uint32_t concurrentNumCmds,
+                                                 const std::string& name = "",
+                                                 int graphicsQueueIdx = -1);
+
+  CommandQueueManager createTransferCommandQueue(uint32_t count,
+                                                 uint32_t concurrentNumCmds,
+                                                 const std::string& name = "",
+                                                 int transferQueueIdx = -1);
   template <typename T>
   void setVkObjectName(T handle, VkObjectType type, const std::string& name) const {
     (void)handle;
