@@ -10,6 +10,20 @@ find_package(Vulkan REQUIRED)
 # Download dependencies automatically
 include(FetchContent)
 
+
+if (VulkanHeaderVersion2 GREATER_EQUAL 13275)
+  FetchContent_Declare(glslang
+      GIT_REPOSITORY https://github.com/KhronosGroup/glslang
+      GIT_TAG vulkan-sdk-${Vulkan_VERSION}.0)
+  if (NOT glslang_POPULATED)
+    set(ENABLE_OPT OFF)
+  endif()
+  set(GLSLANG_LIB "glslang") 
+else()
+  find_package(Vulkan REQUIRED SPIRV-Tools glslang)
+endif()
+FetchContent_MakeAvailable(${GLSLANG_LIB})
+
 include_directories(${Vulkan_INCLUDE_DIR})
 message(STATUS "Vulkan_INCLUDE_DIR: ${Vulkan_INCLUDE_DIR}")
 link_directories(${Vulkan_INCLUDE_DIR}/../lib)
@@ -69,10 +83,38 @@ if (NOT imgui_POPULATED)
 endif ()
 FetchContent_MakeAvailable(imgui)
 
+
 include_directories(${volk_SOURCE_DIR})
 include_directories(${glm_SOURCE_DIR})
 include_directories(${vma_SOURCE_DIR}/include)
 include_directories(${GLFW_SOURCE_DIR}/include)
 include_directories(${imgui_SOURCE_DIR}/)
+
+set(RequiredVulkanSDKLIBS 
+    debug OSDependentd optimized OSDependent
+    debug MachineIndependentd optimized MachineIndependent
+    debug GenericCodeGend optimized GenericCodeGen
+    debug glslangd optimized glslang
+    debug SPIRVd optimized SPIRV
+    debug SPIRV-Toolsd optimized SPIRV-Tools
+    debug SPIRV-Tools-optd optimized SPIRV-Tools-opt
+    debug glslang-default-resource-limitsd optimized glslang-default-resource-limits
+    debug spirv-cross-cored optimized spirv-cross-core
+    debug spirv-cross-glsld optimized spirv-cross-glsl
+    debug spirv-cross-reflectd optimized spirv-cross-reflect)
+if (GLSLANG_LIB)
+  set(RequiredVulkanSDKLIBS 
+      debug OSDependentd optimized OSDependent
+      debug MachineIndependentd optimized MachineIndependent
+      debug GenericCodeGend optimized GenericCodeGen
+      debug glslangd optimized glslang
+      debug SPIRVd optimized SPIRV
+      debug SPIRV-Toolsd optimized SPIRV-Tools
+      debug SPIRV-Tools-optd optimized SPIRV-Tools-opt
+      debug glslang-default-resource-limitsd optimized glslang-default-resource-limits
+      debug spirv-cross-cored optimized spirv-cross-core
+      debug spirv-cross-glsld optimized spirv-cross-glsl
+      debug spirv-cross-reflectd optimized spirv-cross-reflect)
+endif()
 
 add_subdirectory(src/core)
