@@ -8,7 +8,27 @@
 #include "Utils.h"
 
 namespace whzcore {
+namespace {
+class CustomIncluder final : public glslang::TShader::Includer {
+ public:
+  explicit CustomIncluder(const std::string& shaderDir) : _shaderDirectory(shaderDir) {}
+  ~CustomIncluder() = default;
 
+  IncludeResult* includeSystem(const char* headerName, const char* includerName,
+                               size_t inclusionDepth) override {
+    // Until now no system include paths supported
+    return nullptr;
+  }
+
+  IncludeResult* includeLocal(const char* headerName, const char* includerName,
+                              size_t inclusionDepth) override;
+
+  void releaseInclude(IncludeResult* result) override;
+
+ private:
+  std::string _shaderDirectory;
+};
+}  // namespace
 class ShaderModule final {
  public:
   explicit ShaderModule(const Context* ctx, const std::string& filePath,

@@ -47,4 +47,9 @@ std::unordered_set<std::string> filterExtensions(
 VkImageViewType imageTypeToImageViewType(VkImageType imageType, VkImageCreateFlags flags,
                                          bool multiview);
 uint32_t bytesPerPixel(VkFormat format);
-}
+
+int endsWith(const char* s, const char* suffix);
+
+std::vector<char> readFile(const std::string& filePath, bool isBinary = false);
+
+}  // namespace utils

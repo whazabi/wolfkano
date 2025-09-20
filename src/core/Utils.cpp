@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstring>
+#include <fstream>
 #include <iterator>
 #include <string>
 #include <unordered_set>
@@ -425,6 +427,35 @@ uint32_t bytesPerPixel(VkFormat format) {
       break;
   }
   return result;
+}
+
+int endsWith(const char* s, const char* suffix) {
+  return (strstr(s, suffix) - s) == (strlen(s) - strlen(suffix));
+}
+
+std::vector<char> readFile(const std::string& filePath, bool isBinary) {
+  std::ios_base::openmode mode = std::ios::ate;
+  if (isBinary) {
+    mode |= std::ios::binary;
+  }
+
+  std::ifstream file(filePath, mode);
+  if (!file.is_open()) {
+    throw std::runtime_error("Failed to open file: " + filePath);
+  }
+
+  size_t fileSize = static_cast<size_t>(file.tellg());
+  if (!isBinary) {
+    fileSize += 1;
+  }
+  std::vector<char> buffer(fileSize);
+  file.seekg(0);
+  file.read(reinterpret_cast<char*>(buffer.data()), fileSize);
+  file.close();
+  if (!isBinary) {
+    buffer[buffer.size() - 1] = '\0';
+  }
+  return buffer;
 }
 
 }  // namespace utils
