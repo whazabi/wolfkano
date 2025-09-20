@@ -118,3 +118,4 @@ if (GLSLANG_LIB)
 endif()
 
 add_subdirectory(src/core)
+add_subdirectory(src/examples)
