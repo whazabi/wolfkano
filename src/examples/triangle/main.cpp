@@ -1,4 +1,5 @@
 #include <filesystem>
+#include <iostream>
 #include <string>
 #include <vector>
 
@@ -17,7 +18,8 @@ int main(int argc, char** argv) {
 #endif
 
   whzcore::Context::enableDefaultFeatures();
-  whzcore::Context context((void*)glfwGetX11Window(_window), validationLayers,
+  void* windowHandle = (void*)glfwGetX11Window(_window);
+  whzcore::Context context(windowHandle, validationLayers,
                            {
                                VK_KHR_XLIB_SURFACE_EXTENSION_NAME,
                                VK_KHR_SURFACE_EXTENSION_NAME,

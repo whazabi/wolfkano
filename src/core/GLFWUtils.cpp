@@ -194,6 +194,10 @@ bool initWindow(GLFWwindow** outWindow, const char* title = "WhazabiEngine") {
   XChangeWindowAttributes(display, x11Window, CWOverrideRedirect, &attributes);
 #endif
 
+  if (outWindow) {
+    *outWindow = window;
+  }
+
   return true;
 }
 
