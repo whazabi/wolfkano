@@ -8,6 +8,8 @@
 #include "Utils.h"
 
 namespace whzcore {
+
+class Context;
 namespace {
 class CustomIncluder final : public glslang::TShader::Includer {
  public:

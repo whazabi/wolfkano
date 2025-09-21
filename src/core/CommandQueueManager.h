@@ -1,15 +1,14 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <vector>
 
 #include "Buffer.h"
-#include "Context.h"
 #include "Utils.h"
 
 namespace whzcore {
 
-class Buffer;
 class Context;
 
 class CommandQueueManager {
@@ -34,6 +33,12 @@ class CommandQueueManager {
   void waitForCompletion();
 
   void waitForAllCompletions();
+
+  VkCommandBuffer getCmdBufferToBegin();
+
+  void endCmdBuffer(VkCommandBuffer cmdBuffer);
+
+  VkCommandBuffer getCmdBuffer();
 
  private:
   void deallocateResources();

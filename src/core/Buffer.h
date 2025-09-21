@@ -3,13 +3,13 @@
 #include <string>
 #include <unordered_map>
 
-#include "Context.h"
 #include "Utils.h"
 #include "vk_mem_alloc.h"
 
 namespace whzcore {
 
 class Context;
+class Texture;
 
 class Buffer final {
  public:

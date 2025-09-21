@@ -1,7 +1,10 @@
 #include "Pipeline.h"
 
+#include "Buffer.h"
 #include "Context.h"
-#include "Utils.h"
+#include "RenderPass.h"
+#include "Sampler.h"
+#include "Texture.h"
 
 namespace whzcore {
 

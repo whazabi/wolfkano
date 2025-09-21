@@ -9,6 +9,8 @@
 
 namespace whzcore {
 
+class Texture;
+
 class RenderPass final {
  public:
   RenderPass(const RenderPass&) = delete;

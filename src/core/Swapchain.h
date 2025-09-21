@@ -3,14 +3,12 @@
 #include <memory>
 #include <vector>
 
-#include "Context.h"
-#include "PhysicalDevice.h"
-#include "Texture.h"
 #include "Utils.h"
 
 namespace whzcore {
 
 class Context;
+class FrameBuffer;
 class PhysicalDevice;
 class Texture;
 

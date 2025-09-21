@@ -1,5 +1,7 @@
 #include "CommandQueueManager.h"
 
+#include "Context.h"
+
 namespace whzcore {
 CommandQueueManager::CommandQueueManager(const Context& ctx, VkDevice device,
                                          uint32_t count, uint32_t concurrentCmdCount,
@@ -135,6 +137,36 @@ void CommandQueueManager::waitForAllCompletions() {
   }
   _bufferToDispose.clear();
   deallocateResources();
+}
+
+VkCommandBuffer CommandQueueManager::getCmdBufferToBegin() {
+  VK_CHECK(vkWaitForFences(_device, 1, &_fences[_fenceCurrentIndex], true, UINT32_MAX));
+  VK_CHECK(vkResetCommandBuffer(_commandBuffers[_commandBufferCurrentIndex],
+                                VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT));
+
+  const VkCommandBufferBeginInfo beginInfo = {
+      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+      .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+  };
+  VK_CHECK(vkBeginCommandBuffer(_commandBuffers[_commandBufferCurrentIndex], &beginInfo));
+
+  return _commandBuffers[_commandBufferCurrentIndex];
+}
+
+void CommandQueueManager::endCmdBuffer(VkCommandBuffer cmdBuffer) {
+  VK_CHECK(vkEndCommandBuffer(cmdBuffer));
+}
+
+VkCommandBuffer CommandQueueManager::getCmdBuffer() {
+  const VkCommandBufferAllocateInfo cmdBufferInfo = {
+      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+      .commandPool = _commandPool,
+      .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+      .commandBufferCount = 1,
+  };
+  VkCommandBuffer cmdBuffer = VK_NULL_HANDLE;
+  VK_CHECK(vkAllocateCommandBuffers(_device, &cmdBufferInfo, &cmdBuffer));
+  return cmdBuffer;
 }
 
 }  // namespace whzcore

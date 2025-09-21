@@ -14,6 +14,11 @@
 #include <vector>
 
 #include "CommandQueueManager.h"
+#include "FrameBuffer.h"
+#include "Pipeline.h"
+#include "RenderPass.h"
+#include "ShaderModule.h"
+#include "Texture.h"
 #include "Utils.h"
 #include "vk_mem_alloc.h"
 
@@ -305,6 +310,19 @@ Context::~Context() {
   vkDestroyInstance(_instance, nullptr);
 }
 
+void Context::enableDefaultFeatures() {
+  _enable12Features.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+  _enable12Features.shaderStorageImageArrayNonUniformIndexing = VK_TRUE;
+  _enable12Features.descriptorBindingUniformBufferUpdateAfterBind = VK_TRUE;
+  _enable12Features.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+  _enable12Features.descriptorBindingStorageBufferUpdateAfterBind = VK_TRUE;
+  _enable12Features.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
+  _enable12Features.descriptorBindingPartiallyBound = VK_TRUE;
+  _enable12Features.descriptorBindingVariableDescriptorCount = VK_TRUE;
+  _enable12Features.descriptorIndexing = VK_TRUE;
+  _enable12Features.runtimeDescriptorArray = VK_TRUE;
+}
+
 void Context::enableMultiView() { _enableMultiViewFlag = true; }
 
 bool Context::isMultiviewEnabled() { return _enableMultiViewFlag; }
@@ -436,6 +454,26 @@ CommandQueueManager Context::createTransferCommandQueue(uint32_t count,
       VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, name);
 }
 
+std::shared_ptr<RenderPass> Context::createRenderPass(
+    const std::vector<std::shared_ptr<Texture>>& attachments,
+    const std::vector<VkAttachmentLoadOp>& loadOp,
+    const std::vector<VkAttachmentStoreOp>& storeOp,
+    const std::vector<VkImageLayout>& layout, VkPipelineBindPoint bindPoint,
+    const std::vector<std::shared_ptr<Texture>>& resolveAttachments,
+    const std::string& name) const {
+  return std::make_shared<RenderPass>(*this, attachments, resolveAttachments, loadOp,
+                                      storeOp, layout, bindPoint, name);
+}
+
+std::unique_ptr<FrameBuffer> Context::createFramebuffer(
+    VkRenderPass renderPass,
+    const std::vector<std::shared_ptr<Texture>>& colorAttachments,
+    std::shared_ptr<Texture> depthAttachment, std::shared_ptr<Texture> stencilAttachment,
+    const std::string& name) const {
+  return std::make_unique<FrameBuffer>(*this, _device, renderPass, colorAttachments,
+                                       depthAttachment, stencilAttachment, name);
+}
+
 void Context::beginDebugUtilsLabel(VkCommandBuffer cmdBuffer, const std::string& name,
                                    const glm::vec4& color) const {
 #if defined(VK_EXT_debug_utils) && defined(_WIN32)
@@ -474,6 +512,37 @@ std::vector<std::string> Context::enumerateInstanceLayers(bool print) {
   }
 
   return layerNames;
+}
+
+std::shared_ptr<ShaderModule> Context::createShaderModule(const std::string& filePath,
+                                                          VkShaderStageFlagBits stages,
+                                                          const std::string& name) {
+  return std::make_shared<ShaderModule>(this, filePath, stages, name);
+}
+
+std::shared_ptr<ShaderModule> Context::createShaderModule(const std::string& filePath,
+                                                          const std::string& entryPoint,
+                                                          VkShaderStageFlagBits stages,
+                                                          const std::string& name) {
+  return std::make_shared<ShaderModule>(this, filePath, entryPoint, stages, name);
+}
+
+std::shared_ptr<ShaderModule> Context::createShaderModule(const std::vector<char>& shader,
+                                                          const std::string& entryPoint,
+                                                          VkShaderStageFlagBits stages,
+                                                          const std::string& name) {
+  return std::make_shared<ShaderModule>(this, shader, entryPoint, stages, name);
+}
+
+std::shared_ptr<Pipeline> Context::createGraphicsPipeline(
+    const Pipeline::GraphicsPipelineDescriptor& desc, VkRenderPass renderPass,
+    const std::string& name) {
+  return std::make_shared<Pipeline>(this, desc, renderPass, name);
+}
+
+std::shared_ptr<Pipeline> Context::createComputePipeline(
+    const Pipeline::ComputePipelineDescriptor& desc, const std::string& name) {
+  return std::make_shared<Pipeline>(this, desc, name);
 }
 
 std::vector<std::string> Context::enumerateInstanceExtensions(bool print) {

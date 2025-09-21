@@ -5,17 +5,16 @@
 #include <mutex>
 #include <span>
 #include <unordered_map>
-#include <vector>
 
-#include "Buffer.h"
-#include "Context.h"
-#include "RenderPass.h"
-#include "Sampler.h"
-#include "ShaderModule.h"
-#include "Texture.h"
 #include "Utils.h"
 
 namespace whzcore {
+class Buffer;
+class Context;
+class RenderPass;
+class Sampler;
+class ShaderModule;
+class Texture;
 class Pipeline final {
  public:
   struct SetDescriptor {

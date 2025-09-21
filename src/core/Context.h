@@ -11,14 +11,18 @@
 
 #include "CommandQueueManager.h"
 #include "PhysicalDevice.h"
+#include "Pipeline.h"
+#include "ShaderModule.h"
 #include "Swapchain.h"
 #include "Utils.h"
 #include "vk_mem_alloc.h"
 
 namespace whzcore {
 
-class CommandQueueManager;
-class Swapchain;
+class FrameBuffer;
+class RenderPass;
+class Sampler;
+class Texture;
 
 template <size_t CHAIN_SIZE = 10>
 class VkFeatureChain {
@@ -60,11 +64,12 @@ class Context final {
   explicit Context(void* window, const std::vector<std::string>& requestedLayers,
                    const std::vector<std::string>& requestedInstanceExts,
                    const std::vector<std::string>& requestedDeviceExts,
-                   VkQueueFlags requestedQueueTypes, const std::string& name);
+                   VkQueueFlags requestedQueueTypes, const std::string& name = "");
 
   ~Context();
 
   static bool _enableMultiViewFlag;
+  static void enableDefaultFeatures();
   static void enableMultiView();
 
   static bool isMultiviewEnabled();
@@ -113,6 +118,38 @@ class Context final {
                                                  uint32_t concurrentNumCmds,
                                                  const std::string& name = "",
                                                  int transferQueueIdx = -1);
+
+  std::shared_ptr<RenderPass> createRenderPass(
+      const std::vector<std::shared_ptr<Texture>>& attachments,
+      const std::vector<VkAttachmentLoadOp>& loadOp,
+      const std::vector<VkAttachmentStoreOp>& storeOp,
+      const std::vector<VkImageLayout>& layout, VkPipelineBindPoint bindPoint,
+      const std::vector<std::shared_ptr<Texture>>& resolveAttachments = {},
+      const std::string& name = "") const;
+
+  std::unique_ptr<FrameBuffer> createFramebuffer(
+      VkRenderPass renderPass,
+      const std::vector<std::shared_ptr<Texture>>& colorAttachments,
+      std::shared_ptr<Texture> depthAttachment,
+      std::shared_ptr<Texture> stencilAttachment, const std::string& name = "") const;
+
+  std::shared_ptr<ShaderModule> createShaderModule(const std::string& filePath,
+                                                   VkShaderStageFlagBits stages,
+                                                   const std::string& name = "");
+  std::shared_ptr<ShaderModule> createShaderModule(const std::string& filePath,
+                                                   const std::string& entryPoint,
+                                                   VkShaderStageFlagBits stages,
+                                                   const std::string& name = "");
+  std::shared_ptr<ShaderModule> createShaderModule(const std::vector<char>& shader,
+                                                   const std::string& entryPoint,
+                                                   VkShaderStageFlagBits stages,
+                                                   const std::string& name = "");
+
+  std::shared_ptr<Pipeline> createGraphicsPipeline(
+      const Pipeline::GraphicsPipelineDescriptor& desc, VkRenderPass renderPass,
+      const std::string& name = "");
+  std::shared_ptr<Pipeline> createComputePipeline(
+      const Pipeline::ComputePipelineDescriptor& desc, const std::string& name = "");
   template <typename T>
   void setVkObjectName(T handle, VkObjectType type, const std::string& name) const {
     (void)handle;
