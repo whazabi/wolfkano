@@ -14,8 +14,6 @@ target_include_directories(${TARGET_NAME} PRIVATE ${PROJECT_SOURCE_DIR}/../..)
 target_link_libraries(${TARGET_NAME} PUBLIC whazabi_core glfw imgui ${RequiredVulkanSDKLIBS} )
 file(COPY resources DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
 
-message("Resources copied to ${CMAKE_CURRENT_BINARY_DIR}")
-
 # Set installation rules for deployment
 install(TARGETS ${TARGET_NAME}
         RUNTIME DESTINATION bin)

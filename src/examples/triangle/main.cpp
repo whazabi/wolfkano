@@ -9,6 +9,25 @@
 
 GLFWwindow* _window = nullptr;
 
+std::filesystem::path getExecutablePath() {
+#if defined(_WIN32)
+  char path[MAX_PATH];
+  GetModuleFileNameA(NULL, path, MAX_PATH);
+  return std::filesystem::path(path);
+#elif defined(__linux__)
+  char result[PATH_MAX];
+  ssize_t count = readlink("/proc/self/exe", result, PATH_MAX);
+  return std::filesystem::path(std::string(result, (count > 0) ? count : 0));
+#elif defined(__APPLE__)
+  char path[PATH_MAX];
+  uint32_t size = sizeof(path);
+  if (_NSGetExecutablePath(path, &size) == 0) return std::filesystem::path(path);
+  return std::filesystem::path();
+#else
+  return std::filesystem::path();
+#endif
+}
+
 int main(int argc, char** argv) {
   initWindow(&_window, "Triangle");
 
@@ -38,7 +57,9 @@ int main(int argc, char** argv) {
   const VkRect2D renderArea = {.offset = {.x = 0, .y = 0}, .extent = extents};
 
   // Create shader modules
-  const auto shadersPath = std::filesystem::current_path() / "resources/shaders";
+  const auto executablePath = getExecutablePath();
+  const auto executableDir = executablePath.parent_path();
+  const auto shadersPath = executableDir / "resources/shaders";
   const auto vertexShaderPath = shadersPath / "triangle.vert";
   const auto fragmentShaderPath = shadersPath / "triangle.frag";
   const auto vertexShader =
