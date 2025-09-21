@@ -62,6 +62,8 @@ VkPhysicalDeviceFragmentDensityMapOffsetFeaturesQCOM
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_OFFSET_FEATURES_QCOM,
 };
 
+bool Context::_enableMultiViewFlag = false;
+
 Context::Context(void* window, const std::vector<std::string>& requestedLayers,
                  const std::vector<std::string>& requestedInstanceExts,
                  const std::vector<std::string>& requestedDeviceExts,
