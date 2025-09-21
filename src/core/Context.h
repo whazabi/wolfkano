@@ -160,7 +160,9 @@ class Context final {
   void beginDebugUtilsLabel(VkCommandBuffer cmdBuffer, const std::string& name,
                             const glm::vec4& color) const;
 
-  void endDebugUtilsLabel(VkCommandBuffer comdBuffer) const;
+  void endDebugUtilsLabel(VkCommandBuffer cmdBuffer) const;
+
+  void createMemoryAllocator();
 
  private:
   [[nodiscard]] static std::vector<std::string> enumerateInstanceLayers(

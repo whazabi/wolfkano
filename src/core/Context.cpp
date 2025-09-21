@@ -495,6 +495,31 @@ void Context::endDebugUtilsLabel(VkCommandBuffer cmdBuffer) const {
 #endif
 }
 
+void Context::createMemoryAllocator() {
+  const VmaVulkanFunctions vulkanFunctions = {
+      .vkGetInstanceProcAddr = vkGetInstanceProcAddr,
+      .vkGetDeviceProcAddr = vkGetDeviceProcAddr,
+#if VMA_VULKAN_VERSION >= 1003000
+      .vkGetDeviceBufferMemoryRequirements = vkGetDeviceBufferMemoryRequirements,
+      .vkGetDeviceImageMemoryRequirements = vkGetDeviceImageMemoryRequirements,
+#endif
+  };
+
+  VmaAllocator allocator = nullptr;
+  const VmaAllocatorCreateInfo allocatorInfo = {
+#if defined(VK_KHR_buffer_device_address)
+      .flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT,
+#endif
+      .physicalDevice = _physicalDevice.vkPhysicalDevice(),
+      .device = _device,
+      .pVulkanFunctions = &vulkanFunctions,
+      .instance = _instance,
+      .vulkanApiVersion = _applicationInfo.apiVersion,
+  };
+
+  vmaCreateAllocator(&allocatorInfo, &allocator);
+}
+
 std::vector<std::string> Context::enumerateInstanceLayers(bool print) {
   uint32_t numInstanceLayers = 0;
   VK_CHECK(vkEnumerateInstanceLayerProperties(&numInstanceLayers, nullptr));
