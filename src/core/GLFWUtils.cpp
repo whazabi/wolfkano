@@ -8,6 +8,14 @@
 #include "Camera.h"
 #include "Utils.h"
 
+// Define the global variables declared as extern in the header
+whzcore::Camera* _camera = nullptr;
+int _width = 0;
+int _height = 0;
+bool _mouseLeftPressed = false;
+bool _mouseRightPressed = false;
+glm::vec2 _mousePos = glm::vec2(0.0f);
+
 #if defined(_WIN32) || defined(__linux__)
 
 bool initWindow(GLFWwindow** outWindow, whzcore::Camera* camPtr, int width, int height) {
@@ -135,6 +143,56 @@ bool initWindow(GLFWwindow** outWindow, whzcore::Camera* camPtr, int width, int 
   if (outWindow) {
     *outWindow = window;
   }
+
+  return true;
+}
+
+bool initWindow(GLFWwindow** outWindow, const char* title = "WhazabiEngine") {
+  if (!glfwInit()) {
+    return false;
+  }
+
+  glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+  glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
+
+  uint32_t posX = 200;
+  uint32_t posY = 200;
+  uint32_t width = 1280;
+  uint32_t height = 720;
+
+  GLFWwindow* window = glfwCreateWindow(width, height, title, nullptr, nullptr);
+
+  if (!window) {
+    glfwTerminate();
+    return false;
+  }
+
+  glfwSetWindowPos(window, posX, posY);
+
+  glfwSetErrorCallback([](int error, const char* description) {
+    printf("GLFW Error %d: %s\n", error, description);
+  });
+
+  glfwSetKeyCallback(window,
+                     [](GLFWwindow* window, int key, int code, int action, int mods) {
+                       const bool pressed = action != GLFW_RELEASE;
+                       if (key == GLFW_KEY_ESCAPE && pressed) {
+                         glfwSetWindowShouldClose(window, GLFW_TRUE);
+                       }
+                     });
+
+#if defined(GLFW_EXPOSE_NATIVE_WIN32)
+  HWND hwnd = glfwGetWin32Window(window);
+  SetWindowLongPtr(
+      hwnd, GWL_STYLE,
+      GetWindowLongPtrA(hwnd, GWL_STYLE) & ~(WS_MAXIMIZEBOX | WS_MINIMIZEBOX));
+#elif defined(GLFW_EXPOSE_NATIVE_X11)
+  Display* display = glfwGetX11Display();
+  Window x11Window = glfwGetX11Window(window);
+  XSetWindowAttributes attributes;
+  attributes.override_redirect = True;
+  XChangeWindowAttributes(display, x11Window, CWOverrideRedirect, &attributes);
+#endif
 
   return true;
 }

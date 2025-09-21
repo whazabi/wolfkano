@@ -28,6 +28,20 @@ include_directories(${Vulkan_INCLUDE_DIR})
 message(STATUS "Vulkan_INCLUDE_DIR: ${Vulkan_INCLUDE_DIR}")
 link_directories(${Vulkan_INCLUDE_DIR}/../lib)
 
+FetchContent_Declare(spirvreflect
+    GIT_REPOSITORY https://github.com/KhronosGroup/SPIRV-Reflect.git
+    GIT_TAG vulkan-sdk-1.4.321.0)
+
+if(NOT spirvreflect_POPULATED)
+  set(SPIRV_REFLECT_EXECUTABLE OFF CACHE BOOL "SPIRV_REFLECT_EXE" FORCE)
+  set(SPIRV_REFLECT_EXAMPLES OFF CACHE BOOL "SPIRV_REFLECT_EXAMPLES" FORCE)
+  set(SPIRV_REFLECT_STATIC_LIB ON CACHE BOOL "SPIRV_REFLECT_STATIC_LIB" FORCE)
+  FetchContent_Populate(spirvreflect)
+endif()
+add_subdirectory(${spirvreflect_SOURCE_DIR})
+
+FetchContent_MakeAvailable(spirvreflect)
+
 FetchContent_Declare(
         volk
         GIT_REPOSITORY https://github.com/zeux/volk.git
@@ -89,33 +103,22 @@ include_directories(${glm_SOURCE_DIR})
 include_directories(${vma_SOURCE_DIR}/include)
 include_directories(${GLFW_SOURCE_DIR}/include)
 include_directories(${imgui_SOURCE_DIR}/)
+include_directories(${spirvcross_SOURCE_DIR})
+include_directories(${spirvreflect_SOURCE_DIR})
 
 set(RequiredVulkanSDKLIBS 
-    debug OSDependentd optimized OSDependent
-    debug MachineIndependentd optimized MachineIndependent
-    debug GenericCodeGend optimized GenericCodeGen
-    debug glslangd optimized glslang
-    debug SPIRVd optimized SPIRV
-    debug SPIRV-Toolsd optimized SPIRV-Tools
-    debug SPIRV-Tools-optd optimized SPIRV-Tools-opt
-    debug glslang-default-resource-limitsd optimized glslang-default-resource-limits
-    debug spirv-cross-cored optimized spirv-cross-core
-    debug spirv-cross-glsld optimized spirv-cross-glsl
-    debug spirv-cross-reflectd optimized spirv-cross-reflect)
-if (GLSLANG_LIB)
-  set(RequiredVulkanSDKLIBS 
-      debug OSDependentd optimized OSDependent
-      debug MachineIndependentd optimized MachineIndependent
-      debug GenericCodeGend optimized GenericCodeGen
-      debug glslangd optimized glslang
-      debug SPIRVd optimized SPIRV
-      debug SPIRV-Toolsd optimized SPIRV-Tools
-      debug SPIRV-Tools-optd optimized SPIRV-Tools-opt
-      debug glslang-default-resource-limitsd optimized glslang-default-resource-limits
-      debug spirv-cross-cored optimized spirv-cross-core
-      debug spirv-cross-glsld optimized spirv-cross-glsl
-      debug spirv-cross-reflectd optimized spirv-cross-reflect)
-endif()
+    debug OSDependent optimized OSDependent
+    debug MachineIndependent optimized MachineIndependent
+    debug GenericCodeGen optimized GenericCodeGen
+    debug glslang optimized glslang
+    debug SPIRV optimized SPIRV
+    debug SPIRV-Tools optimized SPIRV-Tools
+    debug SPIRV-Tools-opt optimized SPIRV-Tools-opt
+    debug glslang-default-resource-limits optimized glslang-default-resource-limits
+    debug spirv-cross-core optimized spirv-cross-core
+    debug spirv-cross-glsl optimized spirv-cross-glsl
+    debug spirv-cross-reflect optimized spirv-cross-reflect)
+
 
 add_subdirectory(src/core)
 add_subdirectory(src/examples)

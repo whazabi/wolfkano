@@ -14,15 +14,17 @@
 
 #include "Camera.h"
 
-static whzcore::Camera* _camera = nullptr;
+extern whzcore::Camera* _camera;
 
 bool initWindow(GLFWwindow** outWindow, whzcore::Camera* camPtr, int width = 1280,
                 int height = 720);
 
-int _width = 0;
-int _height = 0;
-bool _mouseLeftPressed = false;
-bool _mouseRightPressed = false;
-glm::vec2 _mousePos = glm::vec2(0.0f);
+bool initWindow(GLFWwindow** outWindow, const char* title);
+
+extern int _width;
+extern int _height;
+extern bool _mouseLeftPressed;
+extern bool _mouseRightPressed;
+extern glm::vec2 _mousePos;
 
 #endif
