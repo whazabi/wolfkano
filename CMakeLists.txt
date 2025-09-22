@@ -97,6 +97,24 @@ if (NOT imgui_POPULATED)
 endif ()
 FetchContent_MakeAvailable(imgui)
 
+FetchContent_Declare(
+  stb
+  GIT_REPOSITORY https://github.com/nothings/stb.git
+)
+FetchContent_Populate(stb)
+FetchContent_MakeAvailable(stb)
+
+FetchContent_Declare(
+  fastgltf
+  GIT_REPOSITORY https://github.com/spnda/fastgltf.git
+  GIT_TAG v0.9.0
+)
+if(NOT fastgltf_POPULATED)
+  FetchContent_Populate(fastgltf)
+endif()
+message(${fastgltf_SOURCE_DIR})
+add_subdirectory(${fastgltf_SOURCE_DIR})
+FetchContent_MakeAvailable(fastgltf)
 
 include_directories(${volk_SOURCE_DIR})
 include_directories(${glm_SOURCE_DIR})
@@ -105,6 +123,8 @@ include_directories(${GLFW_SOURCE_DIR}/include)
 include_directories(${imgui_SOURCE_DIR}/)
 include_directories(${spirvcross_SOURCE_DIR})
 include_directories(${spirvreflect_SOURCE_DIR})
+include_directories(${stb_SOURCE_DIR})
+include_directories(${fastgltf_SOURCE_DIR}/include/fastgltf)
 
 set(RequiredVulkanSDKLIBS 
     debug OSDependent optimized OSDependent

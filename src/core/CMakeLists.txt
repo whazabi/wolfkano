@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.12)
 
+project(whazabi_core)
 file(GLOB_RECURSE sources CMAKE_CONFIGURE_DEPENDS *.cpp *.h)
 
 add_library(whazabi_core ${sources})

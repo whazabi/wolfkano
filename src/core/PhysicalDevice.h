@@ -65,8 +65,6 @@ class PhysicalDevice final {
     return _fragmentDensityMapOffsetFeature.fragmentDensityMapOffset == VK_TRUE;
   }
 
-  VkPhysicalDevice vkPhysicalDevice() const { return _physicalDevice; }
-
  private:
   void enumerateSurfaceFormats(VkSurfaceKHR surface);
   void enumerateSurfaceCapabilities(VkSurfaceKHR surface);
