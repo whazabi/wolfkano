@@ -14,7 +14,7 @@ configure:
 
 # Build the project
 build: configure
-	cmake --build $(BUILD_DIR) --config $(CONFIG)
+	cmake --build $(BUILD_DIR) --config $(CONFIG) -j$(shell nproc)
 
 # Clean the build directory
 clean:
