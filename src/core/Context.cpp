@@ -368,7 +368,6 @@ std::shared_ptr<Buffer> Context::createBuffer(size_t size, VkBufferUsageFlags fl
 
 std::shared_ptr<Buffer> Context::createPersistentBuffer(size_t size,
                                                         VkBufferUsageFlags flags,
-                                                        VmaMemoryUsage memoryUsage,
                                                         const std::string& name) const {
   const VkMemoryPropertyFlags cpuVisibleMemoryFlags =
       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |

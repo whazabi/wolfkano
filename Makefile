@@ -1,0 +1,54 @@
+# Makefile for whazabi_renderer project
+
+# Default configuration
+CONFIG ?= Debug
+BUILD_DIR = build
+
+.PHONY: all clean configure build rebuild
+
+all: build
+
+# Configure the build system
+configure:
+	cmake -B $(BUILD_DIR) -GNinja
+
+# Build the project
+build: configure
+	cmake --build $(BUILD_DIR) --config $(CONFIG)
+
+# Clean the build directory
+clean:
+	rm -rf $(BUILD_DIR)
+
+# Rebuild from scratch
+rebuild: clean build
+
+# Build with debug configuration
+debug:
+	$(MAKE) CONFIG=Debug build
+
+# Build with release configuration
+release:
+	$(MAKE) CONFIG=Release build
+
+# Install the project
+install:
+	cmake --install $(BUILD_DIR) --config $(CONFIG)
+
+# Run the triangle example
+run-triangle: build
+	./$(BUILD_DIR)/src/examples/triangle/Triangle
+
+help:
+	@echo "Available targets:"
+	@echo "  all (default) - Configure and build the project"
+	@echo "  configure     - Configure the build system with CMake"
+	@echo "  build         - Build the project"
+	@echo "  clean         - Remove the build directory"
+	@echo "  rebuild       - Clean and rebuild from scratch"
+	@echo "  debug         - Build with Debug configuration"
+	@echo "  release       - Build with Release configuration"
+	@echo "  install       - Install the project"
+	@echo "  run-triangle  - Run the Triangle example"
+	@echo ""
+	@echo "Configuration can be set with CONFIG=Debug or CONFIG=Release"

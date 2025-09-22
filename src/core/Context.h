@@ -95,7 +95,6 @@ class Context final {
                                        const std::string& name = "") const;
 
   std::shared_ptr<Buffer> createPersistentBuffer(size_t size, VkBufferUsageFlags flags,
-                                                 VmaMemoryUsage memoryUsage,
                                                  const std::string& name = "") const;
 
   std::shared_ptr<Buffer> createStagingBuffer(VkDeviceSize size, VkBufferUsageFlags flags,

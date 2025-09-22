@@ -74,6 +74,9 @@
         "variant": "cpp",
         "fstream": "cpp",
         "filesystem": "cpp",
-        "codecvt": "cpp"
+        "codecvt": "cpp",
+        "csignal": "cpp",
+        "forward_list": "cpp",
+        "regex": "cpp"
     }
 }
