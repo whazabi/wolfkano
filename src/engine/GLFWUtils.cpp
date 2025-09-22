@@ -18,9 +18,10 @@ glm::vec2 _mousePos = glm::vec2(0.0f);
 
 #if defined(_WIN32) || defined(__linux__)
 
-bool initWindow(GLFWwindow** outWindow, whzcore::Camera* camPtr, int width, int height) {
+void* initWindow(GLFWwindow** outWindow, whzcore::Camera* camPtr, int width, int height) {
+  void* windowHandle = nullptr;
   if (!glfwInit()) {
-    return false;
+    return windowHandle;
   }
 
   _camera = camPtr;
@@ -38,7 +39,7 @@ bool initWindow(GLFWwindow** outWindow, whzcore::Camera* camPtr, int width, int 
   GLFWwindow* window = glfwCreateWindow(width, height, title, monitor, nullptr);
   if (!window) {
     glfwTerminate();
-    return false;
+    return windowHandle;
   }
 
 #if defined(GLFW_EXPOSE_NATIVE_WIN32)
@@ -46,12 +47,19 @@ bool initWindow(GLFWwindow** outWindow, whzcore::Camera* camPtr, int width, int 
   SetWindowLongPtr(
       hwnd, GWL_STYLE,
       GetWindowLongPtrA(hwnd, GWL_STYLE) & ~(WS_MAXIMIZEBOX | WS_MINIMIZEBOX));
+  windowHandle = (void*)hwnd;
 #elif defined(GLFW_EXPOSE_NATIVE_X11)
   Display* display = glfwGetX11Display();
   Window x11Window = glfwGetX11Window(window);
   XSetWindowAttributes attributes;
   attributes.override_redirect = True;
   XChangeWindowAttributes(display, x11Window, CWOverrideRedirect, &attributes);
+  windowHandle = (void*)x11Window;
+#elif defined(GLFW_EXPOSE_NATIVE_WAYLAND)
+  struct wl_display* display = glfwGetWaylandDisplay();
+  struct wl_surface* surface = glfwGetWaylandWindow(window);
+  // Set up Wayland-specific window attributes here
+  windowHandle = (void*)surface;
 #endif
 
   glfwSetWindowPos(window, posX, posY);
@@ -144,12 +152,13 @@ bool initWindow(GLFWwindow** outWindow, whzcore::Camera* camPtr, int width, int 
     *outWindow = window;
   }
 
-  return true;
+  return windowHandle;
 }
 
-bool initWindow(GLFWwindow** outWindow, const char* title = "WhazabiEngine") {
+void* initWindow(GLFWwindow** outWindow, const char* title = "WhazabiEngine") {
+  void* windowHandle = nullptr;
   if (!glfwInit()) {
-    return false;
+    return windowHandle;
   }
 
   glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
@@ -164,7 +173,7 @@ bool initWindow(GLFWwindow** outWindow, const char* title = "WhazabiEngine") {
 
   if (!window) {
     glfwTerminate();
-    return false;
+    return windowHandle;
   }
 
   glfwSetWindowPos(window, posX, posY);
@@ -186,19 +195,26 @@ bool initWindow(GLFWwindow** outWindow, const char* title = "WhazabiEngine") {
   SetWindowLongPtr(
       hwnd, GWL_STYLE,
       GetWindowLongPtrA(hwnd, GWL_STYLE) & ~(WS_MAXIMIZEBOX | WS_MINIMIZEBOX));
+  windowHandle = (void*)hwnd;
 #elif defined(GLFW_EXPOSE_NATIVE_X11)
   Display* display = glfwGetX11Display();
   Window x11Window = glfwGetX11Window(window);
   XSetWindowAttributes attributes;
   attributes.override_redirect = True;
   XChangeWindowAttributes(display, x11Window, CWOverrideRedirect, &attributes);
+  windowHandle = (void*)x11Window;
+#elif defined(GLFW_EXPOSE_NATIVE_WAYLAND)
+  struct wl_display* display = glfwGetWaylandDisplay();
+  struct wl_surface* surface = glfwGetWaylandWindow(window);
+  // Set up Wayland-specific window attributes here
+  windowHandle = (void*)surface;
 #endif
 
   if (outWindow) {
     *outWindow = window;
   }
 
-  return true;
+  return windowHandle;
 }
 
 #endif

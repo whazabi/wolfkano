@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.11)
+cmake_minimum_required(VERSION 3.24)
 
 project ("WHAZABI-Renderer" VERSION 0.0.1 LANGUAGES C CXX)
 
@@ -9,6 +9,9 @@ find_package(Vulkan REQUIRED)
 
 # Download dependencies automatically
 include(FetchContent)
+
+# not working correctly yet maybe in the future
+#set(FETCHCONTENT_UPDATES_DISCONNECTED ON)
 
 
 if (VulkanHeaderVersion2 GREATER_EQUAL 13275)
@@ -72,6 +75,7 @@ if(NOT glfw_POPULATED)
   set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
   set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
   set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(GLFW_BUILD_WAYLAND ON CACHE BOOL "" FORCE)
   FetchContent_MakeAvailable(glfw)
 endif()
 
@@ -79,6 +83,7 @@ FetchContent_Declare(
     imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
     GIT_TAG v1.92.3
+    FIND_PACKAGE_ARGS 1.92.3
 )
 FetchContent_GetProperties(imgui)
 if (NOT imgui_POPULATED)
@@ -101,7 +106,6 @@ FetchContent_Declare(
   stb
   GIT_REPOSITORY https://github.com/nothings/stb.git
 )
-FetchContent_Populate(stb)
 FetchContent_MakeAvailable(stb)
 
 FetchContent_Declare(
@@ -109,12 +113,40 @@ FetchContent_Declare(
   GIT_REPOSITORY https://github.com/spnda/fastgltf.git
   GIT_TAG v0.9.0
 )
-if(NOT fastgltf_POPULATED)
-  FetchContent_Populate(fastgltf)
-endif()
-message(${fastgltf_SOURCE_DIR})
-add_subdirectory(${fastgltf_SOURCE_DIR})
 FetchContent_MakeAvailable(fastgltf)
+
+if(WIN32)
+  set(WIN_MANAGER "Win32")
+elseif(UNIX AND NOT APPLE)
+  # Check for Wayland first
+  find_package(ECM QUIET NO_MODULE)
+  if(ECM_FOUND)
+    list(APPEND CMAKE_MODULE_PATH ${ECM_FIND_MODULE_DIR})
+    include(ECMFindModuleHelpers)
+    find_package(Wayland QUIET COMPONENTS Client)
+  else()
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+      pkg_check_modules(Wayland QUIET wayland-client)
+    endif()
+  endif()
+  
+  # Set WIN_MANAGER based on what's available
+  if(Wayland_FOUND OR WAYLAND_FOUND)
+    set(WIN_MANAGER "Wayland")
+    message(STATUS "Using Wayland window system")
+  else()
+    # Fall back to X11
+    find_package(X11 QUIET)
+    if(X11_FOUND)
+      set(WIN_MANAGER "X11")
+      message(STATUS "Using X11 window system")
+    else()
+      message(WARNING "Neither Wayland nor X11 found, please install the necessary packages")
+      set(WIN_MANAGER "None")
+    endif()
+  endif()
+endif()
 
 include_directories(${volk_SOURCE_DIR})
 include_directories(${glm_SOURCE_DIR})

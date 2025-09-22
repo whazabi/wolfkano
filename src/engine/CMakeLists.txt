@@ -9,3 +9,10 @@ target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../
 target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_20)
 set_target_properties(${PROJECT_NAME} PROPERTIES CXX_STANDARD 20)
 
+if(WIN_MANAGER STREQUAL "Win32")
+  target_compile_definitions(${PROJECT_NAME} PUBLIC USE_WIN32)
+elseif(WIN_MANAGER STREQUAL "Wayland")
+  target_compile_definitions(${PROJECT_NAME} PUBLIC USE_WAYLAND)
+elseif(WIN_MANAGER STREQUAL "X11")
+  target_compile_definitions(${PROJECT_NAME} PUBLIC USE_X11)
+endif()

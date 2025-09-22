@@ -29,7 +29,7 @@ std::filesystem::path getExecutablePath() {
 }
 
 int main(int argc, char** argv) {
-  initWindow(&_window, "Triangle");
+  void* windowHandle = initWindow(&_window, "Triangle");
 
   std::vector<std::string> validationLayers;
 #ifdef _DEBUG
@@ -37,10 +37,16 @@ int main(int argc, char** argv) {
 #endif
 
   whzcore::Context::enableDefaultFeatures();
-  void* windowHandle = (void*)glfwGetX11Window(_window);
+  // void* windowHandle = (void*)glfwGetX11Window(_window);
   whzcore::Context context(windowHandle, validationLayers,
                            {
+#ifdef USE_WIN32
+                               VK_KHR_WIN32_SURFACE_EXTENSION_NAME,
+#elif defined(USE_X11)
                                VK_KHR_XLIB_SURFACE_EXTENSION_NAME,
+#elif defined(USE_WAYLAND)
+                               VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME,
+#endif
                                VK_KHR_SURFACE_EXTENSION_NAME,
                                VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
                                VK_EXT_DEBUG_UTILS_EXTENSION_NAME,

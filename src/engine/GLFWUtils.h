@@ -1,10 +1,13 @@
 #pragma once
 
-#if defined(_WIN32)
+#ifdef USE_WIN32
 #define GLFW_EXPOSE_NATIVE_WIN32
 #define GLFW_EXPOSE_NATIVE_WGL
-#elif defined(__linux__)
+#elif defined(USE_X11)
 #define GLFW_EXPOSE_NATIVE_X11
+#define GLFW_EXPOSE_NATIVE_GLX
+#elif defined(USE_WAYLAND)
+#define GLFW_EXPOSE_NATIVE_WAYLAND
 #define GLFW_EXPOSE_NATIVE_GLX
 
 #include <GLFW/glfw3.h>
@@ -16,10 +19,10 @@
 
 extern whzcore::Camera* _camera;
 
-bool initWindow(GLFWwindow** outWindow, whzcore::Camera* camPtr, int width = 1280,
-                int height = 720);
+void* initWindow(GLFWwindow** outWindow, whzcore::Camera* camPtr, int width = 1280,
+                 int height = 720);
 
-bool initWindow(GLFWwindow** outWindow, const char* title);
+void* initWindow(GLFWwindow** outWindow, const char* title);
 
 extern int _width;
 extern int _height;

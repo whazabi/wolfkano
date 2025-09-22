@@ -1,8 +1,12 @@
 #define VOLK_IMPLEMENTATION
 #include "Context.h"
 
-#ifdef VK_USE_PLATFORM_XLIB_KHR
+#ifdef VK_USE_PLATFORM_WIN32_KHR
+#include <windows.h>
+#elif defined(VK_USE_PLATFORM_XLIB_KHR)
 #include <X11/Xlib.h>
+#elif defined(VK_USE_PLATFORM_WAYLAND_KHR)
+#include <wayland-client.h>
 #endif
 
 #include <algorithm>
@@ -182,6 +186,18 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
           .window = reinterpret_cast<Window>(window),
       };
       VK_CHECK(vkCreateXlibSurfaceKHR(_instance, &surfaceCreateInfo, nullptr, &_surface));
+    }
+  }
+#elif defined(VK_USE_PLATFORM_WAYLAND_KHR) && defined(VK_KHR_wayland_surface)
+  if (_enabledInstanceExtensions.contains(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME)) {
+    if (window != nullptr) {
+      const VkWaylandSurfaceCreateInfoKHR surfaceCreateInfo = {
+          .sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR,
+          .display = wl_display_connect(nullptr),
+          .surface = reinterpret_cast<struct wl_surface*>(window),
+      };
+      VK_CHECK(
+          vkCreateWaylandSurfaceKHR(_instance, &surfaceCreateInfo, nullptr, &_surface));
     }
   }
 #endif

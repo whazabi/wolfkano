@@ -5,9 +5,13 @@
 #define NOMINMAX
 #define VK_USE_PLATFORM_WIN32_KHR
 #endif
-#elif defined(__linux__)
+#elif defined(USE_X11)
 #ifndef VK_USE_PLATFORM_XLIB_KHR
 #define VK_USE_PLATFORM_XLIB_KHR
+#endif
+#elif defined(USE_WAYLAND)
+#ifndef VK_USE_PLATFORM_WAYLAND_KHR
+#define VK_USE_PLATFORM_WAYLAND_KHR
 #endif
 #endif
 
