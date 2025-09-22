@@ -147,6 +147,8 @@ elseif(UNIX AND NOT APPLE)
   endif()
 endif()
 
+#quickfix since porblems with libnvidia-egl-wayland1
+set (WIN_MANAGER "X11")
 include_directories(${volk_SOURCE_DIR})
 include_directories(${glm_SOURCE_DIR})
 include_directories(${vma_SOURCE_DIR}/include)
