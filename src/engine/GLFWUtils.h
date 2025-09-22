@@ -8,7 +8,8 @@
 #define GLFW_EXPOSE_NATIVE_GLX
 #elif defined(USE_WAYLAND)
 #define GLFW_EXPOSE_NATIVE_WAYLAND
-#define GLFW_EXPOSE_NATIVE_GLX
+#define GLFW_EXPOSE_NATIVE_EGL
+#endif
 
 #include <GLFW/glfw3.h>
 #include <GLFW/glfw3native.h>
@@ -29,5 +30,3 @@ extern int _height;
 extern bool _mouseLeftPressed;
 extern bool _mouseRightPressed;
 extern glm::vec2 _mousePos;
-
-#endif
