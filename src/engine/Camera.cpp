@@ -2,7 +2,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
-#include "Utils.h"
+#include "core/Utils.h"
 
 namespace whzcore {
 Camera::Camera(const glm::vec3& position, const glm::vec3& target, const glm::vec3& up,

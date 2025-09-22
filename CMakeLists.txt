@@ -141,4 +141,5 @@ set(RequiredVulkanSDKLIBS
 
 
 add_subdirectory(src/core)
+add_subdirectory(src/engine)
 add_subdirectory(src/examples)

@@ -5,7 +5,7 @@
 
 #include "core/Context.h"
 #include "core/FrameBuffer.h"
-#include "core/GLFWUtils.h"
+#include "engine/GLFWUtils.h"
 
 GLFWwindow* _window = nullptr;
 

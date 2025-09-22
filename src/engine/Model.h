@@ -53,9 +53,9 @@ struct Texture {
   Texture(const std::vector<char>& imageData, bool useFloat = false);
   ~Texture();
   void* data = nullptr;
-  uint32_t width = 0;
-  uint32_t height = 0;
-  uint8_t channels = 0;
+  int width = 0;
+  int height = 0;
+  int channels = 0;
 };
 
 struct IndirectDrawAndMeshData {

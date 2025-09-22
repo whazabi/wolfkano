@@ -6,7 +6,7 @@
 #include <glm/glm.hpp>
 
 #include "Camera.h"
-#include "Utils.h"
+#include "core/Utils.h"
 
 // Define the global variables declared as extern in the header
 whzcore::Camera* _camera = nullptr;
