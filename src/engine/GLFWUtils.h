@@ -18,9 +18,9 @@
 
 #include "Camera.h"
 
-extern whzcore::Camera* _camera;
+extern whzengine::Camera* _camera;
 
-void* initWindow(GLFWwindow** outWindow, whzcore::Camera* camPtr, int width = 1280,
+void* initWindow(GLFWwindow** outWindow, whzengine::Camera* camPtr, int width = 1280,
                  int height = 720);
 
 void* initWindow(GLFWwindow** outWindow, const char* title);

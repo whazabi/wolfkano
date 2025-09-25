@@ -4,7 +4,15 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
-namespace whzcore {
+
+struct UniformTransforms {
+  glm::aligned_mat4 model;
+  glm::aligned_mat4 view;
+  glm::aligned_mat4 projection;
+  glm::aligned_mat4 prevViewMat = glm::mat4(1.0);
+  glm::aligned_mat4 jitter = glm::mat4(1.0);
+};
+namespace whzengine {
 
 class Camera {
  public:
@@ -52,4 +60,4 @@ class Camera {
 
   static constexpr float _speed = 4.0f;
 };
-}  // namespace whzcore
+}  // namespace whzengine

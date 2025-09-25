@@ -72,7 +72,9 @@ class Context final {
   static void enableDefaultFeatures();
   static void enableMultiView();
 
-  static void enableDynamicRendering();
+  static void enableDynamicRenderingFeature();
+
+  static void enableBufferDeviceAddressFeature();
 
   static bool isMultiviewEnabled();
 

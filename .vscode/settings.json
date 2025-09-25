@@ -77,6 +77,9 @@
         "codecvt": "cpp",
         "csignal": "cpp",
         "forward_list": "cpp",
-        "regex": "cpp"
+        "regex": "cpp",
+        "future": "cpp",
+        "ranges": "cpp",
+        "stdfloat": "cpp"
     }
 }

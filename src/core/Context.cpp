@@ -343,7 +343,14 @@ void Context::enableDefaultFeatures() {
 
 void Context::enableMultiView() { _enableMultiViewFlag = true; }
 
-void Context::enableDynamicRendering() { _enable13Features.dynamicRendering = VK_TRUE; }
+void Context::enableDynamicRenderingFeature() {
+  _enable13Features.dynamicRendering = VK_TRUE;
+}
+
+void Context::enableBufferDeviceAddressFeature() {
+  enable12Features_.bufferDeviceAddress = VK_TRUE;
+  enable12Features_.bufferDeviceAddressCaptureReplay = VK_TRUE;
+}
 
 bool Context::isMultiviewEnabled() { return _enableMultiViewFlag; }
 

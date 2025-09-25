@@ -4,7 +4,7 @@
 
 #include "core/Utils.h"
 
-namespace whzcore {
+namespace whzengine {
 Camera::Camera(const glm::vec3& position, const glm::vec3& target, const glm::vec3& up,
                float near, float far, float aspect)
     : _position(position),
@@ -73,4 +73,4 @@ glm::vec3 Camera::position() const { return _position; }
 
 glm::mat4 Camera::projectionMatrix() const { return _projectionMatrix; }
 
-}  // namespace whzcore
+}  // namespace whzengine

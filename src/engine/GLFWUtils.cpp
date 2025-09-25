@@ -9,7 +9,7 @@
 #include "core/Utils.h"
 
 // Define the global variables declared as extern in the header
-whzcore::Camera* _camera = nullptr;
+whzengine::Camera* _camera = nullptr;
 int _width = 0;
 int _height = 0;
 bool _mouseLeftPressed = false;
@@ -18,7 +18,8 @@ glm::vec2 _mousePos = glm::vec2(0.0f);
 
 #if defined(_WIN32) || defined(__linux__)
 
-void* initWindow(GLFWwindow** outWindow, whzcore::Camera* camPtr, int width, int height) {
+void* initWindow(GLFWwindow** outWindow, whzengine::Camera* camPtr, int width,
+                 int height) {
   void* windowHandle = nullptr;
   if (!glfwInit()) {
     return windowHandle;

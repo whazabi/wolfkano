@@ -113,6 +113,18 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(fastgltf)
 
+FetchContent_Declare(
+        bshoshanythreadpool
+        GIT_REPOSITORY https://github.com/bshoshany/thread-pool.git
+        GIT_TAG v5.0.0
+)
+
+FetchContent_GetProperties(bshoshanythreadpool)
+if(NOT bshoshanythreadpool_POPULATED)
+FetchContent_Populate(bshoshanythreadpool)
+endif()
+
+
 if(WIN32)
   set(WIN_MANAGER "Win32")
 elseif(UNIX AND NOT APPLE)
@@ -136,6 +148,7 @@ include_directories(${spirvcross_SOURCE_DIR})
 include_directories(${spirvreflect_SOURCE_DIR})
 include_directories(${stb_SOURCE_DIR})
 include_directories(${fastgltf_SOURCE_DIR}/include/fastgltf)
+include_directories(${bshoshanythreadpool_SOURCE_DIR})
 
 set(RequiredVulkanSDKLIBS 
     debug OSDependent optimized OSDependent
