@@ -38,6 +38,8 @@ class CommandQueueManager {
 
   void endCmdBuffer(VkCommandBuffer cmdBuffer);
 
+  uint32_t queueFamilyIndex() const { return _queueFamilyIndex; }
+
   VkCommandBuffer getCmdBuffer();
 
  private:

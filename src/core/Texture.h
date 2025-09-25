@@ -68,7 +68,7 @@ class Texture final {
 
   uint32_t numMipLevels() const { return _mipLevels; }
 
-  void generateMipMaps(VkCommandBuffer cmdBuffer);
+  void generateMips(VkCommandBuffer cmdBuffer);
 
   std::vector<std::shared_ptr<VkImageView>> generateViewForMips();
 

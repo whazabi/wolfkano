@@ -72,6 +72,8 @@ class Context final {
   static void enableDefaultFeatures();
   static void enableMultiView();
 
+  static void enableDynamicRendering();
+
   static bool isMultiviewEnabled();
 
   static void enableFragmentDensityMapFeatures();

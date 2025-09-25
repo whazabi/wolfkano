@@ -343,6 +343,8 @@ void Context::enableDefaultFeatures() {
 
 void Context::enableMultiView() { _enableMultiViewFlag = true; }
 
+void Context::enableDynamicRendering() { _enable13Features.dynamicRendering = VK_TRUE; }
+
 bool Context::isMultiviewEnabled() { return _enableMultiViewFlag; }
 
 void Context::enableFragmentDensityMapFeatures() {

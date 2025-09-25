@@ -134,7 +134,7 @@ void Texture::uploadAndGenMips(VkCommandBuffer cmdBuffer, const Buffer* stagingB
   _context.beginDebugUtilsLabel(cmdBuffer,
                                 "Transition to Shader_Read_Only & Generate mips",
                                 {1.0f, 0.0f, 0.0f, 1.0f});
-  generateMipMaps(cmdBuffer);
+  generateMips(cmdBuffer);
   if (_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
     transitionImageLayout(cmdBuffer, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
   }
@@ -382,7 +382,7 @@ uint32_t Texture::getMipLevelsCount(uint32_t texWidth, uint32_t texHeight) const
   return static_cast<uint32_t>(std::floor(std::log2(std::max(texWidth, texHeight)))) + 1;
 }
 
-void Texture::generateMipMaps(VkCommandBuffer cmdBuffer) {
+void Texture::generateMips(VkCommandBuffer cmdBuffer) {
   if (!_generateMips) {
     return;
   }

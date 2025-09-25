@@ -82,7 +82,6 @@ FetchContent_Declare(
     imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
     GIT_TAG v1.92.3
-    FIND_PACKAGE_ARGS 1.92.3
 )
 FetchContent_GetProperties(imgui)
 if (NOT imgui_POPULATED)
