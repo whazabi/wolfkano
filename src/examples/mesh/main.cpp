@@ -82,10 +82,9 @@ int main(int argc, char** argv) {
   std::cout << "Loaded GLTF model" << std::endl;
   gltfLoader.convertModel2SingleBufferOptimized(context, cmdMgr, cmdBuffer, *scene.get(),
                                                 buffers, textures, samplers);
-  std::cout << "BLUBB\n";
   numMeshes = scene->meshes.size();
   cmdMgr.endCmdBuffer(cmdBuffer);
-
+  std::cout << "BLUBB\n";
   VkPipelineStageFlags flags = VK_PIPELINE_STAGE_TRANSFER_BIT;
   const auto submitInfo =
       context.swapchain()->createSubmitInfo(&cmdBuffer, &flags, false, false);

@@ -151,7 +151,7 @@ class Context final {
   std::shared_ptr<Texture> createTexture(
       VkImageType type, VkFormat format, VkImageCreateFlags createFlags,
       VkImageUsageFlags usageFlags, VkExtent3D extents, uint32_t numMipLevels,
-      uint32_t layerCount, VkMemoryPropertyFlags memoryFlags, bool generateMips,
+      uint32_t layerCount, VkMemoryPropertyFlags memoryFlags, bool generateMips = false,
       VkSampleCountFlagBits msaaSamples = VK_SAMPLE_COUNT_1_BIT,
       const std::string& name = "") const;
 

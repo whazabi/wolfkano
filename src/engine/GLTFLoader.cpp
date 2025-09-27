@@ -40,21 +40,15 @@ void GLTFLoader::convertModel2SingleBufferOptimized(
   std::vector<Vertex> vertices;
   vertices.resize(vertexCount);
   std::vector<uint32_t> indices;
-  std::cout << "BLUBB\n";
-  // TODO HIER GEHT'S GRAD KAPUTT
+  indices.resize(indexCount);
   meshopt_remapIndexBuffer(indices.data(), nullptr, indexCount, &remap[0]);
-  std::cout << "BLUBB\n";
   meshopt_remapVertexBuffer(vertices.data(), vertexData.data(), indexCount,
                             sizeof(Vertex), &remap[0]);
-  std::cout << "BLUBB\n";
   meshopt_optimizeVertexCache(indices.data(), indices.data(), indexCount, vertexCount);
-  std::cout << "BLUBB\n";
   meshopt_optimizeOverdraw(indices.data(), indices.data(), indexCount,
                            &vertices[0].position.x, vertexCount, sizeof(Vertex), 1.05f);
-  std::cout << "BLUBB\n";
   meshopt_optimizeVertexFetch(vertices.data(), indices.data(), indexCount,
                               vertices.data(), vertexCount, sizeof(Vertex));
-  std::cout << "BLUBB\n";
   // Vertex buffer
   const auto verticesSize = sizeof(uint32_t) * vertices.size();
   buffers.emplace_back(context.createBuffer(verticesSize,
@@ -101,6 +95,7 @@ void GLTFLoader::convertModel2SingleBufferOptimized(
   std::cout << "Materials uploaded\n";
   // Textures
   for (size_t textureIndex = 0; const auto& texture : model.textures) {
+    std::cout << "Creating Texture " << textureIndex << "\n";
     textures.emplace_back(context.createTexture(
         VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, 0,
         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
@@ -114,6 +109,7 @@ void GLTFLoader::convertModel2SingleBufferOptimized(
         std::to_string(textureIndex)));
 
     // Upload texture
+    std::cout << "Uploading Texture " << textureIndex << "\n";
     auto uploadStagingBuffer = context.createStagingBuffer(
         textures.back()->vkDeviceSize(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
         std::to_string(textureIndex));
@@ -125,6 +121,7 @@ void GLTFLoader::convertModel2SingleBufferOptimized(
 
     ++textureIndex;
   }
+  std::cout << "Textures uploaded\n";
 }
 
 void GLTFLoader::loadMeshes(const fastgltf::Asset& asset, Model& model) {
