@@ -148,6 +148,19 @@ class Context final {
                                                    VkShaderStageFlagBits stages,
                                                    const std::string& name = "");
 
+  std::shared_ptr<Texture> createTexture(
+      VkImageType type, VkFormat format, VkImageCreateFlags createFlags,
+      VkImageUsageFlags usageFlags, VkExtent3D extents, uint32_t numMipLevels,
+      uint32_t layerCount, VkMemoryPropertyFlags memoryFlags, bool generateMips,
+      VkSampleCountFlagBits msaaSamples = VK_SAMPLE_COUNT_1_BIT,
+      const std::string& name = "") const;
+
+  std::shared_ptr<Sampler> createSampler(VkFilter minFilter, VkFilter magFilter,
+                                         VkSamplerAddressMode addressModeU,
+                                         VkSamplerAddressMode addressModeV,
+                                         VkSamplerAddressMode addressModeW, float maxLod,
+                                         const std::string& name = "") const;
+
   std::shared_ptr<Pipeline> createGraphicsPipeline(
       const Pipeline::GraphicsPipelineDescriptor& desc, VkRenderPass renderPass,
       const std::string& name = "");

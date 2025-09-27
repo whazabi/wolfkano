@@ -5,6 +5,9 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#define GLM_ENABLE_EXPERIMENTAL
+#include <glm/gtx/type_aligned.hpp>
+
 struct UniformTransforms {
   glm::aligned_mat4 model;
   glm::aligned_mat4 view;
@@ -12,6 +15,7 @@ struct UniformTransforms {
   glm::aligned_mat4 prevViewMat = glm::mat4(1.0);
   glm::aligned_mat4 jitter = glm::mat4(1.0);
 };
+
 namespace whzengine {
 
 class Camera {

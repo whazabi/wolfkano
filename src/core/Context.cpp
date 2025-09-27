@@ -21,6 +21,7 @@
 #include "FrameBuffer.h"
 #include "Pipeline.h"
 #include "RenderPass.h"
+#include "Sampler.h"
 #include "ShaderModule.h"
 #include "Texture.h"
 #include "Utils.h"
@@ -348,8 +349,8 @@ void Context::enableDynamicRenderingFeature() {
 }
 
 void Context::enableBufferDeviceAddressFeature() {
-  enable12Features_.bufferDeviceAddress = VK_TRUE;
-  enable12Features_.bufferDeviceAddressCaptureReplay = VK_TRUE;
+  _enable12Features.bufferDeviceAddress = VK_TRUE;
+  _enable12Features.bufferDeviceAddressCaptureReplay = VK_TRUE;
 }
 
 bool Context::isMultiviewEnabled() { return _enableMultiViewFlag; }
@@ -583,6 +584,26 @@ std::shared_ptr<ShaderModule> Context::createShaderModule(const std::vector<char
                                                           VkShaderStageFlagBits stages,
                                                           const std::string& name) {
   return std::make_shared<ShaderModule>(this, shader, entryPoint, stages, name);
+}
+
+std::shared_ptr<Texture> Context::createTexture(
+    VkImageType type, VkFormat format, VkImageCreateFlags createFlags,
+    VkImageUsageFlags usageFlags, VkExtent3D extents, uint32_t numMipLevels,
+    uint32_t layerCount, VkMemoryPropertyFlags memoryFlags, bool generateMips,
+    VkSampleCountFlagBits msaaSamples, const std::string& name) const {
+  return std::make_shared<Texture>(*this, type, format, createFlags, usageFlags, extents,
+                                   numMipLevels, layerCount, memoryFlags, generateMips,
+                                   msaaSamples, name);
+}
+
+std::shared_ptr<Sampler> Context::createSampler(VkFilter minFilter, VkFilter magFilter,
+                                                VkSamplerAddressMode addressModeU,
+                                                VkSamplerAddressMode addressModeV,
+                                                VkSamplerAddressMode addressModeW,
+                                                float maxLod,
+                                                const std::string& name) const {
+  return std::make_shared<Sampler>(*this, minFilter, magFilter, addressModeU,
+                                   addressModeV, addressModeW, maxLod, name);
 }
 
 std::shared_ptr<Pipeline> Context::createGraphicsPipeline(

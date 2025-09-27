@@ -4,6 +4,8 @@
 #include "core/Context.h"
 #include "engine/Camera.h"
 #include "engine/GLFWUtils.h"
+#include "engine/GLTFLoader.h"
+#include "engine/RingBuffer.h"
 
 GLFWwindow* window = nullptr;
 whzengine::Camera camera(glm::vec3(-9.f, 2.f, 2.f));
@@ -38,7 +40,7 @@ int main(int argc, char** argv) {
   whzcore::Context::enableBufferDeviceAddressFeature();
 
   whzcore::Context context(windowHandle, validationLayers, instExtension, deviceExtension,
-                           0, true);
+                           0);
 
   const VkExtent2D extents =
       context.physicalDevice().surfaceCapabilities().minImageExtent;
@@ -50,8 +52,8 @@ int main(int argc, char** argv) {
   static const uint32_t framesInFlight =
       static_cast<uint32_t>(context.swapchain()->imageCount());
 
-  auto cmdMgr = context.createGraphicsCommandManager(framesInFlight, framesInFlight,
-                                                     "main command");
+  auto cmdMgr =
+      context.createGraphicsCommandQueue(framesInFlight, framesInFlight, "main command");
 
   UniformTransforms transform = {.model = glm::mat4(1.0f),
                                  .view = camera.viewMatrix(),
@@ -111,7 +113,7 @@ int main(int argc, char** argv) {
       context.createShaderModule((resourcesFolder / "bindless.frag").string(),
                                  VK_SHADER_STAGE_FRAGMENT_BIT, "main fragment");
 
-  const std::vector<VulkanCore::Pipeline::SetDescriptor> setLayout = {
+  const std::vector<whcore::Pipeline::SetDescriptor> setLayout = {
       {
           .set = CAMERA_SET,  // set number
           .bindings = {VkDescriptorSetLayoutBinding(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
