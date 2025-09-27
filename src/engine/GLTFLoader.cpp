@@ -96,6 +96,7 @@ void GLTFLoader::convertModel2SingleBufferOptimized(
   // Textures
   for (size_t textureIndex = 0; const auto& texture : model.textures) {
     std::cout << "Creating Texture " << textureIndex << "\n";
+    std::cout << "size: " << texture->width << "x" << texture->height << "\n";
     textures.emplace_back(context.createTexture(
         VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, 0,
         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
