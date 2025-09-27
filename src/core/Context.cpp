@@ -315,7 +315,10 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
   // Initialize device
   volkLoadDevice(_device);
 
-  // TODO HIER GEHTS WEITER
+  // Create the allocator
+  createMemoryAllocator();
+
+  setVkObjectName(_surface, VK_OBJECT_TYPE_SURFACE_KHR, "Surface: " + name);
 }
 
 Context::~Context() {
@@ -398,8 +401,7 @@ std::shared_ptr<Buffer> Context::createPersistentBuffer(size_t size,
   const VkMemoryPropertyFlags cpuVisibleMemoryFlags =
       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
       VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-  std::cout << "Creating persistent buffer: " << name << " with size: " << size
-            << std::endl;
+
   return std::make_shared<Buffer>(this, memoryAllocator(),
                                   VkBufferCreateInfo{
                                       .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
