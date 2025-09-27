@@ -120,9 +120,7 @@ FetchContent_Declare(
 )
 
 FetchContent_GetProperties(bshoshanythreadpool)
-if(NOT bshoshanythreadpool_POPULATED)
-FetchContent_Populate(bshoshanythreadpool)
-endif()
+FetchContent_MakeAvailable(bshoshanythreadpool)
 
 
 if(WIN32)
@@ -147,8 +145,8 @@ include_directories(${imgui_SOURCE_DIR}/)
 include_directories(${spirvcross_SOURCE_DIR})
 include_directories(${spirvreflect_SOURCE_DIR})
 include_directories(${stb_SOURCE_DIR})
-include_directories(${fastgltf_SOURCE_DIR}/include/fastgltf)
-include_directories(${bshoshanythreadpool_SOURCE_DIR})
+include_directories(${fastgltf_SOURCE_DIR}/include)
+include_directories(${bshoshanythreadpool_SOURCE_DIR}/include)
 
 set(RequiredVulkanSDKLIBS 
     debug OSDependent optimized OSDependent

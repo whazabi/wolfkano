@@ -74,8 +74,8 @@ int main(int argc, char** argv) {
 
   whzengine::GLTFLoader gltfLoader;
   auto scene = gltfLoader.load("resources/models/Bistro.glb");
-  whzengine::convertModel2Optimized(context, cmdMgr, cmdBuffer, *scene.get(), buffers,
-                                    textures, samplers);
+  whzengine::convertModel2SingleBufferOptimized(context, cmdMgr, cmdBuffer, *scene.get(),
+                                                buffers, textures, samplers);
   numMeshes = scene->meshes.size();
 
   cmdMgr.endCmdBuffer(cmdBuffer);

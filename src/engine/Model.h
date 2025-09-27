@@ -76,8 +76,8 @@ struct Model {
 
   std::vector<IndirectDrawAndMeshData> indirectDrawDataSet;
 
-  uint32_t numVertices = 0;
-  uint32_t numIndices = 0;
+  uint32_t verticesSize = 0;
+  uint32_t indicesSize = 0;
   uint32_t currIndex = 0;
 };
 }  // namespace whzengine
