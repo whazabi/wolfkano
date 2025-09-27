@@ -66,7 +66,7 @@ struct IndirectDrawAndMeshData {
   uint32_t firstInstance;
 
   uint32_t meshIndex;
-  uint32_t materialIndex;
+  int32_t materialIndex;
 };
 
 struct Model {

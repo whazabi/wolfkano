@@ -49,4 +49,6 @@ Sampler::Sampler(const Context& ctx, VkFilter minFilter, VkFilter magFilter,
   ctx.setVkObjectName(_vkSampler, VK_OBJECT_TYPE_SAMPLER, "Sampler: " + name);
 }
 
+Sampler::~Sampler() { vkDestroySampler(_device, _vkSampler, nullptr); }
+
 }  // namespace whzcore

@@ -25,12 +25,19 @@ glm::vec3 Camera::direction() const {
 }
 
 void Camera::move(const glm::vec3& direction, float delta) {
+  _isDirty = true;
   _position += direction * delta;
 }
 
-void Camera::setPos(const glm::vec3& position) { _position = position; }
+void Camera::setPos(const glm::vec3& position) {
+  _isDirty = true;
+  _position = position;
+}
 
-void Camera::setUpVector(const glm::vec3& up) { _up = normalize(up); }
+void Camera::setUpVector(const glm::vec3& up) {
+  _isDirty = true;
+  _up = normalize(up);
+}
 
 void Camera::rotate(const glm::vec2& delta, double deltaT) {
   const glm::quat deltaQuat =
@@ -38,6 +45,7 @@ void Camera::rotate(const glm::vec2& delta, double deltaT) {
   _orientation = deltaQuat * _orientation;
   _orientation = normalize(_orientation);
 
+  _isDirty = true;
   const glm::mat4 view = glm::mat4_cast(_orientation);
   const glm::vec3 dir = -glm::vec3(view[0][2], view[1][2], view[2][2]);
   _orientation = glm::quat(glm::lookAt(_position, _position + dir, _up));
@@ -60,6 +68,7 @@ glm::vec3 Camera::eulerAngles() const {
 void Camera::setEulerAngles(const glm::vec3& dir) {
   glm::vec3 eulerAngles = glm::radians(dir);
   _orientation = glm::quat(eulerAngles);
+  _isDirty = true;
 }
 
 glm::vec3 Camera::right() const {
@@ -72,5 +81,9 @@ glm::vec3 Camera::up() const { return glm::normalize(glm::cross(right(), directi
 glm::vec3 Camera::position() const { return _position; }
 
 glm::mat4 Camera::projectionMatrix() const { return _projectionMatrix; }
+
+bool Camera::isDirty() const { return _isDirty; }
+
+void Camera::setNotDirty() { _isDirty = false; }
 
 }  // namespace whzengine

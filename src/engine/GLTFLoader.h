@@ -1,5 +1,22 @@
 #pragma once
 
+// Save and undefine X11 macros
+#ifdef None
+#define X11_NONE_SAVED None
+#undef None
+#endif
+
+// Include fastgltf headers
+#include <fastgltf/core.hpp>
+#include <fastgltf/tools.hpp>
+#include <fastgltf/types.hpp>
+
+// Restore X11 macros
+#ifdef X11_NONE_SAVED
+#define None X11_NONE_SAVED
+#undef X11_NONE_SAVED
+#endif
+
 #include <memory>
 #include <vector>
 
@@ -16,12 +33,13 @@ class GLTFLoader {
 
   std::shared_ptr<Model> load(const std::vector<char>& buffer);
   std::shared_ptr<Model> load(const std::string& filePath);
-  std::shared_ptr<Model> load(const std::string& filePath, BS::thread_pool& pool,
+  std::shared_ptr<Model> load(const std::string& filePath, BS::thread_pool<>& pool,
                               std::function<void(int, int)> callback);
 
   void convertModel2SingleBufferOptimized(
-      const Context& context, CommandQueueManager& queueMgr, VkCommandBuffer cmd Buffer,
-      const Model& model, std::vector<std::shared_ptr<whzcore::Buffer>>& buffers,
+      const whzcore::Context& context, whzcore::CommandQueueManager& queueMgr,
+      VkCommandBuffer cmdBuffer, const Model& model,
+      std::vector<std::shared_ptr<whzcore::Buffer>>& buffers,
       std::vector<std::shared_ptr<whzcore::Texture>>& textures,
       std::vector<std::shared_ptr<whzcore::Sampler>>& samplers);
 

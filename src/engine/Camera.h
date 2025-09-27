@@ -51,6 +51,10 @@ class Camera {
 
   glm::vec3 position() const;
 
+  bool isDirty() const;
+
+  void setNotDirty();
+
  private:
   glm::vec3 _position;
   glm::vec3 _up;
@@ -63,5 +67,6 @@ class Camera {
   float _aspect = 16.0f / 9.0f;
 
   static constexpr float _speed = 4.0f;
+  bool _isDirty = true;
 };
 }  // namespace whzengine

@@ -111,7 +111,12 @@ FetchContent_Declare(
   GIT_REPOSITORY https://github.com/spnda/fastgltf.git
   GIT_TAG v0.9.0
 )
-FetchContent_MakeAvailable(fastgltf)
+if (NOT fastgltf_POPULATED)
+  set(FASTGLTF_COMPILE_AS_CPP20 ON CACHE BOOL "" FORCE)
+  set(FASTGLTF_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
+  set(FASTGLTF_ENABLE_EXAMPLES OFF CACHE BOOL "" FORCE)
+  FetchContent_MakeAvailable(fastgltf)
+endif()
 
 FetchContent_Declare(
         bshoshanythreadpool
@@ -122,6 +127,16 @@ FetchContent_Declare(
 FetchContent_GetProperties(bshoshanythreadpool)
 FetchContent_MakeAvailable(bshoshanythreadpool)
 
+FetchContent_Declare(
+  meshopt
+  GIT_REPOSITORY https://github.com/zeux/meshoptimizer.git
+  GIT_TAG v0.25
+)
+if(NOT meshopt_POPULATED)
+  FetchContent_Populate(meshopt)
+endif()
+
+add_subdirectory(${meshopt_SOURCE_DIR})
 
 if(WIN32)
   set(WIN_MANAGER "Win32")
@@ -147,6 +162,7 @@ include_directories(${spirvreflect_SOURCE_DIR})
 include_directories(${stb_SOURCE_DIR})
 include_directories(${fastgltf_SOURCE_DIR}/include)
 include_directories(${bshoshanythreadpool_SOURCE_DIR}/include)
+include_directories(${meshopt_SOURCE_DIR}/src)
 
 set(RequiredVulkanSDKLIBS 
     debug OSDependent optimized OSDependent

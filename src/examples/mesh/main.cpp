@@ -2,6 +2,9 @@
 #include <vector>
 
 #include "core/Context.h"
+#include "core/FrameBuffer.h"
+#include "core/RenderPass.h"
+#include "core/Texture.h"
 #include "engine/Camera.h"
 #include "engine/GLFWUtils.h"
 #include "engine/GLTFLoader.h"
@@ -74,7 +77,7 @@ int main(int argc, char** argv) {
 
   whzengine::GLTFLoader gltfLoader;
   auto scene = gltfLoader.load("resources/models/Bistro.glb");
-  whzengine::convertModel2SingleBufferOptimized(context, cmdMgr, cmdBuffer, *scene.get(),
+  gltfLoader.convertModel2SingleBufferOptimized(context, cmdMgr, cmdBuffer, *scene.get(),
                                                 buffers, textures, samplers);
   numMeshes = scene->meshes.size();
 
@@ -113,7 +116,7 @@ int main(int argc, char** argv) {
       context.createShaderModule((resourcesFolder / "bindless.frag").string(),
                                  VK_SHADER_STAGE_FRAGMENT_BIT, "main fragment");
 
-  const std::vector<whcore::Pipeline::SetDescriptor> setLayout = {
+  const std::vector<whzcore::Pipeline::SetDescriptor> setLayout = {
       {
           .set = CAMERA_SET,  // set number
           .bindings = {VkDescriptorSetLayoutBinding(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
@@ -144,7 +147,7 @@ int main(int argc, char** argv) {
               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)},
       }};
 
-  const whzcore::Pipeline::GraphicsPipelineDescriptor gDesc = {
+  const whzcore::Pipeline::GraphicsPipelineDescriptor gpDesc = {
       .sets = setLayout,
       .vertexShader = vertexShader,
       .fragmentShader = fragmentShader,
@@ -160,7 +163,7 @@ int main(int argc, char** argv) {
       .depthCompareOp = VK_COMPARE_OP_LESS,
   };
 
-  std::vector<std::unique_ptr<whzcore::Framebuffer>> framebuffers(framesInFlight);
+  std::vector<std::unique_ptr<whzcore::FrameBuffer>> framebuffers(framesInFlight);
   std::shared_ptr<whzcore::RenderPass> renderPass = context.createRenderPass(
       {context.swapchain()->texture(0), depthTexture},
       {VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR},
@@ -183,11 +186,11 @@ int main(int argc, char** argv) {
       {.set = MATERIAL_SET, .count = 1},
   });
 
-  pipeline->bindResource(CAMERA_SET, BINDING_0, 0, cameraBuffer.buffer(0), 0,
+  pipeline->bindResource(CAMERA_SET, BINDING_0, 0, camBuffer.buffer(0), 0,
                          sizeof(UniformTransforms), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-  pipeline->bindResource(CAMERA_SET, BINDING_0, 1, cameraBuffer.buffer(1), 0,
+  pipeline->bindResource(CAMERA_SET, BINDING_0, 1, camBuffer.buffer(1), 0,
                          sizeof(UniformTransforms), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-  pipeline->bindResource(CAMERA_SET, BINDING_0, 2, cameraBuffer.buffer(2), 0,
+  pipeline->bindResource(CAMERA_SET, BINDING_0, 2, camBuffer.buffer(2), 0,
                          sizeof(UniformTransforms), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
   pipeline->bindResource(VERTEX_INDEX_SET, BINDING_0, 0, buffers[0], 0,
                          buffers[0]->size(), VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
@@ -208,9 +211,7 @@ int main(int argc, char** argv) {
   const glm::mat4 view = glm::translate(glm::mat4(1.0f), {0.0f, 0.0f, 0.5f});
   auto time = glfwGetTime();
 
-  std::unique_ptr<whzcore::GUI::ImguiManager> imguiMgr = nullptr;
-
-  while (!glfwWindowShouldClose(window_)) {
+  while (!glfwWindowShouldClose(window)) {
     const auto now = glfwGetTime();
     const auto delta = now - time;
     if (delta > 1) {
@@ -221,14 +222,14 @@ int main(int argc, char** argv) {
     }
 
     const auto texture = context.swapchain()->acquireImage();
-    const auto index = context.swapchain()->currentImageIndex();
+    const auto index = context.swapchain()->currentImageIdx();
 
-    auto commandBuffer = commandMgr.getCmdBufferToBegin();
+    auto commandBuffer = cmdMgr.getCmdBufferToBegin();
 
     const VkRenderPassBeginInfo renderpassInfo = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
         .renderPass = renderPass->vkRenderPass(),
-        .framebuffer = swapchain_framebuffers[index]->vkFramebuffer(),
+        .framebuffer = framebuffers[index]->vkFramebuffer(),
         .renderArea = {.offset =
                            {
                                0,
@@ -271,7 +272,7 @@ int main(int argc, char** argv) {
       transform.view = camera.viewMatrix();
       camera.setNotDirty();
     }
-    cameraBuffer.buffer()->copyDataToBuffer(&transform, sizeof(UniformTransforms));
+    camBuffer.buffer()->copyDataToBuffer(&transform, sizeof(UniformTransforms));
 
     pipeline->bindDescriptorSets(commandBuffer,
                                  {{.set = CAMERA_SET, .bindIdx = (uint32_t)index},
@@ -284,21 +285,19 @@ int main(int argc, char** argv) {
 
     vkCmdEndRenderPass(commandBuffer);
 
-    commandMgr.endCmdBuffer(commandBuffer);
+    cmdMgr.endCmdBuffer(commandBuffer);
 
     const VkPipelineStageFlags flags = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     const auto submitInfo = context.swapchain()->createSubmitInfo(&commandBuffer, &flags);
-    commandMgr.submit(&submitInfo);
-    commandMgr.goToNextCmdBuffer();
+    cmdMgr.submit(&submitInfo);
+    cmdMgr.goToNextCmdBuffer();
 
     context.swapchain()->present();
     glfwPollEvents();
 
     ++frame;
 
-    cameraBuffer.moveToNextBuffer();
-
-    FrameMarkNamed("main frame");
+    camBuffer.nextBuffer();
   }
 
   vkDeviceWaitIdle(context.device());
