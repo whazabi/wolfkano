@@ -54,10 +54,10 @@ int main(int argc, char** argv) {
 
   static const uint32_t framesInFlight =
       static_cast<uint32_t>(context.swapchain()->imageCount());
-
+  std::cout << "BLUBB1\n";
   auto cmdMgr =
       context.createGraphicsCommandQueue(framesInFlight, framesInFlight, "main command");
-
+  std::cout << "BLUBB2\n";
   UniformTransforms transform = {.model = glm::mat4(1.0f),
                                  .view = camera.viewMatrix(),
                                  .projection = camera.projectionMatrix()};
@@ -65,7 +65,9 @@ int main(int argc, char** argv) {
   std::vector<std::shared_ptr<whzcore::Buffer>> buffers;
   std::vector<std::shared_ptr<whzcore::Texture>> textures;
   std::vector<std::shared_ptr<whzcore::Sampler>> samplers;
+  std::cout << "BLUBB3\n";
   whzengine::RingBuffer camBuffer(framesInFlight, context, sizeof(UniformTransforms));
+  std::cout << "BLUBB4\n";
   uint32_t numMeshes = 0;
 
   const auto cmdBuffer = cmdMgr.getCmdBufferToBegin();
@@ -88,7 +90,6 @@ int main(int argc, char** argv) {
       context.swapchain()->createSubmitInfo(&cmdBuffer, &flags, false, false);
   cmdMgr.submit(&submitInfo);
   cmdMgr.waitForCompletion();
-
   auto depthTexture =
       context.createTexture(VK_IMAGE_TYPE_2D, VK_FORMAT_D24_UNORM_S8_UINT, 0,
                             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,

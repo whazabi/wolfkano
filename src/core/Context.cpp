@@ -398,6 +398,8 @@ std::shared_ptr<Buffer> Context::createPersistentBuffer(size_t size,
   const VkMemoryPropertyFlags cpuVisibleMemoryFlags =
       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
       VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+  std::cout << "Creating persistent buffer: " << name << " with size: " << size
+            << std::endl;
   return std::make_shared<Buffer>(this, memoryAllocator(),
                                   VkBufferCreateInfo{
                                       .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
@@ -524,13 +526,36 @@ void Context::createMemoryAllocator() {
   const VmaVulkanFunctions vulkanFunctions = {
       .vkGetInstanceProcAddr = vkGetInstanceProcAddr,
       .vkGetDeviceProcAddr = vkGetDeviceProcAddr,
+      .vkGetPhysicalDeviceProperties = vkGetPhysicalDeviceProperties,
+      .vkGetPhysicalDeviceMemoryProperties = vkGetPhysicalDeviceMemoryProperties,
+      .vkAllocateMemory = vkAllocateMemory,
+      .vkFreeMemory = vkFreeMemory,
+      .vkMapMemory = vkMapMemory,
+      .vkUnmapMemory = vkUnmapMemory,
+      .vkFlushMappedMemoryRanges = vkFlushMappedMemoryRanges,
+      .vkInvalidateMappedMemoryRanges = vkInvalidateMappedMemoryRanges,
+      .vkBindBufferMemory = vkBindBufferMemory,
+      .vkBindImageMemory = vkBindImageMemory,
+      .vkGetBufferMemoryRequirements = vkGetBufferMemoryRequirements,
+      .vkGetImageMemoryRequirements = vkGetImageMemoryRequirements,
+      .vkCreateBuffer = vkCreateBuffer,
+      .vkDestroyBuffer = vkDestroyBuffer,
+      .vkCreateImage = vkCreateImage,
+      .vkDestroyImage = vkDestroyImage,
+      .vkCmdCopyBuffer = vkCmdCopyBuffer,
+#if VMA_VULKAN_VERSION >= 1001000
+      .vkGetBufferMemoryRequirements2KHR = vkGetBufferMemoryRequirements2,
+      .vkGetImageMemoryRequirements2KHR = vkGetImageMemoryRequirements2,
+      .vkBindBufferMemory2KHR = vkBindBufferMemory2,
+      .vkBindImageMemory2KHR = vkBindImageMemory2,
+      .vkGetPhysicalDeviceMemoryProperties2KHR = vkGetPhysicalDeviceMemoryProperties2,
+#endif
 #if VMA_VULKAN_VERSION >= 1003000
       .vkGetDeviceBufferMemoryRequirements = vkGetDeviceBufferMemoryRequirements,
       .vkGetDeviceImageMemoryRequirements = vkGetDeviceImageMemoryRequirements,
 #endif
   };
 
-  VmaAllocator allocator = nullptr;
   const VmaAllocatorCreateInfo allocatorInfo = {
 #if defined(VK_KHR_buffer_device_address)
       .flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT,
@@ -542,7 +567,7 @@ void Context::createMemoryAllocator() {
       .vulkanApiVersion = _applicationInfo.apiVersion,
   };
 
-  vmaCreateAllocator(&allocatorInfo, &allocator);
+  vmaCreateAllocator(&allocatorInfo, &_allocator);
 }
 
 std::vector<std::string> Context::enumerateInstanceLayers(bool print) {

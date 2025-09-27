@@ -41,7 +41,7 @@ run-triangle: build
 
 # Run the mesh example
 run-mesh: build
-	./$(BUILD_DIR)/src/examples/mesh/Mesh
+	./$(BUILD_DIR)/src/examples/mesh/MeshExample
 
 help:
 	@echo "Available targets:"
