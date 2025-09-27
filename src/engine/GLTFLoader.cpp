@@ -32,7 +32,6 @@ void GLTFLoader::convertModel2SingleBufferOptimized(
         indexOffsets.empty() ? 0 : indexOffsets.back().first + indexOffsets.back().second;
     indexOffsets.push_back(std::make_pair(newOffset, mesh.indices.size()));
   }
-
   const size_t indexCount = vertexData.size();
   std::vector<uint32_t> remap(indexCount);
   size_t vertexCount = meshopt_generateVertexRemap(
@@ -41,16 +40,21 @@ void GLTFLoader::convertModel2SingleBufferOptimized(
   std::vector<Vertex> vertices;
   vertices.resize(vertexCount);
   std::vector<uint32_t> indices;
+  std::cout << "BLUBB\n";
+  // TODO HIER GEHT'S GRAD KAPUTT
   meshopt_remapIndexBuffer(indices.data(), nullptr, indexCount, &remap[0]);
+  std::cout << "BLUBB\n";
   meshopt_remapVertexBuffer(vertices.data(), vertexData.data(), indexCount,
                             sizeof(Vertex), &remap[0]);
-
+  std::cout << "BLUBB\n";
   meshopt_optimizeVertexCache(indices.data(), indices.data(), indexCount, vertexCount);
+  std::cout << "BLUBB\n";
   meshopt_optimizeOverdraw(indices.data(), indices.data(), indexCount,
                            &vertices[0].position.x, vertexCount, sizeof(Vertex), 1.05f);
+  std::cout << "BLUBB\n";
   meshopt_optimizeVertexFetch(vertices.data(), indices.data(), indexCount,
                               vertices.data(), vertexCount, sizeof(Vertex));
-
+  std::cout << "BLUBB\n";
   // Vertex buffer
   const auto verticesSize = sizeof(uint32_t) * vertices.size();
   buffers.emplace_back(context.createBuffer(verticesSize,
@@ -64,7 +68,7 @@ void GLTFLoader::convertModel2SingleBufferOptimized(
   // Upload vertices
   context.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers.back().get(),
                             reinterpret_cast<const void*>(vertices.data()), verticesSize);
-
+  std::cout << "Vertex buffer uploaded\n";
   // Index buffer
   const auto indicesSize = sizeof(uint32_t) * indices.size();
   buffers.emplace_back(context.createBuffer(
@@ -79,7 +83,7 @@ void GLTFLoader::convertModel2SingleBufferOptimized(
   // Upload indices
   context.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers.back().get(),
                             reinterpret_cast<const void*>(indices.data()), indicesSize);
-
+  std::cout << "Index buffer uploaded\n";
   // Material buffer
   const auto materialSize = sizeof(Material) * model.materials.size();
   buffers.emplace_back(context.createBuffer(materialSize,
@@ -94,7 +98,8 @@ void GLTFLoader::convertModel2SingleBufferOptimized(
   context.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers.back().get(),
                             reinterpret_cast<const void*>(model.materials.data()),
                             materialSize);
-
+  std::cout << "Materials uploaded\n";
+  // Textures
   for (size_t textureIndex = 0; const auto& texture : model.textures) {
     textures.emplace_back(context.createTexture(
         VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, 0,
@@ -328,7 +333,7 @@ std::shared_ptr<Model> GLTFLoader::load(const std::string& filePath) {
   auto gltfFile = fastgltf::MappedGltfFile::FromPath(modelPath);
   if (!bool(gltfFile)) {
     std::cerr << "Failed to open GLTF file: " << fastgltf::getErrorName(gltfFile.error())
-              << std::endl;
+              << modelPath << std::endl;
     return nullptr;
   }
 

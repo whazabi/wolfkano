@@ -54,10 +54,10 @@ int main(int argc, char** argv) {
 
   static const uint32_t framesInFlight =
       static_cast<uint32_t>(context.swapchain()->imageCount());
-  std::cout << "BLUBB1\n";
+
   auto cmdMgr =
       context.createGraphicsCommandQueue(framesInFlight, framesInFlight, "main command");
-  std::cout << "BLUBB2\n";
+
   UniformTransforms transform = {.model = glm::mat4(1.0f),
                                  .view = camera.viewMatrix(),
                                  .projection = camera.projectionMatrix()};
@@ -65,9 +65,9 @@ int main(int argc, char** argv) {
   std::vector<std::shared_ptr<whzcore::Buffer>> buffers;
   std::vector<std::shared_ptr<whzcore::Texture>> textures;
   std::vector<std::shared_ptr<whzcore::Sampler>> samplers;
-  std::cout << "BLUBB3\n";
+
   whzengine::RingBuffer camBuffer(framesInFlight, context, sizeof(UniformTransforms));
-  std::cout << "BLUBB4\n";
+
   uint32_t numMeshes = 0;
 
   const auto cmdBuffer = cmdMgr.getCmdBufferToBegin();
@@ -78,11 +78,12 @@ int main(int argc, char** argv) {
       "default sampler"));
 
   whzengine::GLTFLoader gltfLoader;
-  auto scene = gltfLoader.load("resources/models/Bistro.glb");
+  auto scene = gltfLoader.load("src/examples/mesh/resources/models/Bistro.glb");
+  std::cout << "Loaded GLTF model" << std::endl;
   gltfLoader.convertModel2SingleBufferOptimized(context, cmdMgr, cmdBuffer, *scene.get(),
                                                 buffers, textures, samplers);
+  std::cout << "BLUBB\n";
   numMeshes = scene->meshes.size();
-
   cmdMgr.endCmdBuffer(cmdBuffer);
 
   VkPipelineStageFlags flags = VK_PIPELINE_STAGE_TRANSFER_BIT;
