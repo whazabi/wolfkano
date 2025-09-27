@@ -39,6 +39,10 @@ install:
 run-triangle: build
 	./$(BUILD_DIR)/src/examples/triangle/Triangle
 
+# Run the mesh example
+run-mesh: build
+	./$(BUILD_DIR)/src/examples/mesh/Mesh
+
 help:
 	@echo "Available targets:"
 	@echo "  all (default) - Configure and build the project"

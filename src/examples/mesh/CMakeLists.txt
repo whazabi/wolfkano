@@ -12,11 +12,11 @@ set_target_properties(${TARGET_NAME} PROPERTIES CMAKE_CXX_STANDARD 20)
 
 target_include_directories(${TARGET_NAME} PRIVATE ${PROJECT_SOURCE_DIR}/../..)
 target_link_libraries(${TARGET_NAME} PUBLIC whazabi_core whazabi_engine glfw imgui ${RequiredVulkanSDKLIBS} )
-# file(COPY resources DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
+file(COPY resources DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
 
 # Set installation rules for deployment
 install(TARGETS ${TARGET_NAME}
         RUNTIME DESTINATION bin)
         
-# install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/resources
-#         DESTINATION bin)
+install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/resources
+        DESTINATION bin)
