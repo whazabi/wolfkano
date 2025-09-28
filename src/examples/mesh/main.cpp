@@ -10,6 +10,25 @@
 #include "engine/GLTFLoader.h"
 #include "engine/RingBuffer.h"
 
+std::filesystem::path getExecutablePath() {
+#if defined(_WIN32)
+  char path[MAX_PATH];
+  GetModuleFileNameA(NULL, path, MAX_PATH);
+  return std::filesystem::path(path);
+#elif defined(__linux__)
+  char result[PATH_MAX];
+  ssize_t count = readlink("/proc/self/exe", result, PATH_MAX);
+  return std::filesystem::path(std::string(result, (count > 0) ? count : 0));
+#elif defined(__APPLE__)
+  char path[PATH_MAX];
+  uint32_t size = sizeof(path);
+  if (_NSGetExecutablePath(path, &size) == 0) return std::filesystem::path(path);
+  return std::filesystem::path();
+#else
+  return std::filesystem::path();
+#endif
+}
+
 GLFWwindow* window = nullptr;
 whzengine::Camera camera(glm::vec3(-9.f, 2.f, 2.f));
 
@@ -78,18 +97,20 @@ int main(int argc, char** argv) {
       "default sampler"));
 
   whzengine::GLTFLoader gltfLoader;
-  auto scene = gltfLoader.load("src/examples/mesh/resources/models/Bistro.glb");
-  std::cout << "Loaded GLTF model" << std::endl;
+  const auto exePath = getExecutablePath();
+  const auto modelDir = exePath.parent_path() / "resources/models/";
+  auto scene = gltfLoader.load((modelDir / "Bistro.glb").string());
+  std::cout << "Loaded GLTF model" << (modelDir / "Bistro.glb").string() << std::endl;
   gltfLoader.convertModel2SingleBufferOptimized(context, cmdMgr, cmdBuffer, *scene.get(),
                                                 buffers, textures, samplers);
   numMeshes = scene->meshes.size();
   cmdMgr.endCmdBuffer(cmdBuffer);
-  std::cout << "BLUBB\n";
   VkPipelineStageFlags flags = VK_PIPELINE_STAGE_TRANSFER_BIT;
   const auto submitInfo =
       context.swapchain()->createSubmitInfo(&cmdBuffer, &flags, false, false);
   cmdMgr.submit(&submitInfo);
   cmdMgr.waitForCompletion();
+  std::cout << "BLUBB\n";
   auto depthTexture =
       context.createTexture(VK_IMAGE_TYPE_2D, VK_FORMAT_D24_UNORM_S8_UINT, 0,
                             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
@@ -100,8 +121,7 @@ int main(int argc, char** argv) {
                             },
                             1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false,
                             VK_SAMPLE_COUNT_1_BIT, "depth buffer");
-
-  const auto resourcesFolder = std::filesystem::current_path() / "resources/shaders/";
+  const auto shaderDir = exePath.parent_path() / "resources/shaders/";
   constexpr uint32_t CAMERA_SET = 0;
   constexpr uint32_t TEXTURES_AND_SAMPLER_SET = 1;
   constexpr uint32_t VERTEX_INDEX_SET = 2;
@@ -110,11 +130,10 @@ int main(int argc, char** argv) {
   constexpr uint32_t BINDING_1 = 1;
   constexpr uint32_t BINDING_2 = 2;
   constexpr uint32_t BINDING_3 = 3;
-  const auto vertexShader =
-      context.createShaderModule((resourcesFolder / "bindless.vert").string(),
-                                 VK_SHADER_STAGE_VERTEX_BIT, "main vertex");
+  const auto vertexShader = context.createShaderModule(
+      (shaderDir / "bindless.vert").string(), VK_SHADER_STAGE_VERTEX_BIT, "main vertex");
   const auto fragmentShader =
-      context.createShaderModule((resourcesFolder / "bindless.frag").string(),
+      context.createShaderModule((shaderDir / "bindless.frag").string(),
                                  VK_SHADER_STAGE_FRAGMENT_BIT, "main fragment");
 
   const std::vector<whzcore::Pipeline::SetDescriptor> setLayout = {

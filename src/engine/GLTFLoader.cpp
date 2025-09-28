@@ -95,8 +95,6 @@ void GLTFLoader::convertModel2SingleBufferOptimized(
   std::cout << "Materials uploaded\n";
   // Textures
   for (size_t textureIndex = 0; const auto& texture : model.textures) {
-    std::cout << "Creating Texture " << textureIndex << "\n";
-    std::cout << "size: " << texture->width << "x" << texture->height << "\n";
     textures.emplace_back(context.createTexture(
         VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, 0,
         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
@@ -263,13 +261,13 @@ void GLTFLoader::loadImages(const fastgltf::Asset& asset, Model& model) {
     std::vector<uint8_t> data;
     std::visit(fastgltf::visitor{
                    [](auto& arg) {},
-                   [&](fastgltf::sources::BufferView& view) {
+                   [&](const fastgltf::sources::BufferView& view) {
                      auto& bufferView = asset.bufferViews[view.bufferViewIndex];
                      auto& buffer = asset.buffers[bufferView.bufferIndex];
                      std::visit(
                          fastgltf::visitor{
                              [](auto arg) {},
-                             [&](fastgltf::sources::Array& vector) {
+                             [&](const fastgltf::sources::Array& vector) {
                                data.resize(bufferView.byteLength);
                                const std::byte* bytePtr =
                                    vector.bytes.data() + bufferView.byteOffset;
@@ -280,7 +278,7 @@ void GLTFLoader::loadImages(const fastgltf::Asset& asset, Model& model) {
                          buffer.data);
                    }},
                image.data);
-    model.textures.emplace_back(std::move(std::make_unique<Texture>(data)));
+    model.textures.emplace_back(std::move(std::make_unique<stbTexture>(data)));
   }
 }
 

@@ -7,7 +7,7 @@
 
 namespace whzengine {
 
-Texture::Texture(const std::vector<uint8_t>& imageData, bool useFloat) {
+stbTexture::stbTexture(const std::vector<uint8_t>& imageData, bool useFloat) {
   if (!useFloat) {
     data = stbi_load_from_memory(imageData.data(), imageData.size(), &width, &height,
                                  &channels, STBI_rgb_alpha);
@@ -17,7 +17,7 @@ Texture::Texture(const std::vector<uint8_t>& imageData, bool useFloat) {
   }
 }
 
-Texture::Texture(const std::vector<char>& imageData, bool useFloat) {
+stbTexture::stbTexture(const std::vector<char>& imageData, bool useFloat) {
   if (!useFloat) {
     data = stbi_load_from_memory(reinterpret_cast<const uint8_t*>(imageData.data()),
                                  imageData.size(), &width, &height, &channels,
@@ -29,5 +29,13 @@ Texture::Texture(const std::vector<char>& imageData, bool useFloat) {
   }
 }
 
-Texture::~Texture() { stbi_image_free(data); }
+stbTexture::stbTexture(unsigned char* data, int width, int height, int channels)
+    : data(data), width(width), height(height), channels(channels) {
+  assert(data != nullptr);
+  assert(width > 0);
+  assert(height > 0);
+  assert(channels > 0);
+}
+
+stbTexture::~stbTexture() { stbi_image_free(data); }
 }  // namespace whzengine

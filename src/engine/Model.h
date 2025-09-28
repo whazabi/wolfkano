@@ -48,10 +48,11 @@ struct Material {
   glm::vec4 baseColor;
 };
 
-struct Texture {
-  Texture(const std::vector<uint8_t>& imageData, bool useFloat = false);
-  Texture(const std::vector<char>& imageData, bool useFloat = false);
-  ~Texture();
+struct stbTexture {
+  stbTexture(const std::vector<uint8_t>& imageData, bool useFloat = false);
+  stbTexture(const std::vector<char>& imageData, bool useFloat = false);
+  stbTexture(unsigned char* data, int width, int height, int channels);
+  ~stbTexture();
   void* data = nullptr;
   int width = 0;
   int height = 0;
@@ -72,7 +73,7 @@ struct IndirectDrawAndMeshData {
 struct Model {
   std::vector<Mesh> meshes;
   std::vector<Material> materials;
-  std::vector<std::unique_ptr<Texture>> textures;
+  std::vector<std::unique_ptr<stbTexture>> textures;
 
   std::vector<IndirectDrawAndMeshData> indirectDrawDataSet;
 
