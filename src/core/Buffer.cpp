@@ -48,8 +48,8 @@ Buffer::Buffer(const Context* ctx, VmaAllocator vmaAllocator,
       _size(createInfo.size),
       _usage(createInfo.usage),
       _allocCreateInfo(allocInfo) {
-  VK_CHECK(vmaCreateBuffer(_allocator, &createInfo, &allocInfo, &_buffer, &_allocation,
-                           nullptr));
+  VK_CHECK(vmaCreateBuffer(_allocator, &createInfo, &_allocCreateInfo, &_buffer,
+                           &_allocation, nullptr));
   vmaGetAllocationInfo(_allocator, _allocation, &_allocationInfo);
   _context->setVkObjectName(_buffer, VK_OBJECT_TYPE_BUFFER, "Buffer: " + name);
 }

@@ -202,20 +202,22 @@ void GLTFLoader::convert1MeshPerBuffer(
 
   // Material buffer
   const auto materialSize = sizeof(Material) * model.materials.size();
-
-  buffers.emplace_back(context.createBuffer(
-      materialSize,
-      VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+  // TODO need to implement specialized pipeline for this case
+  if (materialSize > 0) {
+    buffers.emplace_back(context.createBuffer(
+        materialSize,
+        VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
 #if defined(VK_KHR_buffer_device_address)
-          | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+            | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
 #endif
-      ,
-      VMA_MEMORY_USAGE_GPU_ONLY, "Material buffer"));
+        ,
+        VMA_MEMORY_USAGE_GPU_ONLY, "Material buffer"));
 
-  // Upload materials
-  context.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers.back().get(),
-                            reinterpret_cast<const void*>(model.materials.data()),
-                            materialSize);
+    // Upload materials
+    context.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers.back().get(),
+                              reinterpret_cast<const void*>(model.materials.data()),
+                              materialSize);
+  }
 }
 
 void GLTFLoader::loadMeshes(const fastgltf::Asset& asset, Model& model) {
@@ -230,12 +232,12 @@ void GLTFLoader::loadMeshes(const fastgltf::Asset& asset, Model& model) {
         if (node.meshIndex.has_value()) {
           const fastgltf::Mesh& mesh = asset.meshes[node.meshIndex.value()];
           fastgltf::math::fmat4x4 meshTransform = fastgltf::getTransformMatrix(node);
-
+          // meshTransform = fastgltf::math::transpose(meshTransform);
           Mesh currentMesh;
           glm::mat4 m(1.0);
           for (size_t i = 0; i < 4; ++i) {
             for (size_t j = 0; j < 4; ++j) {
-              m[i][j] = meshTransform[i][j];
+              // m[i][j] = meshTransform[i][j];
             }
           }
 

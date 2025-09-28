@@ -100,9 +100,9 @@ int main(int argc, char** argv) {
 
   whzengine::GLTFLoader gltfLoader;
   const auto exePath = getExecutablePath();
-  const auto modelDir = exePath.parent_path() / "resources/models/";
-  scene = gltfLoader.load((modelDir / "Bistro.glb").string());
-  std::cout << "Loaded GLTF model" << (modelDir / "Bistro.glb").string() << std::endl;
+  const auto modelPath = exePath.parent_path() / "resources/models/Bistro.glb";
+  scene = gltfLoader.load(modelPath.string());
+  std::cout << "Loaded GLTF model" << modelPath.string() << std::endl;
   gltfLoader.convert1MeshPerBuffer(context, cmdMgr, cmdBuffer, *scene.get(), buffers,
                                    textures, samplers);
 
@@ -263,13 +263,12 @@ int main(int argc, char** argv) {
                                        {samplers.begin(), 1});
 
   for (uint32_t i = 0; i < textures.size(); ++i) {
-    std::cout << "Bound texture " << i << " to pipeline with texture\n";
     pipelineWithTexture->bindResource(TEXTURES_AND_SAMPLER_SET, BINDING_0, i,
                                       {textures.begin() + i, 1});
     pipelineWithTexture->bindResource(TEXTURES_AND_SAMPLER_SET, BINDING_1, i,
                                       {samplers.begin(), 1});
   }
-  std::cout << "BLUBB\n";
+
   float r = 0.6f, g = 0.6f, b = 1.0f;
   size_t frame = 0;
   size_t previousFrame = 0;
