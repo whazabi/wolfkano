@@ -2,7 +2,6 @@
 #ifndef SHADER_INDIRECT_COMMON_GLSL
 #define SHADER_INDIRECT_COMMON_GLSL
 
-// we could use vec3 etc but that can cause alignment issue, so we prefer float
 struct Vertex {
   float posX;
   float posY;
@@ -16,14 +15,9 @@ struct Vertex {
   float tangentW;
   float uvX;
   float uvY;
-  float uvX2;
-  float uvY2;
   int material;
 };
 
-// basically mesh data & data required by vkCmdDrawIndexedIndirect command
-// (first 5 fields are read by the device from a buffer during execution) in
-// theory they could be kept seperately as well
 struct IndirectDrawDataAndMeshData {
   uint indexCount;
   uint instanceCount;

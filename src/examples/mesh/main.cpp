@@ -148,7 +148,7 @@ int main(int argc, char** argv) {
   const auto fragmentShader =
       context.createShaderModule((shaderDir / "bindfull.frag").string(),
                                  VK_SHADER_STAGE_FRAGMENT_BIT, "main fragment");
-  std::cout << "BLUBB\n";
+
   const std::vector<whzcore::Pipeline::SetDescriptor> setLayout = {
       {
           .set = CAMERA_SET,  // set number
@@ -263,12 +263,13 @@ int main(int argc, char** argv) {
                                        {samplers.begin(), 1});
 
   for (uint32_t i = 0; i < textures.size(); ++i) {
+    std::cout << "Bound texture " << i << " to pipeline with texture\n";
     pipelineWithTexture->bindResource(TEXTURES_AND_SAMPLER_SET, BINDING_0, i,
                                       {textures.begin() + i, 1});
     pipelineWithTexture->bindResource(TEXTURES_AND_SAMPLER_SET, BINDING_1, i,
-                                      {samplers.begin() + i, 1});
+                                      {samplers.begin(), 1});
   }
-
+  std::cout << "BLUBB\n";
   float r = 0.6f, g = 0.6f, b = 1.0f;
   size_t frame = 0;
   size_t previousFrame = 0;
