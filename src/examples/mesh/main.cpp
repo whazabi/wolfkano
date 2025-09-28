@@ -2,7 +2,7 @@
 #include <vector>
 
 #include "core/Context.h"
-#include "core/FrameBuffer.h"
+#include "core/DynamicRendering.h"
 #include "core/RenderPass.h"
 #include "core/Texture.h"
 #include "engine/Camera.h"
@@ -60,6 +60,7 @@ int main(int argc, char** argv) {
 
   whzcore::Context::enableDefaultFeatures();
   whzcore::Context::enableBufferDeviceAddressFeature();
+  whzcore::Context::enableDynamicRenderingFeature();
 
   whzcore::Context context(windowHandle, validationLayers, instExtension, deviceExtension,
                            0);
@@ -88,6 +89,7 @@ int main(int argc, char** argv) {
   whzengine::RingBuffer camBuffer(framesInFlight, context, sizeof(UniformTransforms));
 
   uint32_t numMeshes = 0;
+  std::shared_ptr<whzengine::Model> scene;
 
   const auto cmdBuffer = cmdMgr.getCmdBufferToBegin();
 
@@ -99,18 +101,33 @@ int main(int argc, char** argv) {
   whzengine::GLTFLoader gltfLoader;
   const auto exePath = getExecutablePath();
   const auto modelDir = exePath.parent_path() / "resources/models/";
-  auto scene = gltfLoader.load((modelDir / "Bistro.glb").string());
+  scene = gltfLoader.load((modelDir / "Bistro.glb").string());
   std::cout << "Loaded GLTF model" << (modelDir / "Bistro.glb").string() << std::endl;
-  gltfLoader.convertModel2SingleBufferOptimized(context, cmdMgr, cmdBuffer, *scene.get(),
-                                                buffers, textures, samplers);
-  numMeshes = scene->meshes.size();
+  gltfLoader.convert1MeshPerBuffer(context, cmdMgr, cmdBuffer, *scene.get(), buffers,
+                                   textures, samplers);
+
+  if (textures.size() == 0) {
+    textures.push_back(context.createTexture(
+        VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, 0,
+        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+            VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+        VkExtent3D{
+            .width = 1,
+            .height = 1,
+            .depth = 1,
+        },
+        1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false, VK_SAMPLE_COUNT_1_BIT,
+        "Default Texture"));
+  }
+  numMeshes = buffers.size() >> 1;
+
   cmdMgr.endCmdBuffer(cmdBuffer);
   VkPipelineStageFlags flags = VK_PIPELINE_STAGE_TRANSFER_BIT;
   const auto submitInfo =
       context.swapchain()->createSubmitInfo(&cmdBuffer, &flags, false, false);
   cmdMgr.submit(&submitInfo);
   cmdMgr.waitForCompletion();
-  std::cout << "BLUBB\n";
+
   auto depthTexture =
       context.createTexture(VK_IMAGE_TYPE_2D, VK_FORMAT_D24_UNORM_S8_UINT, 0,
                             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
@@ -124,18 +141,14 @@ int main(int argc, char** argv) {
   const auto shaderDir = exePath.parent_path() / "resources/shaders/";
   constexpr uint32_t CAMERA_SET = 0;
   constexpr uint32_t TEXTURES_AND_SAMPLER_SET = 1;
-  constexpr uint32_t VERTEX_INDEX_SET = 2;
-  constexpr uint32_t MATERIAL_SET = 3;
   constexpr uint32_t BINDING_0 = 0;
   constexpr uint32_t BINDING_1 = 1;
-  constexpr uint32_t BINDING_2 = 2;
-  constexpr uint32_t BINDING_3 = 3;
   const auto vertexShader = context.createShaderModule(
-      (shaderDir / "bindless.vert").string(), VK_SHADER_STAGE_VERTEX_BIT, "main vertex");
+      (shaderDir / "bindfull.vert").string(), VK_SHADER_STAGE_VERTEX_BIT, "main vertex");
   const auto fragmentShader =
-      context.createShaderModule((shaderDir / "bindless.frag").string(),
+      context.createShaderModule((shaderDir / "bindfull.frag").string(),
                                  VK_SHADER_STAGE_FRAGMENT_BIT, "main fragment");
-
+  std::cout << "BLUBB\n";
   const std::vector<whzcore::Pipeline::SetDescriptor> setLayout = {
       {
           .set = CAMERA_SET,  // set number
@@ -144,28 +157,41 @@ int main(int argc, char** argv) {
       },
       {
           .set = TEXTURES_AND_SAMPLER_SET,  // set number
-          .bindings = {VkDescriptorSetLayoutBinding(
-                           0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1000,
-                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT),
-                       VkDescriptorSetLayoutBinding(
-                           1, VK_DESCRIPTOR_TYPE_SAMPLER, 1000,
-                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)},
-      },
-      {
-          .set = VERTEX_INDEX_SET,
-          .bindings = {VkDescriptorSetLayoutBinding(
-                           0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
-                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT),
-                       VkDescriptorSetLayoutBinding(
-                           1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
-                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)},
-      },
-      {
-          .set = MATERIAL_SET,
-          .bindings = {VkDescriptorSetLayoutBinding(
-              0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
-              VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)},
+          .bindings = {VkDescriptorSetLayoutBinding(0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                                                    1, VK_SHADER_STAGE_FRAGMENT_BIT),
+                       VkDescriptorSetLayoutBinding(1, VK_DESCRIPTOR_TYPE_SAMPLER, 1,
+                                                    VK_SHADER_STAGE_FRAGMENT_BIT)},
       }};
+
+  const VkVertexInputBindingDescription bindingDesc = {
+      .binding = 0,
+      .stride = sizeof(whzengine::Vertex),
+      .inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
+  };
+
+  const std::vector<std::pair<VkFormat, size_t>> vertexInputAttributes = {
+      {VK_FORMAT_R32G32B32_SFLOAT, offsetof(whzengine::Vertex, position)},
+      {VK_FORMAT_R32G32B32_SFLOAT, offsetof(whzengine::Vertex, normal)},
+      {VK_FORMAT_R32G32B32_SFLOAT, offsetof(whzengine::Vertex, tangent)},
+      {VK_FORMAT_R32G32_SFLOAT, offsetof(whzengine::Vertex, texCoord)},
+      {VK_FORMAT_R32_SINT, offsetof(whzengine::Vertex, material)}};
+
+  std::vector<VkVertexInputAttributeDescription> vertexInputAttrDescs;
+  for (uint32_t i = 0; i < vertexInputAttributes.size(); ++i) {
+    auto [format, offset] = vertexInputAttributes[i];
+    vertexInputAttrDescs.push_back(VkVertexInputAttributeDescription{
+        .location = i,
+        .binding = 0,
+        .format = format,
+        .offset = static_cast<uint32_t>(offset),
+    });
+  }
+
+  uint32_t noTextureSpecialization = 0;
+
+  const std::vector<VkSpecializationMapEntry> specializationMapEntries = {
+      {.constantID = 0, .offset = 0, .size = sizeof(noTextureSpecialization)},
+  };
 
   const whzcore::Pipeline::GraphicsPipelineDescriptor gpDesc = {
       .sets = setLayout,
@@ -173,6 +199,7 @@ int main(int argc, char** argv) {
       .fragmentShader = fragmentShader,
       .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
                         VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE},
+      .useDynamicRendering = true,
       .colorTextureFormats = {swapchainFormat},
       .depthTextureFormat = depthTexture->vkFormat(),
       .sampleCount = VK_SAMPLE_COUNT_1_BIT,
@@ -181,46 +208,66 @@ int main(int argc, char** argv) {
       .depthTestEnabled = true,
       .depthWriteEnabled = true,
       .depthCompareOp = VK_COMPARE_OP_LESS,
-  };
+      .vertexInputInfo =
+          {
+              .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+              .vertexBindingDescriptionCount = 1,
+              .pVertexBindingDescriptions = &bindingDesc,
+              .vertexAttributeDescriptionCount =
+                  static_cast<uint32_t>(vertexInputAttrDescs.size()),
+              .pVertexAttributeDescriptions = vertexInputAttrDescs.data(),
+          },
+      .fragmentSpecConstants = specializationMapEntries,
+      .fragmentSpecializationData = &noTextureSpecialization};
 
-  std::vector<std::unique_ptr<whzcore::FrameBuffer>> framebuffers(framesInFlight);
-  std::shared_ptr<whzcore::RenderPass> renderPass = context.createRenderPass(
-      {context.swapchain()->texture(0), depthTexture},
-      {VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR},
-      {VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_STORE_OP_DONT_CARE},
-      {VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL},
-      VK_PIPELINE_BIND_POINT_GRAPHICS, {}, "swapchain render pass");
+  auto pipelineWithTexture = context.createGraphicsPipeline(
+      gpDesc, VK_NULL_HANDLE, "Pipeline With BaseColorTexture");
+  noTextureSpecialization = 1;
+  auto pipelineWithoutTexture = context.createGraphicsPipeline(
+      gpDesc, VK_NULL_HANDLE, "Pipeline Without BaseColorTexture");
 
-  for (size_t idx = 0; idx < framesInFlight; ++idx) {
-    framebuffers[idx] = context.createFramebuffer(
-        renderPass->vkRenderPass(), {context.swapchain()->texture(idx), depthTexture},
-        nullptr, nullptr, "swapchain framebuffer " + std::to_string(framebuffers.size()));
-  }
-
-  auto pipeline =
-      context.createGraphicsPipeline(gpDesc, renderPass->vkRenderPass(), "main");
-  pipeline->allocateDescriptors({
+  pipelineWithTexture->allocateDescriptors({
       {.set = CAMERA_SET, .count = 3},
-      {.set = TEXTURES_AND_SAMPLER_SET, .count = 1},
-      {.set = VERTEX_INDEX_SET, .count = 1},
-      {.set = MATERIAL_SET, .count = 1},
+      {.set = TEXTURES_AND_SAMPLER_SET,
+       .count = static_cast<uint32_t>(textures.size()) + 1},
   });
 
-  pipeline->bindResource(CAMERA_SET, BINDING_0, 0, camBuffer.buffer(0), 0,
-                         sizeof(UniformTransforms), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-  pipeline->bindResource(CAMERA_SET, BINDING_0, 1, camBuffer.buffer(1), 0,
-                         sizeof(UniformTransforms), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-  pipeline->bindResource(CAMERA_SET, BINDING_0, 2, camBuffer.buffer(2), 0,
-                         sizeof(UniformTransforms), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-  pipeline->bindResource(VERTEX_INDEX_SET, BINDING_0, 0, buffers[0], 0,
-                         buffers[0]->size(), VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
-  pipeline->bindResource(VERTEX_INDEX_SET, BINDING_1, 0, buffers[1], 0,
-                         buffers[1]->size(), VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
-  pipeline->bindResource(MATERIAL_SET, BINDING_0, 0, buffers[2], 0, buffers[2]->size(),
-                         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
-  pipeline->bindResource(TEXTURES_AND_SAMPLER_SET, BINDING_0, 0,
-                         {textures.begin(), textures.end()});
-  pipeline->bindResource(TEXTURES_AND_SAMPLER_SET, BINDING_1, 0, {samplers.begin(), 1});
+  pipelineWithoutTexture->allocateDescriptors({
+      {.set = CAMERA_SET, .count = 3},
+      {.set = TEXTURES_AND_SAMPLER_SET, .count = 1},
+  });
+
+  pipelineWithTexture->bindResource(CAMERA_SET, BINDING_0, 0, camBuffer.buffer(0), 0,
+                                    sizeof(UniformTransforms),
+                                    VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+  pipelineWithTexture->bindResource(CAMERA_SET, BINDING_0, 1, camBuffer.buffer(1), 0,
+                                    sizeof(UniformTransforms),
+                                    VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+  pipelineWithTexture->bindResource(CAMERA_SET, BINDING_0, 2, camBuffer.buffer(2), 0,
+                                    sizeof(UniformTransforms),
+                                    VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+
+  pipelineWithoutTexture->bindResource(CAMERA_SET, BINDING_0, 0, camBuffer.buffer(0), 0,
+                                       sizeof(UniformTransforms),
+                                       VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+  pipelineWithoutTexture->bindResource(CAMERA_SET, BINDING_0, 1, camBuffer.buffer(1), 0,
+                                       sizeof(UniformTransforms),
+                                       VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+  pipelineWithoutTexture->bindResource(CAMERA_SET, BINDING_0, 2, camBuffer.buffer(2), 0,
+                                       sizeof(UniformTransforms),
+                                       VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+
+  pipelineWithoutTexture->bindResource(TEXTURES_AND_SAMPLER_SET, BINDING_0, 0,
+                                       {textures.begin(), 1});
+  pipelineWithoutTexture->bindResource(TEXTURES_AND_SAMPLER_SET, BINDING_1, 0,
+                                       {samplers.begin(), 1});
+
+  for (uint32_t i = 0; i < textures.size(); ++i) {
+    pipelineWithTexture->bindResource(TEXTURES_AND_SAMPLER_SET, BINDING_0, i,
+                                      {textures.begin() + i, 1});
+    pipelineWithTexture->bindResource(TEXTURES_AND_SAMPLER_SET, BINDING_1, i,
+                                      {samplers.begin() + i, 1});
+  }
 
   float r = 0.6f, g = 0.6f, b = 1.0f;
   size_t frame = 0;
@@ -244,27 +291,32 @@ int main(int argc, char** argv) {
     const auto texture = context.swapchain()->acquireImage();
     const auto index = context.swapchain()->currentImageIdx();
 
+    const whzcore::DynamicRendering::AttachmentDescription colorAttachmentDesc{
+        .imageView = texture->vkImageView(),
+        .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        .resolveModeFlagBits = VK_RESOLVE_MODE_NONE,
+        .resolveImageView = VK_NULL_HANDLE,
+        .resolveImageLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+        .clearValue = clearValues[0]};
+
+    const whzcore::DynamicRendering::AttachmentDescription depthAttachmentDesc{
+        .imageView = depthTexture->vkImageView(),
+        .imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        .resolveModeFlagBits = VK_RESOLVE_MODE_NONE,
+        .resolveImageView = VK_NULL_HANDLE,
+        .resolveImageLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+        .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .clearValue = clearValues[1]};
+
     auto commandBuffer = cmdMgr.getCmdBufferToBegin();
 
-    const VkRenderPassBeginInfo renderpassInfo = {
-        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-        .renderPass = renderPass->vkRenderPass(),
-        .framebuffer = framebuffers[index]->vkFramebuffer(),
-        .renderArea = {.offset =
-                           {
-                               0,
-                               0,
-                           },
-                       .extent =
-                           {
-                               .width = texture->vkExtents().width,
-                               .height = texture->vkExtents().height,
-                           }},
-        .clearValueCount = static_cast<uint32_t>(clearValues.size()),
-        .pClearValues = clearValues.data(),
-    };
-
-    vkCmdBeginRenderPass(commandBuffer, &renderpassInfo, VK_SUBPASS_CONTENTS_INLINE);
+    whzcore::DynamicRendering::beginRenderingCmd(
+        commandBuffer, texture->vkImage(), 0,
+        {{0, 0}, {texture->vkExtents().width, texture->vkExtents().height}}, 1, 0,
+        {colorAttachmentDesc}, &depthAttachmentDesc, nullptr);
 
     const VkViewport viewport = {
         .x = 0.0f,
@@ -276,17 +328,11 @@ int main(int argc, char** argv) {
     };
     vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
     const VkRect2D scissor = {
-        .offset =
-            {
-                0,
-                0,
-            },
+        .offset = {0, 0},
         .extent = context.swapchain()->extent(),
     };
     vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
     vkCmdSetDepthTestEnable(commandBuffer, VK_TRUE);
-
-    pipeline->bind(commandBuffer);
 
     if (camera.isDirty()) {
       transform.view = camera.viewMatrix();
@@ -294,16 +340,39 @@ int main(int argc, char** argv) {
     }
     camBuffer.buffer()->copyDataToBuffer(&transform, sizeof(UniformTransforms));
 
-    pipeline->bindDescriptorSets(commandBuffer,
-                                 {{.set = CAMERA_SET, .bindIdx = (uint32_t)index},
-                                  {.set = TEXTURES_AND_SAMPLER_SET, .bindIdx = 0},
-                                  {.set = VERTEX_INDEX_SET, .bindIdx = 0},
-                                  {.set = MATERIAL_SET, .bindIdx = 0}});
-    vkCmdBindIndexBuffer(commandBuffer, buffers[1]->vkBuffer(), 0, VK_INDEX_TYPE_UINT32);
+    for (uint32_t meshId = 0; meshId < numMeshes; ++meshId) {
+      whzengine::Material mat;
+      if (scene->meshes[meshId].material != -1) {
+        mat = scene->materials[scene->meshes[meshId].material];
+      }
 
-    vkCmdDrawIndexed(commandBuffer, buffers[1]->size() / sizeof(uint32_t), 1, 0, 0, 0);
+      auto pipeline = pipelineWithTexture;
 
-    vkCmdEndRenderPass(commandBuffer);
+      if (mat.baseColorTextureId == -1) {
+        pipeline = pipelineWithoutTexture;
+      }
+
+      auto vertexBufferIdx = meshId * 2;
+      auto indexBufferIdx = meshId * 2 + 1;
+
+      pipeline->bind(commandBuffer);
+      pipeline->bindVertexBuffer(commandBuffer, buffers[vertexBufferIdx]->vkBuffer());
+      pipeline->bindIndexBuffer(commandBuffer, buffers[indexBufferIdx]->vkBuffer());
+      pipeline->bindDescriptorSets(
+          commandBuffer,
+          {
+              {.set = CAMERA_SET, .bindIdx = static_cast<uint32_t>(index)},
+              {.set = TEXTURES_AND_SAMPLER_SET,
+               .bindIdx = static_cast<uint32_t>(
+                   mat.baseColorTextureId == -1 ? 0 : mat.baseColorTextureId)},
+          });
+
+      const auto vertexCount = buffers[indexBufferIdx]->size() / sizeof(uint32_t);
+
+      vkCmdDrawIndexed(commandBuffer, vertexCount, 1, 0, 0, 0);
+    }
+
+    whzcore::DynamicRendering::endRenderingCmd(commandBuffer, texture->vkImage());
 
     cmdMgr.endCmdBuffer(commandBuffer);
 

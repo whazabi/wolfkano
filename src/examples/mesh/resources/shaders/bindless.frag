@@ -14,8 +14,6 @@ struct Vertex {
   float tangentW;
   float uvX;
   float uvY;
-  float uvX2;
-  float uvY2;
   int material;
 };
 
@@ -51,7 +49,7 @@ layout(set = 2, binding = 0) readonly buffer VertexBuffer {
 }
 vertexBuffer;
 
-layour(set = 2, binding = 1) readonly buffer IndexBuffer {
+layout(set = 2, binding = 1) readonly buffer IndexBuffer {
     uint indices[];
 }
 indexBuffer;

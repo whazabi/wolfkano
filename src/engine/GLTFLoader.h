@@ -43,6 +43,19 @@ class GLTFLoader {
       std::vector<std::shared_ptr<whzcore::Texture>>& textures,
       std::vector<std::shared_ptr<whzcore::Sampler>>& samplers);
 
+  void convert1MeshPerBuffer(const whzcore::Context& context,
+                             whzcore::CommandQueueManager& queueMgr,
+                             VkCommandBuffer cmdBuffer, const Model& model,
+                             std::vector<std::shared_ptr<whzcore::Buffer>>& buffers,
+                             std::vector<std::shared_ptr<whzcore::Texture>>& textures,
+                             std::vector<std::shared_ptr<whzcore::Sampler>>& samplers);
+
+  void convert1MeshPerBuffer(const whzcore::Context& context,
+                             whzcore::CommandQueueManager& queueMgr,
+                             VkCommandBuffer cmdBuffer, const Model& model,
+                             std::vector<std::shared_ptr<whzcore::Buffer>>& buffers,
+                             std::vector<std::shared_ptr<whzcore::Sampler>>& samplers);
+
  private:
   void loadMeshes(const fastgltf::Asset& asset, Model& model);
   void loadImages(const fastgltf::Asset& asset, Model& model);

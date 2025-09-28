@@ -123,6 +123,101 @@ void GLTFLoader::convertModel2SingleBufferOptimized(
   std::cout << "Textures uploaded\n";
 }
 
+void GLTFLoader::convert1MeshPerBuffer(
+    const whzcore::Context& context, whzcore::CommandQueueManager& queueMgr,
+    VkCommandBuffer cmdBuffer, const Model& model,
+    std::vector<std::shared_ptr<whzcore::Buffer>>& buffers,
+    std::vector<std::shared_ptr<whzcore::Texture>>& textures,
+    std::vector<std::shared_ptr<whzcore::Sampler>>& samplers) {
+  convert1MeshPerBuffer(context, queueMgr, cmdBuffer, model, buffers, samplers);
+
+  for (uint32_t textureId = 0; const auto& texture : model.textures) {
+    textures.emplace_back(context.createTexture(
+        VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, 0,
+        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+            VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+        VkExtent3D{
+            .width = static_cast<uint32_t>(texture->width),
+            .height = static_cast<uint32_t>(texture->height),
+            .depth = 1u,
+        },
+        1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, true, VK_SAMPLE_COUNT_1_BIT,
+        std::to_string(textureId)));
+
+    // Upload texture
+    auto textureStagingBuffer = context.createStagingBuffer(
+        textures.back()->vkDeviceSize(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        std::to_string(textureId));
+
+    textures.back()->uploadAndGenMips(cmdBuffer, textureStagingBuffer.get(),
+                                      texture->data);
+
+    queueMgr.disposeWhenSubmitCompletes(std::move(textureStagingBuffer));
+
+    ++textureId;
+  }
+}
+
+void GLTFLoader::convert1MeshPerBuffer(
+    const whzcore::Context& context, whzcore::CommandQueueManager& queueMgr,
+    VkCommandBuffer cmdBuffer, const Model& model,
+    std::vector<std::shared_ptr<whzcore::Buffer>>& buffers,
+    std::vector<std::shared_ptr<whzcore::Sampler>>& samplers) {
+  for (uint32_t meshId = 0; const auto& mesh : model.meshes) {
+    const auto verticesSize = sizeof(Vertex) * mesh.vertices.size();
+
+    // Vertex buffer
+    buffers.emplace_back(context.createBuffer(
+        verticesSize,
+        VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+#if defined(VK_KHR_buffer_device_address)
+            VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+#endif
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+        VMA_MEMORY_USAGE_GPU_ONLY, "Mesh " + std::to_string(meshId) + " vertex buffer"));
+
+    // Upload vertices
+    context.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers.back().get(),
+                              reinterpret_cast<const void*>(mesh.vertices.data()),
+                              verticesSize);
+
+    // Index buffer
+    const auto indicesSize = sizeof(uint32_t) * mesh.indices.size();
+    buffers.emplace_back(context.createBuffer(
+        indicesSize,
+        VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
+#if defined(VK_KHR_buffer_device_address)
+            VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+#endif
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+        VMA_MEMORY_USAGE_GPU_ONLY, "Mesh " + std::to_string(meshId) + " index buffer"));
+
+    // Upload indices
+    context.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers.back().get(),
+                              reinterpret_cast<const void*>(mesh.indices.data()),
+                              indicesSize);
+
+    ++meshId;
+  }
+
+  // Material buffer
+  const auto materialSize = sizeof(Material) * model.materials.size();
+
+  buffers.emplace_back(context.createBuffer(
+      materialSize,
+      VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+#if defined(VK_KHR_buffer_device_address)
+          | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+#endif
+      ,
+      VMA_MEMORY_USAGE_GPU_ONLY, "Material buffer"));
+
+  // Upload materials
+  context.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers.back().get(),
+                            reinterpret_cast<const void*>(model.materials.data()),
+                            materialSize);
+}
+
 void GLTFLoader::loadMeshes(const fastgltf::Asset& asset, Model& model) {
   auto scene = asset.defaultScene.value();
 
