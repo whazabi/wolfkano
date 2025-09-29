@@ -14,6 +14,8 @@ struct Vertex {
   float tangentW;
   float uvX;
   float uvY;
+  float uvX1;
+  float uvY1;
   int material;
 };
 

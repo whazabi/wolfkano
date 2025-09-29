@@ -39,7 +39,7 @@ void GLTFLoader::convertModel2SingleBufferOptimized(
 
   std::vector<Vertex> vertices;
   vertices.resize(vertexCount);
-  std::vector<uint32_t> indices;
+  std::vector<unsigned int> indices;
   indices.resize(indexCount);
   meshopt_remapIndexBuffer(indices.data(), nullptr, indexCount, &remap[0]);
   meshopt_remapVertexBuffer(vertices.data(), vertexData.data(), indexCount,
@@ -50,7 +50,7 @@ void GLTFLoader::convertModel2SingleBufferOptimized(
   meshopt_optimizeVertexFetch(vertices.data(), indices.data(), indexCount,
                               vertices.data(), vertexCount, sizeof(Vertex));
   // Vertex buffer
-  const auto verticesSize = sizeof(uint32_t) * vertices.size();
+  const auto verticesSize = sizeof(Vertex) * vertices.size();
   buffers.emplace_back(context.createBuffer(verticesSize,
 #if defined(VK_KHR_buffer_device_address)
                                             VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
@@ -62,7 +62,7 @@ void GLTFLoader::convertModel2SingleBufferOptimized(
   // Upload vertices
   context.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers.back().get(),
                             reinterpret_cast<const void*>(vertices.data()), verticesSize);
-  std::cout << "Vertex buffer uploaded\n";
+
   // Index buffer
   const auto indicesSize = sizeof(uint32_t) * indices.size();
   buffers.emplace_back(context.createBuffer(
@@ -77,7 +77,7 @@ void GLTFLoader::convertModel2SingleBufferOptimized(
   // Upload indices
   context.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers.back().get(),
                             reinterpret_cast<const void*>(indices.data()), indicesSize);
-  std::cout << "Index buffer uploaded\n";
+
   // Material buffer
   const auto materialSize = sizeof(Material) * model.materials.size();
   buffers.emplace_back(context.createBuffer(materialSize,
@@ -92,7 +92,7 @@ void GLTFLoader::convertModel2SingleBufferOptimized(
   context.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers.back().get(),
                             reinterpret_cast<const void*>(model.materials.data()),
                             materialSize);
-  std::cout << "Materials uploaded\n";
+
   // Textures
   for (size_t textureIndex = 0; const auto& texture : model.textures) {
     textures.emplace_back(context.createTexture(
@@ -108,7 +108,6 @@ void GLTFLoader::convertModel2SingleBufferOptimized(
         std::to_string(textureIndex)));
 
     // Upload texture
-    std::cout << "Uploading Texture " << textureIndex << "\n";
     auto uploadStagingBuffer = context.createStagingBuffer(
         textures.back()->vkDeviceSize(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
         std::to_string(textureIndex));
@@ -120,7 +119,6 @@ void GLTFLoader::convertModel2SingleBufferOptimized(
 
     ++textureIndex;
   }
-  std::cout << "Textures uploaded\n";
 }
 
 void GLTFLoader::convert1MeshPerBuffer(
@@ -277,8 +275,6 @@ void GLTFLoader::loadMeshes(const fastgltf::Asset& asset, Model& model) {
                   });
             }
 
-            // TODO: handle multiple texture coordinates - not supported by current Vertex
-            // implementation
             if (const auto* texIt = prim.findAttribute("TEXCOORD_0");
                 texIt != prim.attributes.end()) {
               const fastgltf::Accessor& accessor = asset.accessors[texIt->accessorIndex];
@@ -286,6 +282,16 @@ void GLTFLoader::loadMeshes(const fastgltf::Asset& asset, Model& model) {
               fastgltf::iterateAccessorWithIndex<fastgltf::math::fvec2>(
                   asset, accessor, [&](fastgltf::math::fvec2 uv, std::size_t idx) {
                     vertices[idx].texCoord = glm::vec2(uv.x(), uv.y());
+                  });
+            }
+
+            if (const auto* texIt = prim.findAttribute("TEXCOORD_1");
+                texIt != prim.attributes.end()) {
+              const fastgltf::Accessor& accessor = asset.accessors[texIt->accessorIndex];
+
+              fastgltf::iterateAccessorWithIndex<fastgltf::math::fvec2>(
+                  asset, accessor, [&](fastgltf::math::fvec2 uv, std::size_t idx) {
+                    vertices[idx].texCoord1 = glm::vec2(uv.x(), uv.y());
                   });
             }
 

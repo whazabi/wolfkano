@@ -12,6 +12,7 @@ struct Vertex {
   glm::vec3 normal = glm::vec3();
   glm::vec4 tangent = glm::vec4();
   glm::vec2 texCoord = glm::vec2();
+  glm::vec2 texCoord1 = glm::vec2();
   uint32_t material;
 
   void applyTransform(const glm::mat4& m) {

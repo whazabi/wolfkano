@@ -17,7 +17,9 @@ RingBuffer::RingBuffer(uint32_t ringSize, whzcore::Context& context, size_t buff
 
 void RingBuffer::nextBuffer() {
   ++_ringIndex;
-  _ringIndex %= _ringSize;
+  if (_ringIndex >= _ringSize) {
+    _ringIndex = 0;
+  }
 }
 
 const whzcore::Buffer* RingBuffer::buffer() const {

@@ -135,7 +135,6 @@ int main(int argc, char** argv) {
   const auto fragmentShader =
       context.createShaderModule((shaderDir / "bindless.frag").string(),
                                  VK_SHADER_STAGE_FRAGMENT_BIT, "main fragment");
-  std::cout << "BLUBB\n";
   const std::vector<whzcore::Pipeline::SetDescriptor> setLayout = {
       {
           .set = CAMERA_SET,  // set number
@@ -240,12 +239,10 @@ int main(int argc, char** argv) {
       previousFrame = frame;
       time = now;
     }
-
     const auto texture = context.swapchain()->acquireImage();
     const auto index = context.swapchain()->currentImageIdx();
 
     auto commandBuffer = cmdMgr.getCmdBufferToBegin();
-
     const VkRenderPassBeginInfo renderpassInfo = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
         .renderPass = renderPass->vkRenderPass(),
