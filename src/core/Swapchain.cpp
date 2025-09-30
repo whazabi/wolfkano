@@ -111,7 +111,7 @@ void Swapchain::present() const {
 }
 
 void Swapchain::createTextures(const Context& context, VkFormat imageFormat,
-                               VkExtent2D extent) {
+                               const VkExtent2D& extent) {
   uint32_t imgCount = 0;
   VK_CHECK(vkGetSwapchainImagesKHR(_device, _swapchain, &imgCount, nullptr));
   std::vector<VkImage> imgs(imgCount);

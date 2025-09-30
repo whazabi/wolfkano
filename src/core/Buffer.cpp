@@ -91,12 +91,16 @@ VkDeviceAddress Buffer::vkDeviceAddress() const {
   if (_actualBufferIfStaging) {
     return _actualBufferIfStaging->vkDeviceAddress();
   }
+#if defined(VK_KHR_buffer_device_address)
   if (!_bufferDeviceAddress) {
     const VkBufferDeviceAddressInfo bdAddressInfo = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = _buffer};
     _bufferDeviceAddress = vkGetBufferDeviceAddress(_context->device(), &bdAddressInfo);
   }
   return _bufferDeviceAddress;
+#else
+  return 0;
+#endif
 }
 
 VkBufferView Buffer::requestBufferView(VkFormat viewFormat) {
@@ -107,7 +111,7 @@ VkBufferView Buffer::requestBufferView(VkFormat viewFormat) {
 
   VkBufferViewCreateInfo createInfo = {.sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO,
                                        .flags = 0,
-                                       .buffer = _buffer,
+                                       .buffer = vkBuffer(),
                                        .format = viewFormat,
                                        .offset = 0,
                                        .range = _size};

@@ -45,7 +45,8 @@ class Swapchain {
   }
 
  private:
-  void createTextures(const Context& context, VkFormat imageFormat, VkExtent2D extent);
+  void createTextures(const Context& context, VkFormat imageFormat,
+                      const VkExtent2D& extent);
   void createSemaphores(const Context& context);
 
   VkDevice _device = VK_NULL_HANDLE;

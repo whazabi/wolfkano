@@ -54,7 +54,7 @@ int main(int argc, char** argv) {
   };
 
   std::vector<std::string> validationLayers;
-#ifdef DEBUG
+#ifdef _DEBUG
   validationLayers.push_back("VK_LAYER_KHRONOS_validation");
 #endif
 
@@ -122,7 +122,7 @@ int main(int argc, char** argv) {
   numMeshes = buffers.size() >> 1;
 
   cmdMgr.endCmdBuffer(cmdBuffer);
-  VkPipelineStageFlags flags = VK_PIPELINE_STAGE_TRANSFER_BIT;
+  const VkPipelineStageFlags flags = VK_PIPELINE_STAGE_TRANSFER_BIT;
   const auto submitInfo =
       context.swapchain()->createSubmitInfo(&cmdBuffer, &flags, false, false);
   cmdMgr.submit(&submitInfo);
@@ -174,6 +174,7 @@ int main(int argc, char** argv) {
       {VK_FORMAT_R32G32B32_SFLOAT, offsetof(whzengine::Vertex, normal)},
       {VK_FORMAT_R32G32B32_SFLOAT, offsetof(whzengine::Vertex, tangent)},
       {VK_FORMAT_R32G32_SFLOAT, offsetof(whzengine::Vertex, texCoord)},
+      {VK_FORMAT_R32G32_SFLOAT, offsetof(whzengine::Vertex, texCoord1)},
       {VK_FORMAT_R32_SINT, offsetof(whzengine::Vertex, material)}};
 
   std::vector<VkVertexInputAttributeDescription> vertexInputAttrDescs;
@@ -211,7 +212,7 @@ int main(int argc, char** argv) {
       .vertexInputInfo =
           {
               .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
-              .vertexBindingDescriptionCount = 1,
+              .vertexBindingDescriptionCount = 1u,
               .pVertexBindingDescriptions = &bindingDesc,
               .vertexAttributeDescriptionCount =
                   static_cast<uint32_t>(vertexInputAttrDescs.size()),

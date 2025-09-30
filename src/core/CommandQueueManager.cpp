@@ -14,7 +14,7 @@ CommandQueueManager::CommandQueueManager(const Context& ctx, VkDevice device,
       _device(device) {
   _fences.reserve(_concurrentCommands);
   _isSubmitted.reserve(_concurrentCommands);
-  _bufferToDispose.reserve(_concurrentCommands);
+  _bufferToDispose.resize(_concurrentCommands);
   _deallocators.reserve(_concurrentCommands);
 
   const VkCommandPoolCreateInfo poolInfo = {
@@ -108,7 +108,8 @@ void CommandQueueManager::endRecordCommands(VkCommandBuffer commandBuffer) {
 }
 
 void CommandQueueManager::goToNextCmdBuffer() {
-  _commandBufferCurrentIndex = (_commandBufferCurrentIndex + 1) % _commandBuffers.size();
+  _commandBufferCurrentIndex =
+      (_commandBufferCurrentIndex + 1) % static_cast<uint32_t>(_commandBuffers.size());
   _fenceCurrentIndex = (_fenceCurrentIndex + 1) % _concurrentCommands;
 }
 

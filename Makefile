@@ -2,7 +2,7 @@
 
 # Default configuration
 CONFIG ?= Debug
-BUILD_DIR = build
+BUILD_DIR = build/$(CONFIG)
 
 .PHONY: all clean configure build rebuild
 
@@ -18,7 +18,7 @@ build: configure
 
 # Clean the build directory
 clean:
-	rm -rf $(BUILD_DIR)
+	rm -rf $(BUILD_DIR)/..
 
 # Rebuild from scratch
 rebuild: clean build

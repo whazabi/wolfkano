@@ -54,7 +54,7 @@ int main(int argc, char** argv) {
   };
 
   std::vector<std::string> validationLayers;
-#ifdef DEBUG
+#ifdef _DEBUG
   validationLayers.push_back("VK_LAYER_KHRONOS_validation");
 #endif
 
