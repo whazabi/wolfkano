@@ -52,9 +52,15 @@ void* initWindow(GLFWwindow** outWindow, whzengine::Camera* camPtr, int width,
 #elif defined(GLFW_EXPOSE_NATIVE_X11)
   Display* display = glfwGetX11Display();
   Window x11Window = glfwGetX11Window(window);
-  XSetWindowAttributes attributes;
-  attributes.override_redirect = True;
-  XChangeWindowAttributes(display, x11Window, CWOverrideRedirect, &attributes);
+  
+  Atom wmState = XInternAtom(display, "_NET_WM_STATE", False);
+  Atom wmStateAbove = XInternAtom(display, "_NET_WM_STATE_ABOVE", False);
+  
+  if (wmState != None && wmStateAbove != None) {
+    XChangeProperty(display, x11Window, wmState, XA_ATOM, 32,
+                    PropModeReplace, (unsigned char*)&wmStateAbove, 1);
+  }
+
   windowHandle = (void*)x11Window;
 #elif defined(GLFW_EXPOSE_NATIVE_WAYLAND)
   struct wl_display* display = glfwGetWaylandDisplay();
