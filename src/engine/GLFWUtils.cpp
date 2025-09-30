@@ -167,8 +167,8 @@ void* initWindow(GLFWwindow** outWindow, const char* title = "WhazabiEngine") {
 
   uint32_t posX = 200;
   uint32_t posY = 200;
-  uint32_t width = 1280;
-  uint32_t height = 720;
+  uint32_t width = 1920;
+  uint32_t height = 1080;
 
   GLFWwindow* window = glfwCreateWindow(width, height, title, nullptr, nullptr);
 

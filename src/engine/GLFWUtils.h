@@ -20,8 +20,8 @@
 
 extern whzengine::Camera* _camera;
 
-void* initWindow(GLFWwindow** outWindow, whzengine::Camera* camPtr, int width = 1280,
-                 int height = 720);
+void* initWindow(GLFWwindow** outWindow, whzengine::Camera* camPtr, int width = 1920,
+                 int height = 1080);
 
 void* initWindow(GLFWwindow** outWindow, const char* title);
 
