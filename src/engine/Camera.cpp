@@ -76,7 +76,7 @@ glm::vec3 Camera::right() const {
   return glm::vec3(view[0][0], view[1][0], view[2][0]);
 }
 
-glm::vec3 Camera::up() const { return glm::normalize(glm::cross(right(), direction())); }
+glm::vec3 Camera::up() const { return -glm::normalize(glm::cross(right(), direction())); }
 
 glm::vec3 Camera::position() const { return _position; }
 
