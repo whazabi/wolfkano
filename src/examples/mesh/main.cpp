@@ -100,7 +100,10 @@ int main(int argc, char** argv) {
 
   whzengine::GLTFLoader gltfLoader;
   const auto exePath = getExecutablePath();
-  const auto modelPath = exePath.parent_path() / "resources/models/Bistro.glb";
+  const auto modelPath =
+      //   exePath.parent_path() /
+      //   "resources/models/black_dragon_with_idle_animation.glb";
+      exePath.parent_path() / "resources/models/Bistro.glb";
   scene = gltfLoader.load(modelPath.string());
   std::cout << "Loaded GLTF model" << modelPath.string() << std::endl;
   gltfLoader.convert1MeshPerBuffer(context, cmdMgr, cmdBuffer, *scene.get(), buffers,

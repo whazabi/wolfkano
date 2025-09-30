@@ -233,11 +233,12 @@ void GLTFLoader::loadMeshes(const fastgltf::Asset& asset, Model& model) {
           // meshTransform = fastgltf::math::transpose(meshTransform);
           Mesh currentMesh;
           glm::mat4 m(1.0);
-          for (size_t i = 0; i < 4; ++i) {
+          // TODO handle difference between mat4x4 and RTS
+          /* for (size_t i = 0; i < 4; ++i) {
             for (size_t j = 0; j < 4; ++j) {
-              // m[i][j] = meshTransform[i][j];
+              m[i][j] = meshTransform[i][j];
             }
-          }
+          } */
 
           for (auto&& prim : mesh.primitives) {
             std::vector<Vertex> vertices;
