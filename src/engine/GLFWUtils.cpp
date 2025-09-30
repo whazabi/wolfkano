@@ -37,7 +37,7 @@ void* initWindow(GLFWwindow** outWindow, whzengine::Camera* camPtr, int width,
   uint32_t posX = (mode->width - width) / 2;
   uint32_t posY = (mode->height - height) / 2;
 
-  GLFWwindow* window = glfwCreateWindow(width, height, title, monitor, nullptr);
+  GLFWwindow* window = glfwCreateWindow(width, height, title, nullptr, nullptr);
   if (!window) {
     glfwTerminate();
     return windowHandle;
