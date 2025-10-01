@@ -4,6 +4,9 @@
 
 #include <cstdio>
 #include <glm/glm.hpp>
+#if defined(GLFW_EXPOSE_NATIVE_X11)
+#include <X11/Xatom.h>
+#endif
 
 #include "Camera.h"
 #include "core/Utils.h"
@@ -52,13 +55,13 @@ void* initWindow(GLFWwindow** outWindow, whzengine::Camera* camPtr, int width,
 #elif defined(GLFW_EXPOSE_NATIVE_X11)
   Display* display = glfwGetX11Display();
   Window x11Window = glfwGetX11Window(window);
-  
+
   Atom wmState = XInternAtom(display, "_NET_WM_STATE", False);
   Atom wmStateAbove = XInternAtom(display, "_NET_WM_STATE_ABOVE", False);
-  
+
   if (wmState != None && wmStateAbove != None) {
-    XChangeProperty(display, x11Window, wmState, XA_ATOM, 32,
-                    PropModeReplace, (unsigned char*)&wmStateAbove, 1);
+    XChangeProperty(display, x11Window, wmState, XA_ATOM, 32, PropModeReplace,
+                    (unsigned char*)&wmStateAbove, 1);
   }
 
   windowHandle = (void*)x11Window;
