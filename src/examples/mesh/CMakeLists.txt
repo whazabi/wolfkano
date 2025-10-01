@@ -15,7 +15,32 @@ foreach(target ${TARGET_NAMES})
         target_include_directories(${target} PRIVATE ${PROJECT_SOURCE_DIR}/../..)
         target_link_libraries(${target} PUBLIC whazabi_core whazabi_engine glfw imgui ${RequiredVulkanSDKLIBS} )
 endforeach()
+
+# Copy the resources directory but exclude models subfolder
 file(COPY resources DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
+
+# Create the models directory if it doesn't exist
+add_custom_command(
+    TARGET Mesh PRE_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory
+            ${CMAKE_CURRENT_BINARY_DIR}/resources/models
+    COMMENT "Creating models directory"
+)
+
+# Find all model files in the source directory
+file(GLOB MODEL_FILES ${CMAKE_CURRENT_SOURCE_DIR}/../resources/models/*)
+
+# Create individual symlinks for each model file
+foreach(MODEL_FILE ${MODEL_FILES})
+    get_filename_component(FILE_NAME ${MODEL_FILE} NAME)
+    add_custom_command(
+        TARGET Mesh POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E create_symlink
+                ${MODEL_FILE}
+                ${CMAKE_CURRENT_BINARY_DIR}/resources/models/${FILE_NAME}
+        COMMENT "Creating symlink for ${FILE_NAME}"
+    )
+endforeach()
 
 # Set installation rules for deployment
 install(TARGETS ${TARGET_NAMES}
