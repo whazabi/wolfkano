@@ -33,7 +33,7 @@ class Camera {
 
   void setUpVector(const glm::vec3& up);
 
-  void rotate(const glm::vec2& delta, double deltaT = _speed);
+  void rotate(const glm::vec2& delta, float deltaT = _speed);
 
   glm::mat4 projectionMatrix() const;
 
@@ -57,7 +57,7 @@ class Camera {
 
  private:
   glm::vec3 _position;
-  glm::vec3 _up;
+  glm::vec3 _worldUp;
   glm::vec3 _target;
   glm::quat _orientation;
   glm::mat4 _projectionMatrix{1.0f};
