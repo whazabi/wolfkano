@@ -24,6 +24,7 @@ void GLTFLoader::convertModel2SingleBuffer(
 #if defined(VK_KHR_buffer_device_address)
                                         VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
 #endif
+                                            VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                                         VMA_MEMORY_USAGE_GPU_ONLY, "vertex"));
 
@@ -487,9 +488,12 @@ void GLTFLoader::loadImages(const fastgltf::Asset& asset, Model& model,
                             std::function<void(int, int)> callback) {
   std::vector<std::future<int>> results;
   model.textures.resize(asset.images.size());
+  std::cout << "BLUBBimgs: " << asset.images.size() << "\n";
   for (int i = 0; const auto& image : asset.images) {
+    std::cout << "BLUBB: loading image " << i << "\n";
     results.emplace_back(pool.submit_task([&, image, i]() {
       std::vector<uint8_t> data;
+      std::cout << "BLUBBload " << i << "\n";
       std::visit(fastgltf::visitor{
                      [](auto& arg) {},
                      [&](const fastgltf::sources::BufferView& view) {
@@ -510,7 +514,9 @@ void GLTFLoader::loadImages(const fastgltf::Asset& asset, Model& model,
                                   buffer.data);
                      }},
                  image.data);
+      std::cout << "BLUBBload++ " << i << "\n";
       model.textures[i] = std::move(std::make_unique<stbTexture>(data));
+      std::cout << "BLUBB: loaded image " << i << "\n";
       callback(i, 0 /*TODO: model id, but for now only one model loadable*/);
 
       return i;
@@ -597,7 +603,7 @@ std::shared_ptr<Model> GLTFLoader::load(const std::string& filePath,
   if (!modelPath.is_absolute()) {
     modelPath = std::filesystem::current_path() / modelPath;
   }
-  fastgltf::Parser parser;
+  auto parser = std::make_shared<fastgltf::Parser>();
 
   auto gltfFile = fastgltf::MappedGltfFile::FromPath(modelPath);
   if (!bool(gltfFile)) {
@@ -607,18 +613,50 @@ std::shared_ptr<Model> GLTFLoader::load(const std::string& filePath,
   }
 
   constexpr auto loadOptions = fastgltf::Options::DontRequireValidAssetMember;
-  auto asset = parser.loadGltf(gltfFile.get(), modelPath.parent_path(), loadOptions);
-  if (!asset) {
-    std::cerr << "Failed to load GLTF asset: " << fastgltf::getErrorName(asset.error())
-              << std::endl;
+  auto asset_result =
+      parser->loadGltf(gltfFile.get(), modelPath.parent_path(), loadOptions);
+  if (!asset_result) {
+    std::cerr << "Failed to load GLTF asset: "
+              << fastgltf::getErrorName(asset_result.error()) << std::endl;
     return nullptr;
   }
 
-  loadMeshes(asset.get(), *model.get());
+  auto asset = std::make_shared<fastgltf::Asset>(std::move(asset_result.get()));
 
-  loadImages(asset.get(), *model.get(), pool, callback);
+  loadMeshes(*asset.get(), *model.get());
 
-  loadMaterials(asset.get(), *model.get());
+  model->textures.resize(asset->images.size());
+  _results = pool.submit_loop(
+      0, model->textures.size(), [&model, &asset, callback](const size_t i) {
+        std::cout << "BLUBBLoading texture " << i << " of " << model->textures.size()
+                  << std::endl;
+        std::vector<uint8_t> data;
+        std::visit(fastgltf::visitor{
+                       [](auto& arg) {},
+                       [&](const fastgltf::sources::BufferView& view) {
+                         auto& bufferView = asset->bufferViews[view.bufferViewIndex];
+                         auto& buffer = asset->buffers[bufferView.bufferIndex];
+                         std::visit(fastgltf::visitor{
+                                        [](auto& arg) {},
+                                        [&](const fastgltf::sources::Array& vector) {
+                                          data.resize(bufferView.byteLength);
+                                          const std::byte* bytePtr =
+                                              vector.bytes.data() + bufferView.byteOffset;
+                                          std::transform(bytePtr,
+                                                         bytePtr + bufferView.byteLength,
+                                                         data.begin(), [](std::byte b) {
+                                                           return static_cast<uint8_t>(b);
+                                                         });
+                                        }},
+                                    buffer.data);
+                       }},
+                   asset->images[i].data);
+        model->textures[i] = std::move(std::make_unique<stbTexture>(data));
+        callback(i, 0);
+        return i;
+      });
+
+  loadMaterials(*asset.get(), *model.get());
 
   return model;
 }

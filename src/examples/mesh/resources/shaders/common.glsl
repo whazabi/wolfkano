@@ -79,7 +79,7 @@ layout(set = 3, binding = 0) readonly buffer MaterialBufferForAllMesh {
 materialDataAlias[4];
 
 const int VERTEX_INDEX = 0;
-const int INDICIES_INDEX = 1;
+const int INDICES_INDEX = 1;
 const int INDIRECT_DRAW_INDEX = 2;
 const int MATERIAL_DATA_INDEX = 3;
 

@@ -72,6 +72,8 @@ class GLTFLoader {
                              std::vector<std::shared_ptr<whzcore::Buffer>>& buffers,
                              std::vector<std::shared_ptr<whzcore::Sampler>>& samplers);
 
+  void waitforLoaded() const { _results.wait(); }
+
  private:
   void loadMeshes(const fastgltf::Asset& asset, Model& model);
   void loadImages(const fastgltf::Asset& asset, Model& model);
@@ -79,6 +81,8 @@ class GLTFLoader {
   void loadImages(const fastgltf::Asset& asset, Model& model,
                   BS::thread_pool<Options>& pool, std::function<void(int, int)> callback);
   void loadMaterials(const fastgltf::Asset& asset, Model& model);
+
+  BS::multi_future<void> _results;
 };
 
 }  // namespace whzengine

@@ -148,6 +148,7 @@ int main(int argc, char** argv) {
     dataUploader.queueTextureUploadTasks(std::move(t));
   };
 
+  whzengine::GLTFLoader gltfLoader;
   {
     const auto cmdBuffer = cmdMgr.getCmdBufferToBegin();
     {
@@ -158,7 +159,6 @@ int main(int argc, char** argv) {
           VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_REPEAT, 10.0f,
           "default sampler"));
 
-      whzengine::GLTFLoader gltfLoader;
       const auto exePath = getExecutablePath();
       const auto modelDir = exePath.parent_path() / "resources/models/";
       auto scene = gltfLoader.load((modelDir / "Bistro.glb").string(), pool,
@@ -351,6 +351,7 @@ int main(int argc, char** argv) {
 
   dataUploader.startProcessing();
   pool.unpause();
+  gltfLoader.waitforLoaded();
 
   while (!glfwWindowShouldClose(window)) {
     const auto now = glfwGetTime();

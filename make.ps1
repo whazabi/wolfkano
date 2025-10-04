@@ -243,6 +243,18 @@ function Invoke-RunMeshDirect {
     }
 }
 
+function Invoke-RunMeshIndirect {
+    Invoke-Build
+    Write-Host "Running MeshIndirect example..." -ForegroundColor Yellow
+    $exePath = Join-Path $BUILD_DIR "src\examples\mesh\MeshIndirect.exe"
+    if (Test-Path $exePath) {
+        & $exePath
+    } else {
+        Write-Error "MeshIndirect executable not found at $exePath"
+        exit 1
+    }
+}
+
 # Main execution logic
 switch ($Target.ToLower()) {
     "all" { 
@@ -279,6 +291,9 @@ switch ($Target.ToLower()) {
     }
     "run-mesh-direct" { 
         Invoke-RunMeshDirect 
+    }
+    "run-mesh-indirect" { 
+        Invoke-RunMeshIndirect 
     }
     "help" { 
         Show-Help 

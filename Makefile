@@ -44,6 +44,8 @@ run-mesh: build
 	./$(BUILD_DIR)/src/examples/mesh/Mesh
 run-mesh-direct: build
 	./$(BUILD_DIR)/src/examples/mesh/MeshDirect
+run-mesh-indirect: build
+	./$(BUILD_DIR)/src/examples/mesh/MeshIndirect
 
 help:
 	@echo "Available targets:"
