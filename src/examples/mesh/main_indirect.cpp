@@ -1,3 +1,4 @@
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -187,7 +188,7 @@ int main(int argc, char** argv) {
                             1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false,
                             VK_SAMPLE_COUNT_1_BIT, "depth buffer");
 
-  const auto deviceExtensions = context.physicalDevice().extensions();
+  const auto deviceExtensions = context.physicalDevice().enabledExtensions();
 
   // Dynamic foveation
   std::shared_ptr<whzcore::Texture> fragmentDensityMap;
@@ -196,16 +197,16 @@ int main(int argc, char** argv) {
                 std::string(VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME)) !=
       deviceExtensions.end()) {
     const glm::vec2 mapSize =
-        glm::vec2(std::ceilf(context.swapchain()->extent().width /
-                             context.physicalDevice()
-                                 .fragmentDensityMapProperties()
-                                 .minFragmentDensityTexelSize.width),
-                  std::ceilf(context.swapchain()->extent().height /
-                             context.physicalDevice()
-                                 .fragmentDensityMapProperties()
-                                 .minFragmentDensityTexelSize.height));
+        glm::vec2(std::ceil(context.swapchain()->extent().width /
+                            context.physicalDevice()
+                                .fragmentDensityMapProperties()
+                                .minFragmentDensityTexelSize.width),
+                  std::ceil(context.swapchain()->extent().height /
+                            context.physicalDevice()
+                                .fragmentDensityMapProperties()
+                                .minFragmentDensityTexelSize.height));
     // create density map
-    fragmentDensityMap = context.createTexture(
+    fragmentDensityMap = std::make_shared<whzcore::Texture>(
         context, VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8_UNORM,
         static_cast<VkImageCreateFlags>(0), VK_IMAGE_USAGE_FRAGMENT_DENSITY_MAP_BIT_EXT,
         VkExtent3D{static_cast<uint32_t>(mapSize.x), static_cast<uint32_t>(mapSize.y), 1},
@@ -237,7 +238,7 @@ int main(int argc, char** argv) {
       fragmentDensityMap->uploadOnly(cmdBuffer, textureUploadBuffer.get(), fdmData.data(),
                                      1);
       fragmentDensityMap->transitionImageLayout(
-          cmdBuffer, VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_BIT_EXT);
+          cmdBuffer, VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT);
       cmdMgr.disposeWhenSubmitCompletes(std::move(textureUploadBuffer));
       cmdMgr.endCmdBuffer(cmdBuffer);
 
@@ -249,7 +250,7 @@ int main(int argc, char** argv) {
     }
   }
 #endif
-
+  const auto exePath = getExecutablePath();
   const auto shaderDir = exePath.parent_path() / "resources/shaders/";
   const auto vertexShader = context.createShaderModule(
       (shaderDir / "indirect.vert").string(), VK_SHADER_STAGE_VERTEX_BIT, "main vertex");
@@ -286,12 +287,6 @@ int main(int argc, char** argv) {
           .bindings = {VkDescriptorSetLayoutBinding(
               0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4,
               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)},
-      },
-      {
-          .set = MATERIAL_SET,
-          .bindings = {VkDescriptorSetLayoutBinding(
-              0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
-              VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)},
       }};
 
   const whzcore::Pipeline::GraphicsPipelineDescriptor gpDesc = {
@@ -325,8 +320,7 @@ int main(int argc, char** argv) {
         nullptr, nullptr, "swapchain framebuffer " + std::to_string(framebuffers.size()));
   }
 
-  auto pipeline =
-      context.createGraphicsPipeline(gpDesc, renderPass->vkRenderPass(), "main");
+  pipeline = context.createGraphicsPipeline(gpDesc, renderPass->vkRenderPass(), "main");
   pipeline->allocateDescriptors({
       {.set = CAMERA_SET, .count = 3},
       {.set = TEXTURES_SET, .count = 1},

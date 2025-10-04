@@ -14,6 +14,98 @@
 #include "core/Utils.h"
 
 namespace whzengine {
+void GLTFLoader::convertModel2SingleBuffer(
+    const whzcore::Context& ctx, whzcore::CommandQueueManager& queueMgr,
+    VkCommandBuffer cmdBuffer, const Model& model,
+    std::vector<std::shared_ptr<whzcore::Buffer>>& buffers,
+    std::vector<std::shared_ptr<whzcore::Sampler>>& samplers) {
+  // Vertex Buffer
+  buffers.emplace_back(ctx.createBuffer(model.verticesSize,
+#if defined(VK_KHR_buffer_device_address)
+                                        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+#endif
+                                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                        VMA_MEMORY_USAGE_GPU_ONLY, "vertex"));
+
+  // Index buffer
+  buffers.emplace_back(ctx.createBuffer(
+      model.indicesSize,
+#if defined(VK_KHR_buffer_device_address)
+      VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+#endif
+          VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+          VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+      VMA_MEMORY_USAGE_GPU_ONLY, "index"));
+
+  uint32_t currentVertexStartingIndex = 0;
+  uint32_t currentIndexStartingIndex = 0;
+  uint32_t firstIndex = 0;
+  uint32_t firstInstance = 0;
+  std::vector<IndirectDrawAndMeshData> indirectDrawData;
+  indirectDrawData.reserve(model.meshes.size());
+  for (uint32_t meshId = 0; const auto& mesh : model.meshes) {
+    size_t verticesSize = sizeof(Vertex) * mesh.vertices.size();
+    ctx.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers[0].get(),
+                          reinterpret_cast<const void*>(mesh.vertices.data()),
+                          verticesSize, currentVertexStartingIndex);
+    currentVertexStartingIndex += verticesSize;
+
+    const auto indicesSize = sizeof(uint32_t) * mesh.indices.size();
+    ctx.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers[1].get(),
+                          reinterpret_cast<const void*>(mesh.indices.data()), indicesSize,
+                          currentIndexStartingIndex);
+    currentIndexStartingIndex += indicesSize;
+
+    indirectDrawData.emplace_back(IndirectDrawAndMeshData{
+        .command =
+            {
+                .indexCount = static_cast<uint32_t>(mesh.indices.size()),
+                .instanceCount = 1,
+                .firstIndex = firstIndex,
+                .vertexOffset = static_cast<int>(firstInstance),
+                .firstInstance = 0,
+            },
+        .meshIndex = static_cast<uint32_t>(meshId),
+        .materialIndex = static_cast<uint32_t>(mesh.material),
+    });
+
+    firstIndex += mesh.indices.size();
+    firstInstance += mesh.vertices.size();
+
+    ++meshId;
+  }
+
+  // Material buffer
+  const auto materialSize = sizeof(Material) * model.materials.size();
+
+  buffers.emplace_back(ctx.createBuffer(materialSize,
+#if defined(VK_KHR_buffer_device_address)
+                                        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+#endif
+                                            VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                        VMA_MEMORY_USAGE_GPU_ONLY, "materials"));
+
+  ctx.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers[2].get(),
+                        reinterpret_cast<const void*>(model.materials.data()),
+                        materialSize);
+
+  // Indirect draw parameters buffer
+  const auto indirectBufferSize =
+      sizeof(IndirectDrawAndMeshData) * indirectDrawData.size();
+  buffers.emplace_back(ctx.createBuffer(indirectBufferSize,
+#if defined(VK_KHR_buffer_device_address)
+                                        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+#endif
+                                            VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                                            VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+                                        VMA_MEMORY_USAGE_GPU_ONLY, "indirect draw"));
+
+  ctx.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers[3].get(),
+                        reinterpret_cast<const void*>(indirectDrawData.data()),
+                        indirectBufferSize);
+}
 void GLTFLoader::convertModel2SingleBufferOptimized(
     const whzcore::Context& context, whzcore::CommandQueueManager& queueMgr,
     VkCommandBuffer cmdBuffer, const Model& model,
@@ -337,13 +429,16 @@ void GLTFLoader::loadMeshes(const fastgltf::Asset& asset, Model& model) {
 
           if (!currentMesh.indices.empty() && !currentMesh.vertices.empty()) {
             IndirectDrawAndMeshData indirectDrawData{
-                .indexCount = static_cast<uint32_t>(currentMesh.indices.size()),
-                .instanceCount = 1,
-                .firstIndex = firstIndex,
-                .vertexOffset = vertexOffset,
-                .firstInstance = 0,
+                .command =
+                    {
+                        .indexCount = static_cast<uint32_t>(currentMesh.indices.size()),
+                        .instanceCount = 1,
+                        .firstIndex = firstIndex,
+                        .vertexOffset = static_cast<int32_t>(vertexOffset),
+                        .firstInstance = 0,
+                    },
                 .meshIndex = static_cast<uint32_t>(model.meshes.size()),
-                .materialIndex = currentMesh.material,
+                .materialIndex = static_cast<uint32_t>(currentMesh.material),
             };
 
             firstIndex += currentMesh.indices.size();
@@ -527,5 +622,12 @@ std::shared_ptr<Model> GLTFLoader::load(const std::string& filePath,
 
   return model;
 }
+
+// Explicit instantiation for pause template
+template std::shared_ptr<Model> GLTFLoader::load<BS::tp::pause>(
+    const std::string&, BS::thread_pool<BS::tp::pause>&, std::function<void(int, int)>);
+template void GLTFLoader::loadImages<BS::tp::pause>(const fastgltf::Asset&, Model&,
+                                                    BS::thread_pool<BS::tp::pause>&,
+                                                    std::function<void(int, int)>);
 
 }  // namespace whzengine

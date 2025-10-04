@@ -82,6 +82,7 @@
         "ranges": "cpp",
         "stdfloat": "cpp",
         "*.def": "cpp",
-        "*.inc": "cpp"
+        "*.inc": "cpp",
+        "version": "cpp"
     }
 }

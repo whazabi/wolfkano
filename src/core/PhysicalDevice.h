@@ -26,6 +26,11 @@ class PhysicalDevice final {
 
   const VkPhysicalDeviceProperties2& properties() const { return _properties; }
 
+  const VkPhysicalDeviceFragmentDensityMapPropertiesEXT& fragmentDensityMapProperties()
+      const {
+    return _fragmentDensityMapProperties;
+  }
+
   const std::unordered_set<std::string>& enabledExtensions() const {
     return _enabledExtensions;
   }
@@ -93,6 +98,19 @@ class PhysicalDevice final {
   VkPhysicalDeviceProperties2 _properties = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
   };
+
+  VkPhysicalDeviceFragmentDensityMapOffsetPropertiesQCOM
+      _fragmentDensityMapOffsetProperties{
+          .sType =
+              VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_OFFSET_PROPERTIES_QCOM,
+          .pNext = nullptr,
+      };
+
+  VkPhysicalDeviceFragmentDensityMapPropertiesEXT _fragmentDensityMapProperties{
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_PROPERTIES_EXT,
+      .pNext = &_fragmentDensityMapOffsetProperties,
+  };
+
   VkPhysicalDeviceFragmentDensityMapOffsetFeaturesQCOM _fragmentDensityMapOffsetFeature =
       {
           .sType =

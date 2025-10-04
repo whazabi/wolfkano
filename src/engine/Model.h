@@ -5,6 +5,8 @@
 #include <memory>
 #include <vector>
 
+#include "core/Utils.h"
+
 namespace whzengine {
 
 struct Vertex {
@@ -61,14 +63,10 @@ struct stbTexture {
 };
 
 struct IndirectDrawAndMeshData {
-  uint32_t indexCount;
-  uint32_t instanceCount;
-  uint32_t firstIndex;
-  uint32_t vertexOffset;
-  uint32_t firstInstance;
+  VkDrawIndexedIndirectCommand command;
 
   uint32_t meshIndex;
-  int32_t materialIndex;
+  uint32_t materialIndex;
 };
 
 struct Model {
