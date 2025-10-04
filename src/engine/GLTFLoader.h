@@ -33,7 +33,8 @@ class GLTFLoader {
 
   std::shared_ptr<Model> load(const std::vector<char>& buffer);
   std::shared_ptr<Model> load(const std::string& filePath);
-  std::shared_ptr<Model> load(const std::string& filePath, BS::thread_pool<>& pool,
+  template <BS::opt_t Options = BS::tp::none>
+  std::shared_ptr<Model> load(const std::string& filePath, BS::thread_pool<Options>& pool,
                               std::function<void(int, int)> callback);
 
   void convertModel2SingleBufferOptimized(
@@ -59,6 +60,9 @@ class GLTFLoader {
  private:
   void loadMeshes(const fastgltf::Asset& asset, Model& model);
   void loadImages(const fastgltf::Asset& asset, Model& model);
+  template <BS::opt_t Options = BS::tp::none>
+  void loadImages(const fastgltf::Asset& asset, Model& model,
+                  BS::thread_pool<Options>& pool, std::function<void(int, int)> callback);
   void loadMaterials(const fastgltf::Asset& asset, Model& model);
 };
 

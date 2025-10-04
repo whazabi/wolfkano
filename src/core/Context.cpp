@@ -345,6 +345,17 @@ void Context::enableDefaultFeatures() {
   _enable12Features.runtimeDescriptorArray = VK_TRUE;
 }
 
+void Context::enableIndirectRenderingFeature() {
+  _enable11Features.shaderDrawParameters = VK_TRUE;
+  _enable12Features.drawIndirectCount = VK_TRUE;
+  _physicalDeviceFeatures.multiDrawIndirect = VK_TRUE;
+  _physicalDeviceFeatures.drawIndirectFirstInstance = VK_TRUE;
+}
+
+void Context::enableSynchronization2Feature() {
+  _enable13Features.synchronization2 = VK_TRUE;
+}
+
 void Context::enableMultiView() { _enableMultiViewFlag = true; }
 
 void Context::enableDynamicRenderingFeature() {

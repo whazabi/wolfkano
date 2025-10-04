@@ -3,8 +3,9 @@ cmake_minimum_required(VERSION 3.15)
 project(MeshExample)
 file(GLOB_RECURSE Mesh_sources CONFIGURE_DEPENDS main.cpp *.h)
 file(GLOB_RECURSE MeshDirect_sources CONFIGURE_DEPENDS main_direct.cpp *.h)
+file(GLOB_RECURSE MeshIndirect_sources CONFIGURE_DEPENDS main_indirect.cpp *.h)
 
-set(TARGET_NAMES "Mesh""MeshDirect")
+set(TARGET_NAMES "Mesh" "MeshDirect" "MeshIndirect")
 
 foreach(target ${TARGET_NAMES})
         add_executable(${target} ${${target}_sources})

@@ -132,7 +132,7 @@ void AsyncDataUploader::startProcessing() {
   });
 }
 
-void AsyncDataUploader::queueTextureUpload(const TextureLoadTask& task) {
+void AsyncDataUploader::queueTextureUploadTasks(const TextureLoadTask& task) {
   _textureLoadTasks.push_back(task);
 }
 

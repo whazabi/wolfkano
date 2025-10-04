@@ -386,6 +386,44 @@ void GLTFLoader::loadImages(const fastgltf::Asset& asset, Model& model) {
   }
 }
 
+template <BS::opt_t Options>
+void GLTFLoader::loadImages(const fastgltf::Asset& asset, Model& model,
+                            BS::thread_pool<Options>& pool,
+                            std::function<void(int, int)> callback) {
+  std::vector<std::future<int>> results;
+  model.textures.resize(asset.images.size());
+  for (int i = 0; const auto& image : asset.images) {
+    results.emplace_back(pool.submit_task([&, image, i]() {
+      std::vector<uint8_t> data;
+      std::visit(fastgltf::visitor{
+                     [](auto& arg) {},
+                     [&](const fastgltf::sources::BufferView& view) {
+                       auto& bufferView = asset.bufferViews[view.bufferViewIndex];
+                       auto& buffer = asset.buffers[bufferView.bufferIndex];
+                       std::visit(fastgltf::visitor{
+                                      [](auto arg) {},
+                                      [&](const fastgltf::sources::Array& vector) {
+                                        data.resize(bufferView.byteLength);
+                                        const std::byte* bytePtr =
+                                            vector.bytes.data() + bufferView.byteOffset;
+                                        std::transform(bytePtr,
+                                                       bytePtr + bufferView.byteLength,
+                                                       data.begin(), [](std::byte b) {
+                                                         return static_cast<uint8_t>(b);
+                                                       });
+                                      }},
+                                  buffer.data);
+                     }},
+                 image.data);
+      model.textures[i] = std::move(std::make_unique<stbTexture>(data));
+      callback(i, 0 /*TODO: model id, but for now only one model loadable*/);
+
+      return i;
+    }));
+    ++i;
+  }
+}
+
 void GLTFLoader::loadMaterials(const fastgltf::Asset& asset, Model& model) {
   for (const auto& material : asset.materials) {
     Material currentMat;
@@ -448,6 +486,42 @@ std::shared_ptr<Model> GLTFLoader::load(const std::string& filePath) {
   loadMeshes(asset.get(), *model.get());
 
   loadImages(asset.get(), *model.get());
+
+  loadMaterials(asset.get(), *model.get());
+
+  return model;
+}
+
+template <BS::opt_t Options>
+std::shared_ptr<Model> GLTFLoader::load(const std::string& filePath,
+                                        BS::thread_pool<Options>& pool,
+                                        std::function<void(int, int)> callback) {
+  std::shared_ptr<Model> model = std::make_shared<Model>();
+
+  std::filesystem::path modelPath(filePath);
+  if (!modelPath.is_absolute()) {
+    modelPath = std::filesystem::current_path() / modelPath;
+  }
+  fastgltf::Parser parser;
+
+  auto gltfFile = fastgltf::MappedGltfFile::FromPath(modelPath);
+  if (!bool(gltfFile)) {
+    std::cerr << "Failed to open GLTF file: " << fastgltf::getErrorName(gltfFile.error())
+              << modelPath << std::endl;
+    return nullptr;
+  }
+
+  constexpr auto loadOptions = fastgltf::Options::DontRequireValidAssetMember;
+  auto asset = parser.loadGltf(gltfFile.get(), modelPath.parent_path(), loadOptions);
+  if (!asset) {
+    std::cerr << "Failed to load GLTF asset: " << fastgltf::getErrorName(asset.error())
+              << std::endl;
+    return nullptr;
+  }
+
+  loadMeshes(asset.get(), *model.get());
+
+  loadImages(asset.get(), *model.get(), pool, callback);
 
   loadMaterials(asset.get(), *model.get());
 

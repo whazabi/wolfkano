@@ -81,6 +81,8 @@ class Context final {
   static void enableFragmentDensityMapFeatures();
 
   static void enableFragmentDensityMapOffsetFeatures();
+  static void enableIndirectRenderingFeature();
+  static void enableSynchronization2Feature();
 
   void createSwapchain(VkFormat format, VkColorSpaceKHR colorSpace,
                        VkPresentModeKHR presentMode, const VkExtent2D& extent);

@@ -80,6 +80,8 @@
         "regex": "cpp",
         "future": "cpp",
         "ranges": "cpp",
-        "stdfloat": "cpp"
+        "stdfloat": "cpp",
+        "*.def": "cpp",
+        "*.inc": "cpp"
     }
 }

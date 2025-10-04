@@ -55,7 +55,7 @@ class AsyncDataUploader {
 
   void startProcessing();
 
-  void queueTextureUpload(const TextureLoadTask& task);
+  void queueTextureUploadTasks(const TextureLoadTask& task);
 
  private:
   whzcore::Context& _context;
