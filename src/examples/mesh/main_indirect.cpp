@@ -122,16 +122,20 @@ int main(int argc, char** argv) {
 
   std::shared_ptr<whzcore::Pipeline> pipeline;
 
-  auto textureReadyCB = [&pipeline, &textures](int textureId, int modelId) {
-    pipeline->bindResource(TEXTURES_SET, BINDING_0, 0, {textures.begin() + textureId, 1},
-                           nullptr, textureId);
+  auto textureReadyCB = [&pipeline, &textures](int textureIndex, int modelId) {
+    pipeline->bindResource(TEXTURES_SET, BINDING_0, 0,
+                           {textures.begin() + textureIndex, 1}, nullptr, textureIndex);
   };
 
   whzengine::AsyncDataUploader dataUploader(context, textureReadyCB);
 
-  auto gltfTextureDataLoadedCB = [&context, &scene, &textures, &dataUploader](
-                                     int textureId, int modelId) {
+  std::function<void(int, int)> gltfTextureDataLoadedCB = [&context, &scene, &textures,
+                                                           &dataUploader](int textureId,
+                                                                          int modelId) {
     whzengine::AsyncDataUploader::TextureLoadTask t;
+    std::cout << "BLUBBCB: " << textureId << " " << scene->textures.size() << std::endl;
+    std::cout << "BLUBBCB: " << scene->textures[textureId]->width << std::endl;
+
     textures[textureId] = context.createTexture(
         VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, 0,
         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
@@ -141,10 +145,16 @@ int main(int argc, char** argv) {
                    .depth = 1},
         1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, true, VK_SAMPLE_COUNT_1_BIT,
         std::to_string(textureId));
+    std::cout << "BLUBBCB\n";
     t.texture = textures[textureId].get();
+    std::cout << "BLUBBCB\n";
     t.data = scene->textures[textureId]->data;
+    std::cout << "BLUBBCB\n";
     t.index = textureId;
+    std::cout << "BLUBBCB\n";
     t.modelIndex = modelId;
+    std::cout << "BLUBB Uploading texture " << textureId << " for model " << modelId
+              << std::endl;
     dataUploader.queueTextureUploadTasks(std::move(t));
   };
 
@@ -167,6 +177,7 @@ int main(int argc, char** argv) {
       gltfLoader.convertModel2SingleBuffer(context, cmdMgr, cmdBuffer, *scene.get(),
                                            buffers, samplers);
       textures.resize(scene->textures.size(), emptyTexture);
+      std::cout << "BLUBB: textures size: " << textures.size() << std::endl;
       numMeshes = scene->meshes.size();
     }
     cmdMgr.endCmdBuffer(cmdBuffer);
@@ -348,11 +359,13 @@ int main(int argc, char** argv) {
 
   const glm::mat4 view = glm::translate(glm::mat4(1.0f), {0.0f, 0.0f, 0.5f});
   auto time = glfwGetTime();
-
+  std::cout << "BLUBB\n";
   dataUploader.startProcessing();
+  std::cout << "BLUBB\n";
   pool.unpause();
+  std::cout << "BLUBB\n";
   gltfLoader.waitforLoaded();
-
+  std::cout << "BLUBB\n";
   while (!glfwWindowShouldClose(window)) {
     const auto now = glfwGetTime();
     const auto delta = now - time;

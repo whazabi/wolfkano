@@ -482,49 +482,6 @@ void GLTFLoader::loadImages(const fastgltf::Asset& asset, Model& model) {
   }
 }
 
-template <BS::opt_t Options>
-void GLTFLoader::loadImages(const fastgltf::Asset& asset, Model& model,
-                            BS::thread_pool<Options>& pool,
-                            std::function<void(int, int)> callback) {
-  std::vector<std::future<int>> results;
-  model.textures.resize(asset.images.size());
-  std::cout << "BLUBBimgs: " << asset.images.size() << "\n";
-  for (int i = 0; const auto& image : asset.images) {
-    std::cout << "BLUBB: loading image " << i << "\n";
-    results.emplace_back(pool.submit_task([&, image, i]() {
-      std::vector<uint8_t> data;
-      std::cout << "BLUBBload " << i << "\n";
-      std::visit(fastgltf::visitor{
-                     [](auto& arg) {},
-                     [&](const fastgltf::sources::BufferView& view) {
-                       auto& bufferView = asset.bufferViews[view.bufferViewIndex];
-                       auto& buffer = asset.buffers[bufferView.bufferIndex];
-                       std::visit(fastgltf::visitor{
-                                      [](auto arg) {},
-                                      [&](const fastgltf::sources::Array& vector) {
-                                        data.resize(bufferView.byteLength);
-                                        const std::byte* bytePtr =
-                                            vector.bytes.data() + bufferView.byteOffset;
-                                        std::transform(bytePtr,
-                                                       bytePtr + bufferView.byteLength,
-                                                       data.begin(), [](std::byte b) {
-                                                         return static_cast<uint8_t>(b);
-                                                       });
-                                      }},
-                                  buffer.data);
-                     }},
-                 image.data);
-      std::cout << "BLUBBload++ " << i << "\n";
-      model.textures[i] = std::move(std::make_unique<stbTexture>(data));
-      std::cout << "BLUBB: loaded image " << i << "\n";
-      callback(i, 0 /*TODO: model id, but for now only one model loadable*/);
-
-      return i;
-    }));
-    ++i;
-  }
-}
-
 void GLTFLoader::loadMaterials(const fastgltf::Asset& asset, Model& model) {
   for (const auto& material : asset.materials) {
     Material currentMat;
@@ -597,8 +554,7 @@ template <BS::opt_t Options>
 std::shared_ptr<Model> GLTFLoader::load(const std::string& filePath,
                                         BS::thread_pool<Options>& pool,
                                         std::function<void(int, int)> callback) {
-  std::shared_ptr<Model> model = std::make_shared<Model>();
-
+  _model = std::make_shared<Model>();
   std::filesystem::path modelPath(filePath);
   if (!modelPath.is_absolute()) {
     modelPath = std::filesystem::current_path() / modelPath;
@@ -621,24 +577,24 @@ std::shared_ptr<Model> GLTFLoader::load(const std::string& filePath,
     return nullptr;
   }
 
-  auto asset = std::make_shared<fastgltf::Asset>(std::move(asset_result.get()));
+  _asset = std::make_shared<fastgltf::Asset>(std::move(asset_result.get()));
 
-  loadMeshes(*asset.get(), *model.get());
+  loadMeshes(*_asset.get(), *_model.get());
 
-  model->textures.resize(asset->images.size());
+  _model->textures.resize(_asset->images.size());
+  std::cout << "Num Textures: " << _model->textures.size() << std::endl;
   _results = pool.submit_loop(
-      0, model->textures.size(), [&model, &asset, callback](const size_t i) {
-        std::cout << "BLUBBLoading texture " << i << " of " << model->textures.size()
-                  << std::endl;
+      static_cast<size_t>(0), static_cast<size_t>(_model->textures.size()),
+      [this, callback](const size_t i) {
         std::vector<uint8_t> data;
         std::visit(fastgltf::visitor{
                        [](auto& arg) {},
-                       [&](const fastgltf::sources::BufferView& view) {
-                         auto& bufferView = asset->bufferViews[view.bufferViewIndex];
-                         auto& buffer = asset->buffers[bufferView.bufferIndex];
+                       [&](fastgltf::sources::BufferView& view) {
+                         auto& bufferView = _asset->bufferViews[view.bufferViewIndex];
+                         auto& buffer = _asset->buffers[bufferView.bufferIndex];
                          std::visit(fastgltf::visitor{
                                         [](auto& arg) {},
-                                        [&](const fastgltf::sources::Array& vector) {
+                                        [&](fastgltf::sources::Array& vector) {
                                           data.resize(bufferView.byteLength);
                                           const std::byte* bytePtr =
                                               vector.bytes.data() + bufferView.byteOffset;
@@ -650,22 +606,19 @@ std::shared_ptr<Model> GLTFLoader::load(const std::string& filePath,
                                         }},
                                     buffer.data);
                        }},
-                   asset->images[i].data);
-        model->textures[i] = std::move(std::make_unique<stbTexture>(data));
-        callback(i, 0);
-        return i;
+                   _asset->images[i].data);
+        std::cout << "BLUBB: loaded image size " << data.size() << "\n";
+        _model->textures[i] = std::make_unique<stbTexture>(data);
+        return callback(i, 0);
       });
 
-  loadMaterials(*asset.get(), *model.get());
+  loadMaterials(*_asset.get(), *_model.get());
 
-  return model;
+  return _model;
 }
 
 // Explicit instantiation for pause template
 template std::shared_ptr<Model> GLTFLoader::load<BS::tp::pause>(
     const std::string&, BS::thread_pool<BS::tp::pause>&, std::function<void(int, int)>);
-template void GLTFLoader::loadImages<BS::tp::pause>(const fastgltf::Asset&, Model&,
-                                                    BS::thread_pool<BS::tp::pause>&,
-                                                    std::function<void(int, int)>);
 
 }  // namespace whzengine

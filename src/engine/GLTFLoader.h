@@ -77,11 +77,10 @@ class GLTFLoader {
  private:
   void loadMeshes(const fastgltf::Asset& asset, Model& model);
   void loadImages(const fastgltf::Asset& asset, Model& model);
-  template <BS::opt_t Options>
-  void loadImages(const fastgltf::Asset& asset, Model& model,
-                  BS::thread_pool<Options>& pool, std::function<void(int, int)> callback);
   void loadMaterials(const fastgltf::Asset& asset, Model& model);
 
+  std::shared_ptr<fastgltf::Asset> _asset = nullptr;
+  std::shared_ptr<Model> _model = nullptr;
   BS::multi_future<void> _results;
 };
 
