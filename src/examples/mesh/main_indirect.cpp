@@ -117,7 +117,7 @@ int main(int argc, char** argv) {
   uint32_t numMeshes = 0;
 
   std::shared_ptr<whzengine::Model> scene;
-  BS::thread_pool<BS::tp::pause> pool(std::thread::hardware_concurrency() - 2);
+  BS::thread_pool<BS::tp::pause> pool(30);  // std::thread::hardware_concurrency() - 2);
   pool.pause();
 
   std::shared_ptr<whzcore::Pipeline> pipeline;
@@ -132,10 +132,12 @@ int main(int argc, char** argv) {
   std::function<void(int, int)> gltfTextureDataLoadedCB = [&context, &scene, &textures,
                                                            &dataUploader](int textureId,
                                                                           int modelId) {
-    whzengine::AsyncDataUploader::TextureLoadTask t;
-    std::cout << "BLUBBCB: " << textureId << " " << scene->textures.size() << std::endl;
+    std::cout << "BLUBBCB: " << textureId << " " << scene->textures[textureId]->width
+              << std::endl;
+    std::cout << "BLUBBCB: " << textureId << " " << scene->textures[textureId]->height
+              << std::endl;
     std::cout << "BLUBBCB: " << scene->textures[textureId]->width << std::endl;
-
+    whzengine::AsyncDataUploader::TextureLoadTask t;
     textures[textureId] = context.createTexture(
         VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, 0,
         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
@@ -171,8 +173,8 @@ int main(int argc, char** argv) {
 
       const auto exePath = getExecutablePath();
       const auto modelDir = exePath.parent_path() / "resources/models/";
-      auto scene = gltfLoader.load((modelDir / "Bistro.glb").string(), pool,
-                                   gltfTextureDataLoadedCB);
+      scene = gltfLoader.load((modelDir / "Bistro.glb").string(), pool,
+                              gltfTextureDataLoadedCB);
       std::cout << "Loaded GLTF model" << (modelDir / "Bistro.glb").string() << std::endl;
       gltfLoader.convertModel2SingleBuffer(context, cmdMgr, cmdBuffer, *scene.get(),
                                            buffers, samplers);

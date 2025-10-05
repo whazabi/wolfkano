@@ -607,9 +607,15 @@ std::shared_ptr<Model> GLTFLoader::load(const std::string& filePath,
                                     buffer.data);
                        }},
                    _asset->images[i].data);
-        std::cout << "BLUBB: loaded image size " << data.size() << "\n";
+        // std::cout << "BLUBB: loaded image size " << data.size() << "\n";
         _model->textures[i] = std::make_unique<stbTexture>(data);
-        return callback(i, 0);
+        // std::cout << "BLUBB: loaded image " << i
+        //           << " size: " << _model->textures[i]->width << "x"
+        //           << _model->textures[i]->height << "\n";
+        std::cout << "BLUBB before callCB\n";
+        callback(static_cast<int>(i), static_cast<int>(0));
+        std::cout << "BLUBB after callCB\n";
+        return i;
       });
 
   loadMaterials(*_asset.get(), *_model.get());
