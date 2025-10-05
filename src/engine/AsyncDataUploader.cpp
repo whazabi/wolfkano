@@ -67,13 +67,11 @@ void AsyncDataUploader::startProcessing() {
   _textureUploadThread = std::thread([this]() {
     while (!_closeThreads) {
       if (_textureLoadTasks.size() > 0) {
-        std::cout << "BLUBB: upload thread" << std::this_thread::get_id() << "\n";
         auto textureLoadTask = _textureLoadTasks.front();
         _textureLoadTasks.pop_front();
         auto textureUploadStagingBuffer = _context.createStagingBuffer(
             textureLoadTask.texture->vkDeviceSize(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
             "Async texture upload staging buffer");
-        std::cout << "BLUBB: upload thread" << std::this_thread::get_id() << "\n";
         const auto cmdBuffer = _transferManager.getCmdBufferToBegin();
 
         textureLoadTask.texture->uploadOnly(cmdBuffer, textureUploadStagingBuffer.get(),
@@ -134,7 +132,6 @@ void AsyncDataUploader::startProcessing() {
 }
 
 void AsyncDataUploader::queueTextureUploadTasks(const TextureLoadTask& task) {
-  std::cout << "BLUBB: queue task\n";
   _textureLoadTasks.push_back(task);
 }
 
