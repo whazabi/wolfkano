@@ -26,14 +26,14 @@ void CullingComputePass::init(whzcore::Context* context, Camera* camera,
                                                 .extents = glm::vec4(mesh.extents, 1.0)});
   }
 
-  meshBboxBuffer = _context->createBuffer(sizeof(MeshBBoxBuffer) * _meshesBBoxData.size(),
-                                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                                              VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                                              VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
-                                          VMA_MEMORY_USAGE_GPU_ONLY, "meshBBoxBuffer");
+  _meshBBoxBuffer = _context->createBuffer(
+      sizeof(MeshBBoxBuffer) * _meshesBBoxData.size(),
+      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+          VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+      VMA_MEMORY_USAGE_GPU_ONLY, "meshBBoxBuffer");
 
   _outputIndirectDrawBuffer = _context->createBuffer(
-      inputIndirectDrawBuffer.size(),
+      _inputIndirectDrawBuffer->size(),
       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
           VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
       VMA_MEMORY_USAGE_GPU_ONLY, "outputIndirectDrawBuffer");
@@ -124,15 +124,15 @@ void CullingComputePass::init(whzcore::Context* context, Camera* camera,
   _pipeline->bindResource(
       OUTPUT_INDIRECT_COUNT_BUFFER_SET, BINDING_0, 0, _outputIndirectDrawCountBuffer, 0,
       _outputIndirectDrawCountBuffer->size(), VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
-  _pipeline->bindResource(
-      CAMERA_FRUSTUM_SET, BINDING_0, 0, _cameraFrustumBuffer->buffer(0), 0,
-      _cameraFrustumBuffer->buffer(0)->size(), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-  _pipeline->bindResource(
-      CAMERA_FRUSTUM_SET, BINDING_0, 1, _cameraFrustumBuffer->buffer(1), 0,
-      _cameraFrustumBuffer->buffer(1)->size(), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-  _pipeline->bindResource(
-      CAMERA_FRUSTUM_SET, BINDING_0, 2, _cameraFrustumBuffer->buffer(2), 0,
-      _cameraFrustumBuffer->buffer(2)->size(), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+  _pipeline->bindResource(CAMERA_FRUSTUM_SET, BINDING_0, 0, _camFrustumBuffer->buffer(0),
+                          0, _camFrustumBuffer->buffer(0)->size(),
+                          VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+  _pipeline->bindResource(CAMERA_FRUSTUM_SET, BINDING_0, 1, _camFrustumBuffer->buffer(1),
+                          0, _camFrustumBuffer->buffer(1)->size(),
+                          VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+  _pipeline->bindResource(CAMERA_FRUSTUM_SET, BINDING_0, 2, _camFrustumBuffer->buffer(2),
+                          0, _camFrustumBuffer->buffer(2)->size(),
+                          VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
 }
 
 void CullingComputePass::upload(whzcore::CommandQueueManager& cmdMgr) {
@@ -150,7 +150,7 @@ void CullingComputePass::upload(whzcore::CommandQueueManager& cmdMgr) {
 }
 
 void CullingComputePass::cull(VkCommandBuffer cmd, int frameId) {
-  drawCount = static_cast<uint32_t>(_meshesBBoxData.size());
+  uint32_t drawCount = static_cast<uint32_t>(_meshesBBoxData.size());
 
   _pipeline->bind(cmd);
 
@@ -159,7 +159,7 @@ void CullingComputePass::cull(VkCommandBuffer cmd, int frameId) {
     ++i;
   }
 
-  _camFrustumBuffer->buffer()->copyDataToBuffer(&frustum, sizeof(ViewBuffer));
+  _camFrustumBuffer->buffer()->copyDataToBuffer(&_frustum, sizeof(ViewBuffer));
 
   _pipeline->updatePushConstants(cmd, VK_SHADER_STAGE_COMPUTE_BIT, sizeof(uint32_t),
                                  &drawCount);
@@ -184,7 +184,7 @@ void CullingComputePass::addBarrierForCulledBuffers(VkCommandBuffer cmd,
                                                     VkPipelineStageFlags dstStage,
                                                     uint32_t computeFamilyId,
                                                     uint32_t graphicsFamilyId) {
-  std::array<VkBufferMemoryBarrie, 2> barriers{
+  std::array<VkBufferMemoryBarrier, 2> barriers{
       VkBufferMemoryBarrier{
           .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
           .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,

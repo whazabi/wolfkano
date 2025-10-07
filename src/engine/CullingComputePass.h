@@ -8,6 +8,7 @@
 #include "core/Context.h"
 #include "engine/Camera.h"
 #include "engine/Model.h"
+#include "engine/RingBuffer.h"
 
 namespace whzengine {
 
@@ -24,10 +25,10 @@ class CullingComputePass {
 
   CullingComputePass() = default;
 
-  void init(whzcore::Context* context, Camera* camera, const whzcore::Model& model,
+  void init(whzcore::Context* context, Camera* camera, const Model& model,
             std::shared_ptr<whzcore::Buffer> inputIndirectBuffer);
 
-  void upload(whzcore::CommandQueueManager* cmdMgr);
+  void upload(whzcore::CommandQueueManager& cmdMgr);
 
   void cull(VkCommandBuffer cmd, int frameId);
 
