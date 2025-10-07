@@ -46,6 +46,8 @@ run-mesh-direct: build
 	./$(BUILD_DIR)/src/examples/mesh/MeshDirect
 run-mesh-indirect: build
 	./$(BUILD_DIR)/src/examples/mesh/MeshIndirect
+run-gpu-culling: build
+	./$(BUILD_DIR)/src/examples/mesh/MeshGPUCull
 
 help:
 	@echo "Available targets:"

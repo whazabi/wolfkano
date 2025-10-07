@@ -46,6 +46,11 @@ struct MaterialData {
   vec4 basecolor;
 };
 
+struct MeshBboxData {
+  vec4 center;
+  vec4 extents;
+};
+
 layout(set = 0, binding = 0) uniform Transforms {
   mat4 model;
   mat4 view;

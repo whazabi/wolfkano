@@ -4,8 +4,9 @@ project(MeshExample)
 file(GLOB_RECURSE Mesh_sources CONFIGURE_DEPENDS main.cpp *.h)
 file(GLOB_RECURSE MeshDirect_sources CONFIGURE_DEPENDS main_direct.cpp *.h)
 file(GLOB_RECURSE MeshIndirect_sources CONFIGURE_DEPENDS main_indirect.cpp *.h)
+file(GLOB_RECURSE MeshGPUCull_sources CONFIGURE_DEPENDS main_gpuCulling.cpp *.h)
 
-set(TARGET_NAMES "Mesh" "MeshDirect" "MeshIndirect")
+set(TARGET_NAMES "Mesh" "MeshDirect" "MeshIndirect" "MeshGPUCull")
 
 foreach(target ${TARGET_NAMES})
         add_executable(${target} ${${target}_sources})

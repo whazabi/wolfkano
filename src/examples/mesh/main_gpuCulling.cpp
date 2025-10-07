@@ -293,7 +293,7 @@ int main(int argc, char** argv) {
       camera.setNotDirty();
     }
 
-    cameraBuffer.buffer()->copyDataToBuffer(&transform, sizeof(UniformTransforms));
+    camBuffer.buffer()->copyDataToBuffer(&transform, sizeof(UniformTransforms));
     cmdMgr.waitForCompletion();
 
     const auto texture = context.swapchain()->acquireImage();
@@ -301,9 +301,10 @@ int main(int argc, char** argv) {
 
     auto commandBuffer = cmdMgr.getCmdBufferToBegin();
 
-    cullingPass.cull(cmdBuffer, index);
+    cullingPass.cull(commandBuffer, index);
     cullingPass.addBarrierForCulledBuffers(
-        cmdBuffer, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+        commandBuffer, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+        context.physicalDevice().graphicsFamilyIndex().value(),
         context.physicalDevice().graphicsFamilyIndex().value());
     const VkRenderPassBeginInfo renderpassInfo = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
@@ -354,9 +355,10 @@ int main(int argc, char** argv) {
     pipeline->updateDescriptorSets();
     vkCmdBindIndexBuffer(commandBuffer, buffers[1]->vkBuffer(), 0, VK_INDEX_TYPE_UINT32);
 
-    vkCmdDrawIndexedIndirectCount(commandBuffer, cullingPass.indirectBuffer()->vkBuffer(),
-                                  0, cullingPass.indirectBuffer()->vkBuffer(), 0,
-                                  numMeshes, sizeof(whzengine::IndirectDrawAndMeshData));
+    vkCmdDrawIndexedIndirectCount(
+        commandBuffer, cullingPass.culledIndirectDrawBuffer()->vkBuffer(), 0,
+        cullingPass.culledIndirectDrawCountBuffer()->vkBuffer(), 0, numMeshes,
+        sizeof(whzengine::IndirectDrawAndMeshData));
 
     vkCmdEndRenderPass(commandBuffer);
 

@@ -43,7 +43,8 @@ void CullingComputePass::init(whzcore::Context* context, Camera* camera,
           VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
       VMA_MEMORY_USAGE_GPU_ONLY, "outputIndirectDrawCountBuffer");
 
-  const auto resourcesPath = utils::getExecutablePath() / "resources/shaders";
+  auto resourcesPath = utils::getExecutablePath();
+  resourcesPath = resourcesPath.parent_path() / "resources/shaders";
 
   auto shader = context->createShaderModule((resourcesPath / "gpuCulling.comp").string(),
                                             VK_SHADER_STAGE_COMPUTE_BIT, "compute");
