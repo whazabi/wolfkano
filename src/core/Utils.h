@@ -16,6 +16,7 @@
 #endif
 
 #include <cassert>
+#include <filesystem>
 #include <iostream>
 #include <string>
 #include <unordered_set>
@@ -44,6 +45,8 @@
   }
 
 namespace utils {
+
+std::filesystem::path getExecutablePath();
 std::unordered_set<std::string> filterExtensions(
     std::vector<std::string> availableExtensions,
     std::vector<std::string> requestedExtensions);

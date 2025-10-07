@@ -6,30 +6,12 @@
 #include "core/FrameBuffer.h"
 #include "core/RenderPass.h"
 #include "core/Texture.h"
+#include "core/Utils.h"
 #include "engine/AsyncDataUploader.h"
 #include "engine/Camera.h"
 #include "engine/GLFWUtils.h"
 #include "engine/GLTFLoader.h"
 #include "engine/RingBuffer.h"
-
-std::filesystem::path getExecutablePath() {
-#if defined(_WIN32)
-  char path[MAX_PATH];
-  GetModuleFileNameA(NULL, path, MAX_PATH);
-  return std::filesystem::path(path);
-#elif defined(__linux__)
-  char result[PATH_MAX];
-  ssize_t count = readlink("/proc/self/exe", result, PATH_MAX);
-  return std::filesystem::path(std::string(result, (count > 0) ? count : 0));
-#elif defined(__APPLE__)
-  char path[PATH_MAX];
-  uint32_t size = sizeof(path);
-  if (_NSGetExecutablePath(path, &size) == 0) return std::filesystem::path(path);
-  return std::filesystem::path();
-#else
-  return std::filesystem::path();
-#endif
-}
 
 GLFWwindow* window = nullptr;
 whzengine::Camera camera(glm::vec3(-9.f, 2.f, 2.f));
@@ -162,7 +144,7 @@ int main(int argc, char** argv) {
           VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_REPEAT, 10.0f,
           "default sampler"));
 
-      const auto exePath = getExecutablePath();
+      const auto exePath = utils::getExecutablePath();
       const auto modelDir = exePath.parent_path() / "resources/models/";
       scene = gltfLoader.load((modelDir / "Bistro.glb").string(), pool,
                               gltfTextureDataLoadedCB);
@@ -253,7 +235,7 @@ int main(int argc, char** argv) {
     }
   }
 #endif
-  const auto exePath = getExecutablePath();
+  const auto exePath = utils::getExecutablePath();
   const auto shaderDir = exePath.parent_path() / "resources/shaders/";
   const auto vertexShader = context.createShaderModule(
       (shaderDir / "indirect.vert").string(), VK_SHADER_STAGE_VERTEX_BIT, "main vertex");

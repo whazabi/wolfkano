@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -10,6 +11,27 @@
 #include <vector>
 
 namespace utils {
+std::filesystem::path getExecutablePath() {
+#if defined(_WIN32)
+  char path[MAX_PATH];
+  GetModuleFileNameA(NULL, path, MAX_PATH);
+  return std::filesystem::path(path);
+#elif defined(__linux__)
+  try {
+    return std::filesystem::read_symlink("/proc/self/exe");
+  } catch (const std::filesystem::filesystem_error& e) {
+    std::cerr << "Failed to get executable path: " << e.what() << std::endl;
+    return std::filesystem::path();
+  }
+#elif defined(__APPLE__)
+  char path[PATH_MAX];
+  uint32_t size = sizeof(path);
+  if (_NSGetExecutablePath(path, &size) == 0) return std::filesystem::path(path);
+  return std::filesystem::path();
+#else
+  return std::filesystem::path();
+#endif
+}
 
 std::unordered_set<std::string> filterExtensions(
     std::vector<std::string> availableExtensions,

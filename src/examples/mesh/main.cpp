@@ -10,25 +10,6 @@
 #include "engine/GLTFLoader.h"
 #include "engine/RingBuffer.h"
 
-std::filesystem::path getExecutablePath() {
-#if defined(_WIN32)
-  char path[MAX_PATH];
-  GetModuleFileNameA(NULL, path, MAX_PATH);
-  return std::filesystem::path(path);
-#elif defined(__linux__)
-  char result[PATH_MAX];
-  ssize_t count = readlink("/proc/self/exe", result, PATH_MAX);
-  return std::filesystem::path(std::string(result, (count > 0) ? count : 0));
-#elif defined(__APPLE__)
-  char path[PATH_MAX];
-  uint32_t size = sizeof(path);
-  if (_NSGetExecutablePath(path, &size) == 0) return std::filesystem::path(path);
-  return std::filesystem::path();
-#else
-  return std::filesystem::path();
-#endif
-}
-
 GLFWwindow* window = nullptr;
 whzengine::Camera camera(glm::vec3(-9.f, 2.f, 2.f));
 
@@ -99,7 +80,7 @@ int main(int argc, char** argv) {
       "default sampler"));
 
   whzengine::GLTFLoader gltfLoader;
-  const auto exePath = getExecutablePath();
+  const auto exePath = utils::getExecutablePath();
   const auto modelPath =
       //   exePath.parent_path() /
       //   "resources/models/black_dragon_with_idle_animation.glb";
