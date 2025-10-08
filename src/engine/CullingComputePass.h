@@ -19,6 +19,14 @@ class CullingComputePass {
     glm::vec4 extents;
   };
 
+  struct GPUCullingPassPushConstants {
+    uint32_t drawCount;
+  };
+
+  struct IndirectDrawCount {
+    uint32_t count;
+  };
+
   struct ViewBuffer {
     alignas(16) glm::vec4 frustumPlanes[6];
   };

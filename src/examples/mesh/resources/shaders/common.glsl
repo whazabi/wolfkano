@@ -51,6 +51,14 @@ struct MeshBboxData {
   vec4 extents;
 };
 
+struct IndirectDrawCount {
+  uint count;
+};
+
+struct CullingPushConstants {
+  uint count;
+};
+
 layout(set = 0, binding = 0) uniform Transforms {
   mat4 model;
   mat4 view;

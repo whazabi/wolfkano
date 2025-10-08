@@ -38,7 +38,7 @@ void CullingComputePass::init(whzcore::Context* context, Camera* camera,
           VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
       VMA_MEMORY_USAGE_GPU_ONLY, "outputIndirectDrawBuffer");
   _outputIndirectDrawCountBuffer = _context->createBuffer(
-      sizeof(uint32_t),
+      sizeof(IndirectDrawCount),
       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
           VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
       VMA_MEMORY_USAGE_GPU_ONLY, "outputIndirectDrawCountBuffer");
@@ -96,7 +96,7 @@ void CullingComputePass::init(whzcore::Context* context, Camera* camera,
       VkPushConstantRange{
           .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
           .offset = 0,
-          .size = sizeof(uint32_t),
+          .size = sizeof(GPUCullingPassPushConstants),
       },
   };
 
@@ -151,7 +151,8 @@ void CullingComputePass::upload(whzcore::CommandQueueManager& cmdMgr) {
 }
 
 void CullingComputePass::cull(VkCommandBuffer cmd, int frameId) {
-  uint32_t drawCount = static_cast<uint32_t>(_meshesBBoxData.size());
+  GPUCullingPassPushConstants pushConst{
+      .drawCount = static_cast<uint32_t>(_meshesBBoxData.size())};
 
   _pipeline->bind(cmd);
 
@@ -162,8 +163,8 @@ void CullingComputePass::cull(VkCommandBuffer cmd, int frameId) {
 
   _camFrustumBuffer->buffer()->copyDataToBuffer(&_frustum, sizeof(ViewBuffer));
 
-  _pipeline->updatePushConstants(cmd, VK_SHADER_STAGE_COMPUTE_BIT, sizeof(uint32_t),
-                                 &drawCount);
+  _pipeline->updatePushConstants(cmd, VK_SHADER_STAGE_COMPUTE_BIT,
+                                 sizeof(GPUCullingPassPushConstants), &pushConst);
 
   _pipeline->bindDescriptorSets(
       cmd, {
@@ -176,7 +177,7 @@ void CullingComputePass::cull(VkCommandBuffer cmd, int frameId) {
 
   _pipeline->updateDescriptorSets();
 
-  vkCmdDispatch(cmd, (drawCount / 256) + 1, 1, 1);
+  vkCmdDispatch(cmd, (pushConst.drawCount / 256) + 1, 1, 1);
 
   _camFrustumBuffer->nextBuffer();
 }
