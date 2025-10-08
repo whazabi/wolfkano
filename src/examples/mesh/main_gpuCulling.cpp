@@ -304,8 +304,8 @@ int main(int argc, char** argv) {
     cullingPass.cull(commandBuffer, index);
     cullingPass.addBarrierForCulledBuffers(
         commandBuffer, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
-        context.physicalDevice().graphicsFamilyIndex().value(),
-        context.physicalDevice().graphicsFamilyIndex().value());
+        context.physicalDevice().computeFamilyIndex().value(),
+        context.physicalDevice().computeFamilyIndex().value());
     const VkRenderPassBeginInfo renderpassInfo = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
         .renderPass = renderPass->vkRenderPass(),
