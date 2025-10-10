@@ -83,6 +83,7 @@
         "stdfloat": "cpp",
         "*.def": "cpp",
         "*.inc": "cpp",
-        "version": "cpp"
+        "version": "cpp",
+        "xstring": "cpp"
     }
 }

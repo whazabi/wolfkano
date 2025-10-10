@@ -700,9 +700,8 @@ PhysicalDevice Context::chooseRenderDevice(
   ASSERT(!devices.empty(), "No devices available");
 
   for (const auto& device : devices) {
-    std::string deviceName(device.properties().properties.deviceName);
-    const auto result = deviceName.find("NVIDIA");
-    if (result != std::string::npos) {
+    VkPhysicalDeviceType deviceType = device.properties().properties.deviceType;
+    if (deviceType == VkPhysicalDeviceType::VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
       return device;
     }
   }

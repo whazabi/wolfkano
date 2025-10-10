@@ -9,12 +9,14 @@
 #include "Utils.h"
 
 namespace whzcore {
+
 class Buffer;
 class Context;
 class RenderPass;
 class Sampler;
 class ShaderModule;
 class Texture;
+
 class Pipeline final {
  public:
   struct SetDescriptor {

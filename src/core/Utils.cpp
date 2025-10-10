@@ -10,6 +10,16 @@
 #include <unordered_set>
 #include <vector>
 
+#if defined(_WIN32)
+#include <Windows.h>
+#elif defined(__linux__)
+#include <unistd.h>
+#include <linux/limits.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
+#include <climits>
+#endif
+
 namespace utils {
 std::filesystem::path getExecutablePath() {
 #if defined(_WIN32)

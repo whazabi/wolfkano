@@ -12,6 +12,10 @@
 namespace whzengine {
 class DeferredShading {
  public:
+  struct DeferredPushConstants {
+    uint32_t applyJitter;
+  };
+
   DeferredShading() = default;
   void init(whzcore::Context* context, uint32_t width, uint32_t height);
 
@@ -46,6 +50,5 @@ class DeferredShading {
 
   std::shared_ptr<whzcore::RenderPass> _renderPass;
   std::unique_ptr<whzcore::FrameBuffer> _frameBuffer;
-  std::shared_ptr<whzcore::Pipeline> _pipeline;
 };
 }  // namespace whzengine

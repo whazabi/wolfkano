@@ -255,6 +255,18 @@ function Invoke-RunMeshIndirect {
     }
 }
 
+function Invoke-RunGpuCulling {
+    Invoke-Build
+    Write-Host "Running GpuCulling example..." -ForegroundColor Yellow
+    $exePath = Join-Path $BUILD_DIR "src\examples\mesh\MeshGpuCulling.exe"
+    if (Test-Path $exePath) {
+        & $exePath
+    } else {
+        Write-Error "MeshGpuCulling executable not found at $exePath"
+        exit 1
+    }
+}
+
 # Main execution logic
 switch ($Target.ToLower()) {
     "all" { 
@@ -294,6 +306,9 @@ switch ($Target.ToLower()) {
     }
     "run-mesh-indirect" { 
         Invoke-RunMeshIndirect 
+    }
+    "run-gpu-culling" { 
+        Invoke-RunGpuCulling 
     }
     "help" { 
         Show-Help 

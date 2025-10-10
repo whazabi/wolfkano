@@ -1,6 +1,18 @@
 #include "DeferredShading.h"
 
+#include "core/Context.h"
 #include "core/Utils.h"
+
+constexpr uint32_t CAMERA_SET = 0;
+constexpr uint32_t TEXTURES_SET = 1;
+constexpr uint32_t SAMPLER_SET = 2;
+constexpr uint32_t STORAGE_BUFFER_SET = 3;
+
+constexpr uint32_t BINDING_0 = 0;
+constexpr uint32_t BINDING_1 = 1;
+constexpr uint32_t BINDING_2 = 2;
+constexpr uint32_t BINDING_3 = 3;
+constexpr uint32_t BINDING_4 = 4;
 
 namespace whzengine {
 
@@ -10,11 +22,11 @@ void DeferredShading::init(whzcore::Context* context, uint32_t width, uint32_t h
   initTextures(context, width, height);
   _renderPass = context->createRenderPass(
       {_baseColorTexture, _normalTexture, _emissiveTexture, _specularTexture,
-       _positionTexture, _velocityTexture, _depthTexture}
-          .{VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR,
-            VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR,
-            VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR,
-            VK_ATTACHMENT_LOAD_OP_CLEAR},
+       _positionTexture, _velocityTexture, _depthTexture},
+      {VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR,
+       VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR,
+       VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_LOAD_OP_CLEAR,
+       VK_ATTACHMENT_LOAD_OP_CLEAR},
       {VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_STORE_OP_STORE,
        VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_STORE_OP_STORE,
        VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_STORE_OP_STORE,
@@ -25,13 +37,13 @@ void DeferredShading::init(whzcore::Context* context, uint32_t width, uint32_t h
        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
       VK_PIPELINE_BIND_POINT_GRAPHICS, {}, "Deferred RenderPass");
 
-  _frameBuffer = context->createFrameBuffer(
+  _frameBuffer = context->createFramebuffer(
       _renderPass->vkRenderPass(),
       {_baseColorTexture, _normalTexture, _emissiveTexture, _specularTexture,
        _positionTexture, _velocityTexture, _depthTexture},
       nullptr, nullptr, "Deferred Framebuffer");
 
-  const auto exePath = whzcore::getExecutablePath();
+  const auto exePath = utils::getExecutablePath();
   const auto shaderPath = exePath.parent_path() / "resources/shaders/";
 
   auto vertexShader =
@@ -41,12 +53,12 @@ void DeferredShading::init(whzcore::Context* context, uint32_t width, uint32_t h
       context->createShaderModule((shaderPath / "deferred.frag").string(),
                                   VK_SHADER_STAGE_FRAGMENT_BIT, "deferred.frag");
 
-  const std::vector<whzcore::Pipeline::SetDescriptor> setDescriptors = {
+  const std::vector<whzcore::Pipeline::SetDescriptor> setLayout = {
       {
           .set = CAMERA_SET,
           .bindings =
               {
-                  VkDescriptorLayoutBinding{
+                  VkDescriptorSetLayoutBinding{
                       0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1,
                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT},
               },
@@ -55,7 +67,7 @@ void DeferredShading::init(whzcore::Context* context, uint32_t width, uint32_t h
           .set = TEXTURES_SET,
           .bindings =
               {
-                  VkDescriptorLayoutBinding{
+                  VkDescriptorSetLayoutBinding{
                       0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1000,
                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT},
               },
@@ -64,7 +76,7 @@ void DeferredShading::init(whzcore::Context* context, uint32_t width, uint32_t h
           .set = SAMPLER_SET,
           .bindings =
               {
-                  VkDescriptorLayoutBinding{
+                  VkDescriptorSetLayoutBinding{
                       0, VK_DESCRIPTOR_TYPE_SAMPLER, 1000,
                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT},
               },
@@ -73,7 +85,7 @@ void DeferredShading::init(whzcore::Context* context, uint32_t width, uint32_t h
           .set = STORAGE_BUFFER_SET,
           .bindings =
               {
-                  VkDescriptorLayoutBinding{
+                  VkDescriptorSetLayoutBinding{
                       0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4,
                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT},
               },
@@ -104,9 +116,9 @@ void DeferredShading::init(whzcore::Context* context, uint32_t width, uint32_t h
       .depthTextureFormat = VK_FORMAT_D24_UNORM_S8_UINT,
       .sampleCount = VK_SAMPLE_COUNT_1_BIT,
       .cullMode = VK_CULL_MODE_NONE,
-      .viewPort = context->swapchain()->extent(),
-      .depthTestEnable = true,
-      .depthWriteEnable = true,
+      .viewport = context->swapchain()->extent(),
+      .depthTestEnabled = true,
+      .depthWriteEnabled = true,
       .depthCompareOp = VK_COMPARE_OP_LESS,
   };
 
@@ -120,7 +132,7 @@ void DeferredShading::init(whzcore::Context* context, uint32_t width, uint32_t h
 }
 
 void DeferredShading::render(VkCommandBuffer cmdBuffer, int frameId,
-                             const std::vector<whzcore::Pipeline::SetAndBindInfo>& sets,
+                             const std::vector<whzcore::Pipeline::SetAndBindIndex>& sets,
                              VkBuffer indexBuffer, VkBuffer indirectDrawBuffer,
                              VkBuffer indirectDrawCountBuffer, uint32_t numMeshes,
                              uint32_t bufferSize, bool applyJitter) {
@@ -137,7 +149,7 @@ void DeferredShading::render(VkCommandBuffer cmdBuffer, int frameId,
   const VkRenderPassBeginInfo renderPassInfo = {
       .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
       .renderPass = _renderPass->vkRenderPass(),
-      .framebuffer = _framebuffer->vkFramebuffer(),
+      .framebuffer = _frameBuffer->vkFramebuffer(),
       .renderArea = {.offset = {0, 0},
                      .extent = {.width = _baseColorTexture->vkExtents().width,
                                 .height = _baseColorTexture->vkExtents().height}},
@@ -171,7 +183,7 @@ void DeferredShading::render(VkCommandBuffer cmdBuffer, int frameId,
   _pipeline->bind(cmdBuffer);
   _pipeline->updatePushConstants(cmdBuffer, VK_SHADER_STAGE_VERTEX_BIT,
                                  sizeof(DeferredPushConstants), &pushConstants);
-  _pipeline->bindDescriptorSets();
+  _pipeline->bindDescriptorSets(cmdBuffer, sets);
   _pipeline->updateDescriptorSets();
 
   vkCmdBindIndexBuffer(cmdBuffer, indexBuffer, 0, VK_INDEX_TYPE_UINT32);

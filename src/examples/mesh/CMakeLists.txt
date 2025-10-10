@@ -32,16 +32,28 @@ add_custom_command(
 # Find all model files in the source directory
 file(GLOB MODEL_FILES ${CMAKE_CURRENT_SOURCE_DIR}/../resources/models/*)
 
-# Create individual symlinks for each model file
+# Create individual symlinks for each model file (or copy on Windows)
 foreach(MODEL_FILE ${MODEL_FILES})
     get_filename_component(FILE_NAME ${MODEL_FILE} NAME)
-    add_custom_command(
-        TARGET Mesh POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E create_symlink
-                ${MODEL_FILE}
-                ${CMAKE_CURRENT_BINARY_DIR}/resources/models/${FILE_NAME}
-        COMMENT "Creating symlink for ${FILE_NAME}"
-    )
+    if(WIN32)
+        # Copy files on Windows to avoid permission issues
+        add_custom_command(
+            TARGET Mesh POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy
+                    ${MODEL_FILE}
+                    ${CMAKE_CURRENT_BINARY_DIR}/resources/models/${FILE_NAME}
+            COMMENT "Copying ${FILE_NAME}"
+        )
+    else()
+        # Use symlinks on Unix-like systems
+        add_custom_command(
+            TARGET Mesh POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E create_symlink
+                    ${MODEL_FILE}
+                    ${CMAKE_CURRENT_BINARY_DIR}/resources/models/${FILE_NAME}
+            COMMENT "Creating symlink for ${FILE_NAME}"
+        )
+    endif()
 endforeach()
 
 # Set installation rules for deployment
