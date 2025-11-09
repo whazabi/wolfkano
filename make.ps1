@@ -267,6 +267,18 @@ function Invoke-RunGpuCulling {
     }
 }
 
+function Invoke-RunDeferred {
+    Invoke-Build
+    Write-Host "Running Deferred Rendering example..." -ForegroundColor Yellow
+    $exePath = Join-Path $BUILD_DIR "src\examples\mesh\MeshDeferred.exe"
+    if (Test-Path $exePath) {
+        & $exePath
+    } else {
+        Write-Error "MeshDeferred executable not found at $exePath"
+        exit 1
+    }
+}
+
 # Main execution logic
 switch ($Target.ToLower()) {
     "all" { 

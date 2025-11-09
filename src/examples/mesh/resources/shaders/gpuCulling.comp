@@ -15,7 +15,7 @@ layout(set = 2, binding = 0) writeonly buffer OutputIndirectDraws {
   IndirectDrawDataAndMeshData outputIndirectDraws[];
 };
 
-layout(set = 3, binding = 0) buffer OutputDrawCount {
+layout(set = 3, binding = 0) writeonly buffer OutputDrawCount {
   IndirectDrawCount outDrawCount;
 };
 
