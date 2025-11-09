@@ -20,7 +20,7 @@ class CullingComputePass {
   };
 
   struct GPUCullingPassPushConstants {
-    uint32_t drawCount;
+    uint32_t count;
   };
 
   struct IndirectDrawCount {

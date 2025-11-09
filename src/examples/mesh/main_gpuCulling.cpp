@@ -155,7 +155,6 @@ int main(int argc, char** argv) {
       numMeshes = scene->meshes.size();
     }
     cmdMgr.endCmdBuffer(cmdBuffer);
-
     const VkPipelineStageFlags flags = VK_PIPELINE_STAGE_TRANSFER_BIT;
     const auto submitInfo =
         context.swapchain()->createSubmitInfo(&cmdBuffer, &flags, false, false);

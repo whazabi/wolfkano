@@ -15,7 +15,7 @@ layout(set = 2, binding = 0) writeonly buffer OutputIndirectDraws {
   IndirectDrawDataAndMeshData outputIndirectDraws[];
 };
 
-layout(set = 3, binding = 0) writeonly buffer OutputDrawCount {
+layout(set = 3, binding = 0) buffer OutputDrawCount {
   IndirectDrawCount outDrawCount;
 };
 
@@ -31,34 +31,39 @@ void cullInvisibleMesh(uint id) {
   MeshBboxData bbox = meshBboxDatas[id];
 
   bool isVisible = true;
-
-  for (int i = 0; i < 6; i++) {
-    vec3 planeNormal = viewData.frustumPlanes[i].xyz;
-    float distFromPlane = dot(bbox.center.xyz, planeNormal);
-
-    float absDiff = dot(abs(planeNormal), bbox.extents.xyz);
-    if (distFromPlane + absDiff + viewData.frustumPlanes[i].w < 0.0) {
+  
+  // Simple frustum culling with corrected plane equation
+  for (int i = 0; i < 6 && isVisible; i++) {
+    vec4 plane = viewData.frustumPlanes[i];
+    vec3 planeNormal = plane.xyz;
+    float planeDistance = plane.w;
+    
+    // Calculate distance from bbox center to plane
+    float distFromPlane = dot(bbox.center.xyz, planeNormal) + planeDistance;
+    
+    // Calculate extent along plane normal
+    float extent = dot(abs(planeNormal), bbox.extents.xyz);
+    
+    // Conservative culling: object is outside if ALL corners are behind the plane
+    // This means the closest corner to the plane is still behind it
+    if (distFromPlane + extent < 0.0) {
       isVisible = false;
     }
   }
 
   if (isVisible) {
     uint index = atomicAdd(outDrawCount.count, 1);
-
     outputIndirectDraws[index] = inputIndirectDraws[id];
   }
 }
 
-layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+layout (local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
-void main() {
+void main()
+{
   uint currentThreadId = gl_GlobalInvocationID.x;
-  if (currentThreadId == 0) {
-    atomicExchange(outDrawCount.count, 0);
-  }
 
-  barrier();
-
+  // No barrier needed - counter reset is done on CPU side before dispatch
   if (currentThreadId < cullData.count) {
     cullInvisibleMesh(currentThreadId);
   }

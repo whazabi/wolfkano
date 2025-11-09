@@ -116,8 +116,10 @@ void CullingComputePass::init(whzcore::Context* context, Camera* camera,
       {.set = CAMERA_FRUSTUM_SET, .count = _context->swapchain()->imageCount()},
   });
 
-  _pipeline->bindResource(MESH_BBOX_SET, BINDING_0, 0, _inputIndirectDrawBuffer, 0,
-                          _inputIndirectDrawBuffer->size(),
+  _pipeline->bindResource(MESH_BBOX_SET, BINDING_0, 0, _meshBBoxBuffer, 0,
+                          _meshBBoxBuffer->size(), VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+  _pipeline->bindResource(INPUT_INDIRECT_BUFFER_SET, BINDING_0, 0,
+                          _inputIndirectDrawBuffer, 0, _inputIndirectDrawBuffer->size(),
                           VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
   _pipeline->bindResource(OUTPUT_INDIRECT_BUFFER_SET, BINDING_0, 0,
                           _outputIndirectDrawBuffer, 0, _outputIndirectDrawBuffer->size(),
@@ -152,7 +154,26 @@ void CullingComputePass::upload(whzcore::CommandQueueManager& cmdMgr) {
 
 void CullingComputePass::cull(VkCommandBuffer cmd, int frameId) {
   GPUCullingPassPushConstants pushConst{
-      .drawCount = static_cast<uint32_t>(_meshesBBoxData.size())};
+      .count = static_cast<uint32_t>(_meshesBBoxData.size())};
+
+  // Reset the output draw count to 0 before dispatching (replaces barrier in shader)
+  vkCmdFillBuffer(cmd, _outputIndirectDrawCountBuffer->vkBuffer(), 0, sizeof(uint32_t),
+                  0);
+
+  // Add memory barrier to ensure the fill completes before compute shader reads
+  VkBufferMemoryBarrier fillBarrier{
+      .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
+      .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+      .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+      .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .buffer = _outputIndirectDrawCountBuffer->vkBuffer(),
+      .offset = 0,
+      .size = sizeof(uint32_t)};
+
+  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 1,
+                       &fillBarrier, 0, nullptr);
 
   _pipeline->bind(cmd);
 
@@ -177,7 +198,9 @@ void CullingComputePass::cull(VkCommandBuffer cmd, int frameId) {
 
   _pipeline->updateDescriptorSets();
 
-  vkCmdDispatch(cmd, (pushConst.drawCount / 256) + 1, 1, 1);
+  // Calculate work groups with proper ceiling division
+  uint32_t workGroups = (pushConst.count + 255) / 256;
+  vkCmdDispatch(cmd, workGroups, 1, 1);
 
   _camFrustumBuffer->nextBuffer();
 }
