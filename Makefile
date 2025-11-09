@@ -49,7 +49,7 @@ run-mesh-indirect: build
 run-gpu-culling: build
 	./$(BUILD_DIR)/src/examples/mesh/MeshGPUCull
 run-deferred: build
-	./$(BUILD_DIR)/src/examples/mesh/MeshDeferred
+	./$(BUILD_DIR)/src/examples/mesh/Deferred
 
 help:
 	@echo "Available targets:"
