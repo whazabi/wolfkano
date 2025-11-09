@@ -29,32 +29,51 @@ layout(push_constant) uniform constants {
 
 void cullInvisibleMesh(uint id) {
   MeshBboxData bbox = meshBboxDatas[id];
-
-  bool isVisible = true;
+  vec3 center = bbox.center.xyz;
+  vec3 extents = bbox.extents.xyz;
   
-  // Simple frustum culling with corrected plane equation
-  for (int i = 0; i < 6 && isVisible; i++) {
-    vec4 plane = viewData.frustumPlanes[i];
-    vec3 planeNormal = plane.xyz;
-    float planeDistance = plane.w;
-    
-    // Calculate distance from bbox center to plane
-    float distFromPlane = dot(bbox.center.xyz, planeNormal) + planeDistance;
-    
-    // Calculate extent along plane normal
-    float extent = dot(abs(planeNormal), bbox.extents.xyz);
-    
-    // Conservative culling: object is outside if ALL corners are behind the plane
-    // This means the closest corner to the plane is still behind it
-    if (distFromPlane + extent < 0.0) {
-      isVisible = false;
-    }
-  }
+  // Optimized frustum culling with early exits
+  // Test planes in order of most likely to cull first
+  
+  // Near plane (index 4) - most likely to cull
+  vec4 plane = viewData.frustumPlanes[4];
+  float dist = dot(center, plane.xyz) + plane.w;
+  float extent = dot(abs(plane.xyz), extents);
+  if (dist + extent < 0.0) return;
+  
+  // Far plane (index 5)
+  plane = viewData.frustumPlanes[5];
+  dist = dot(center, plane.xyz) + plane.w;
+  extent = dot(abs(plane.xyz), extents);
+  if (dist + extent < 0.0) return;
+  
+  // Left plane (index 0)
+  plane = viewData.frustumPlanes[0];
+  dist = dot(center, plane.xyz) + plane.w;
+  extent = dot(abs(plane.xyz), extents);
+  if (dist + extent < 0.0) return;
+  
+  // Right plane (index 2)
+  plane = viewData.frustumPlanes[2];
+  dist = dot(center, plane.xyz) + plane.w;
+  extent = dot(abs(plane.xyz), extents);
+  if (dist + extent < 0.0) return;
+  
+  // Bottom plane (index 1)
+  plane = viewData.frustumPlanes[1];
+  dist = dot(center, plane.xyz) + plane.w;
+  extent = dot(abs(plane.xyz), extents);
+  if (dist + extent < 0.0) return;
+  
+  // Top plane (index 3)
+  plane = viewData.frustumPlanes[3];
+  dist = dot(center, plane.xyz) + plane.w;
+  extent = dot(abs(plane.xyz), extents);
+  if (dist + extent < 0.0) return;
 
-  if (isVisible) {
-    uint index = atomicAdd(outDrawCount.count, 1);
-    outputIndirectDraws[index] = inputIndirectDraws[id];
-  }
+  // Object is visible (or culling disabled) - add to output
+  uint index = atomicAdd(outDrawCount.count, 1);
+  outputIndirectDraws[index] = inputIndirectDraws[id];
 }
 
 layout (local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
@@ -62,8 +81,15 @@ layout (local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 void main()
 {
   uint currentThreadId = gl_GlobalInvocationID.x;
+  
+  if (currentThreadId == 0) {
+    outDrawCount.count = 0;
+  }
+  
+  // Single memory barrier instead of full pipeline barrier
+  memoryBarrierBuffer();
+  barrier();
 
-  // No barrier needed - counter reset is done on CPU side before dispatch
   if (currentThreadId < cullData.count) {
     cullInvisibleMesh(currentThreadId);
   }

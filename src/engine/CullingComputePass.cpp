@@ -156,25 +156,6 @@ void CullingComputePass::cull(VkCommandBuffer cmd, int frameId) {
   GPUCullingPassPushConstants pushConst{
       .count = static_cast<uint32_t>(_meshesBBoxData.size())};
 
-  // Reset the output draw count to 0 before dispatching (replaces barrier in shader)
-  vkCmdFillBuffer(cmd, _outputIndirectDrawCountBuffer->vkBuffer(), 0, sizeof(uint32_t),
-                  0);
-
-  // Add memory barrier to ensure the fill completes before compute shader reads
-  VkBufferMemoryBarrier fillBarrier{
-      .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
-      .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-      .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
-      .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-      .buffer = _outputIndirectDrawCountBuffer->vkBuffer(),
-      .offset = 0,
-      .size = sizeof(uint32_t)};
-
-  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 1,
-                       &fillBarrier, 0, nullptr);
-
   _pipeline->bind(cmd);
 
   for (uint32_t i = 0; auto& plane : _camera->calcFrustumPlanes()) {

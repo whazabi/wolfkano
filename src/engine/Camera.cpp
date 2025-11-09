@@ -22,7 +22,7 @@ Camera::Camera(const glm::vec3& position, const glm::vec3& target, const glm::ve
 std::array<glm::vec4, 6> Camera::calcFrustumPlanes() const {
   std::array<glm::vec4, 6> planes;
 
-  // Get camera vectors - use standard OpenGL convention
+  // Get camera vectors - use standard convention
   const glm::vec3 forward = -direction();  // Negative because OpenGL looks down -Z
   const glm::vec3 rightVec = right();
   const glm::vec3 upVec = up();
