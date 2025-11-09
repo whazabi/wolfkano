@@ -27,7 +27,7 @@ void main() {
     vec2 uv = vec2(vertex.uvX, vertex.uvY);
     gl_Position = MVP.projection * MVP.view * MVP.model * vec4(pos, 1.0);
 
-    outVertexCoord = uv;
+    outTexCoord = uv;
     outflatMeshId = indirectDrawAlias[INDIRECT_DRAW_INDEX].meshDraws[gl_DrawID].meshId;
     outflatMaterialId = vertex.material;
     outNormal = normal;
