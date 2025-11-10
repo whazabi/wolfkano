@@ -16,6 +16,7 @@
 #include "engine/Light.h"
 #include "engine/LightingPass.h"
 #include "engine/RingBuffer.h"
+#include "engine/SSAOPass.h"
 #include "engine/ShadowPass.h"
 
 GLFWwindow* window = nullptr;
@@ -118,6 +119,9 @@ int main(int argc, char** argv) {
   whzengine::ShadowPass shadowPass;
   shadowPass.init(&context);
 
+  whzengine::SSAOPass ssaoPass;
+  ssaoPass.init(&context, gBuffer.depthTexture());
+
   whzengine::Light light;
   light.setPos(glm::vec3(-3.5, 24.0, 2.0));
   light.setAmbientColor(glm::vec3(1.0f, 1.0f, 1.0f));
@@ -133,7 +137,8 @@ int main(int argc, char** argv) {
   whzengine::LightingPass lightingPass;
   lightingPass.init(&context, gBuffer.normalTexture(), gBuffer.specularTexture(),
                     gBuffer.baseColorTexture(), gBuffer.positionTexture(),
-                    gBuffer.depthTexture(), nullptr, shadowPass.shadowDepthTexture());
+                    gBuffer.depthTexture(), ssaoPass.ssaoTexture(),
+                    shadowPass.shadowDepthTexture());
   std::cout << "BLUBB" << std::endl;
   // TODO: maybe implement more passes later on
   std::shared_ptr<whzcore::Pipeline> deferredPipeline = gBuffer.pipeline();
