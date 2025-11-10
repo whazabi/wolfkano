@@ -13,6 +13,8 @@
 #include "engine/DeferredShading.h"
 #include "engine/GLFWUtils.h"
 #include "engine/GLTFLoader.h"
+#include "engine/Light.h"
+#include "engine/LightingPass.h"
 #include "engine/RingBuffer.h"
 #include "engine/ShadowPass.h"
 
@@ -80,7 +82,6 @@ int main(int argc, char** argv) {
   constexpr uint32_t BINDING_1 = 1;
   constexpr uint32_t BINDING_2 = 2;
   constexpr uint32_t BINDING_3 = 3;
-
   auto emptyTexture =
       context.createTexture(VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, 0,
                             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
@@ -117,6 +118,23 @@ int main(int argc, char** argv) {
   whzengine::ShadowPass shadowPass;
   shadowPass.init(&context);
 
+  whzengine::Light light;
+  light.setPos(glm::vec3(-3.5, 24.0, 2.0));
+  light.setAmbientColor(glm::vec3(1.0f, 1.0f, 1.0f));
+  light.setColor(glm::vec3(1.0f, 1.0f, 1.0f));
+  light.initCam();
+  light.cam.setEulerAngles(glm::vec3(90, 0, 0));
+  light.recalculateVP();
+
+  UniformTransforms lightCamTransform = {.model = glm::mat4(1.0f),
+                                         .view = light.cam.viewMatrix(),
+                                         .projection = light.cam.projectionMatrix()};
+
+  whzengine::LightingPass lightingPass;
+  lightingPass.init(&context, gBuffer.normalTexture(), gBuffer.specularTexture(),
+                    gBuffer.baseColorTexture(), gBuffer.positionTexture(),
+                    gBuffer.depthTexture(), nullptr, shadowPass.shadowDepthTexture());
+  std::cout << "BLUBB" << std::endl;
   // TODO: maybe implement more passes later on
   std::shared_ptr<whzcore::Pipeline> deferredPipeline = gBuffer.pipeline();
   std::shared_ptr<whzcore::Pipeline> shadowPipeline = shadowPass.pipeline();
@@ -131,6 +149,7 @@ int main(int argc, char** argv) {
                                  {textures.begin() + textureIndex, 1}, nullptr,
                                  textureIndex);
   };
+  std::cout << "BLUBB" << std::endl;
 
   whzengine::AsyncDataUploader dataUploader(context, textureReadyCB);
 
@@ -155,6 +174,7 @@ int main(int argc, char** argv) {
 
     dataUploader.queueTextureUploadTasks(std::move(t));
   };
+  std::cout << "BLUBB" << std::endl;
 
   whzengine::GLTFLoader gltfLoader;
   {
@@ -184,6 +204,7 @@ int main(int argc, char** argv) {
     cmdMgr.submit(&submitInfo);
     cmdMgr.waitForCompletion();
   }
+  std::cout << "BLUBB" << std::endl;
 
   cullingPass.init(&context, &camera, *scene.get(), buffers[3]);
   cullingPass.upload(cmdMgr);
@@ -219,6 +240,7 @@ int main(int argc, char** argv) {
   shadowPipeline->bindResource(TEXTURES_SET, BINDING_0, 0,
                                {textures.begin(), textures.end()});
   shadowPipeline->bindResource(SAMPLER_SET, BINDING_0, 0, {samplers.begin(), 1});
+  std::cout << "BLUBB" << std::endl;
 
   float r = 1.0f, g = 0.3f, b = 0.3f;
   size_t frame = 0;
@@ -245,6 +267,13 @@ int main(int argc, char** argv) {
       transform.view = camera.viewMatrix();
       camera.setNotDirty();
     }
+
+    if (light.cam.isDirty()) {
+      lightCamTransform.view = light.cam.viewMatrix();
+      lightCamTransform.projection = light.cam.projectionMatrix();
+    }
+    lightCamBuffer.buffer()->copyDataToBuffer(&lightCamTransform,
+                                              sizeof(UniformTransforms));
 
     camBuffer.buffer()->copyDataToBuffer(&transform, sizeof(UniformTransforms));
     cmdMgr.waitForCompletion();
@@ -280,6 +309,10 @@ int main(int argc, char** argv) {
                       },
                       buffers[1]->vkBuffer(), buffers[3]->vkBuffer(), numMeshes,
                       sizeof(whzengine::IndirectDrawAndMeshData));
+    light.cam.setNotDirty();
+
+    lightingPass.render(commandBuffer, index, light, camera.viewMatrix(),
+                        camera.projectionMatrix());
 
     cmdMgr.endCmdBuffer(commandBuffer);
 
@@ -294,6 +327,7 @@ int main(int argc, char** argv) {
     ++frame;
 
     camBuffer.nextBuffer();
+    lightCamBuffer.nextBuffer();
   }
 
   vkDeviceWaitIdle(context.device());

@@ -64,6 +64,7 @@ void LightingPass::init(whzcore::Context* ctx,
                               {
                                   .width = _context->swapchain()->extent().width,
                                   .height = _context->swapchain()->extent().height,
+                                  .depth = 1,
                               },
                               1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false,
                               VK_SAMPLE_COUNT_1_BIT, "LightingPass HDR Buffer");
@@ -81,10 +82,12 @@ void LightingPass::init(whzcore::Context* ctx,
       // final layout for all attachments
       {VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, VK_PIPELINE_BIND_POINT_GRAPHICS, {},
       "LightingPass RenderPass");
+  std::cout << "BLUBB" << std::endl;
 
   _frameBuffer =
       _context->createFramebuffer(_renderPass->vkRenderPass(), {_outLightingTexture},
                                   nullptr, nullptr, "LightingPass Framebuffer");
+  std::cout << "BLUBB" << std::endl;
 
   auto resourcesPath = utils::getExecutablePath();
   resourcesPath = resourcesPath.parent_path() / "resources/shaders";
@@ -95,6 +98,7 @@ void LightingPass::init(whzcore::Context* ctx,
   auto fragment_shader =
       _context->createShaderModule((resourcesPath / "lighting.frag").string(),
                                    VK_SHADER_STAGE_FRAGMENT_BIT, "lighting fragment");
+  std::cout << "BLUBB" << std::endl;
 
   const std::vector<whzcore::Pipeline::SetDescriptor> setLayout = {
       {
@@ -137,6 +141,7 @@ void LightingPass::init(whzcore::Context* ctx,
               },
       },
   };
+  std::cout << "BLUBB" << std::endl;
 
   const whzcore::Pipeline::GraphicsPipelineDescriptor gpDesc = {
       .sets = setLayout,
@@ -160,7 +165,7 @@ void LightingPass::init(whzcore::Context* ctx,
       {.set = GBUFFERDATA_SET, .count = 1},
       {.set = TRANSFORM_LIGHT_DATA_SET, .count = 1},
   });
-
+  std::cout << "BLUBB" << std::endl;
   _pipeline->bindResource(GBUFFERDATA_SET, BINDING_WORLDNORMAL, 0, _gBufferNormal,
                           _sampler);
   _pipeline->bindResource(GBUFFERDATA_SET, BINDING_SPECULAR, 0, _gBufferSpecular,
@@ -172,6 +177,7 @@ void LightingPass::init(whzcore::Context* ctx,
                           _sampler);
   _pipeline->bindResource(GBUFFERDATA_SET, BINDING_AMBIENTOCCLUSION, 0, _ambientOcclusion,
                           _sampler);
+  std::cout << "BLUBB" << std::endl;
 
   const bool useSampler2DForShadows = false;
 
