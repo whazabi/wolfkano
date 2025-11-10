@@ -163,6 +163,13 @@ class Context final {
                                          VkSamplerAddressMode addressModeW, float maxLod,
                                          const std::string& name = "") const;
 
+  std::shared_ptr<Sampler> createSampler(VkFilter minFilter, VkFilter magFilter,
+                                         VkSamplerAddressMode addressModeU,
+                                         VkSamplerAddressMode addressModeV,
+                                         VkSamplerAddressMode addressModeW, float maxLod,
+                                         bool compareEnable, VkCompareOp compareOp,
+                                         const std::string& name = "") const;
+
   std::shared_ptr<Pipeline> createGraphicsPipeline(
       const Pipeline::GraphicsPipelineDescriptor& desc, VkRenderPass renderPass,
       const std::string& name = "");

@@ -5,6 +5,8 @@
 
 #include "core/Utils.h"
 
+namespace whzengine {
+
 constexpr uint32_t GBUFFERDATA_SET = 0;
 
 constexpr uint32_t BINDING_WORLDNORMAL = 0;
@@ -18,8 +20,6 @@ constexpr uint32_t BINDING_SHADOWDEPTH = 6;
 constexpr uint32_t TRANSFORM_LIGHT_DATA_SET = 1;
 constexpr uint32_t BINDING_TRANSFORM = 0;
 constexpr uint32_t BINDING_LIGHT = 1;
-
-namespace whzengine {
 
 struct Transforms {
   glm::aligned_mat4 viewProj;
@@ -83,8 +83,8 @@ void LightingPass::init(whzcore::Context* ctx,
       "LightingPass RenderPass");
 
   _frameBuffer =
-      _context->createFrameBuffer(_renderPass->vkRenderPass(), {_outLightingTexture},
-                                  _width, _height, "LightingPass Framebuffer");
+      _context->createFramebuffer(_renderPass->vkRenderPass(), {_outLightingTexture},
+                                  nullptr, nullptr, "LightingPass Framebuffer");
 
   auto resourcesPath = utils::getExecutablePath();
   resourcesPath = resourcesPath.parent_path() / "resources/shaders";
@@ -144,10 +144,10 @@ void LightingPass::init(whzcore::Context* ctx,
       .fragmentShader = fragment_shader,
       .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR},
       .colorTextureFormats = {VK_FORMAT_B8G8R8A8_UNORM},
-      .primitiveTopology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
+      .primTopology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
       .sampleCount = VK_SAMPLE_COUNT_1_BIT,
       .cullMode = VK_CULL_MODE_NONE,
-      .viewPort = _context->swapchain()->extent(),
+      .viewport = _context->swapchain()->extent(),
       .depthTestEnabled = false,
       .depthWriteEnabled = false,
       .depthCompareOp = VK_COMPARE_OP_ALWAYS,
@@ -217,7 +217,7 @@ void LightingPass::render(VkCommandBuffer cmdBuf, uint32_t index, const Light& d
   };
 
   vkCmdSetViewport(cmdBuf, 0, 1, &viewport);
-  const VkRec2D scissor = {
+  const VkRect2D scissor = {
       .offset = {0, 0},
       .extent = VkExtent2D{_width, _height},
   };
@@ -234,7 +234,7 @@ void LightingPass::render(VkCommandBuffer cmdBuf, uint32_t index, const Light& d
   vkCmdDraw(cmdBuf, 4, 1, 0, 0);
 
   vkCmdEndRenderPass(cmdBuf);
-  _outLightingTexture->setImageLayout(cmdBuf, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  _outLightingTexture->setImageLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 
 }  // namespace whzengine

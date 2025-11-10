@@ -2,7 +2,7 @@ param(
     [Parameter(Position=0)]
     [string]$Target = "all",
     
-    [string]$Config = "Debug"
+    [string]$Config = "Release"
 )
 
 # Build directory
@@ -21,6 +21,8 @@ function Show-Help {
     Write-Host "  run-triangle  - Run the Triangle example"
     Write-Host "  run-mesh      - Run the Mesh example"
     Write-Host "  run-mesh-direct - Run the MeshDirect example"
+    Write-Host "  run-gpu-cull - Run the GPU Culling example"
+    Write-Host "  run-deferred - Run the Deferred Shading example"
     Write-Host ""
     Write-Host "Usage examples:"
     Write-Host "  .\build.ps1                    # Build with default settings"
@@ -128,43 +130,13 @@ function Invoke-Configure {
         return
     }
     
-    # Try to find Ninja
-    $ninjaPath = ""
-    $ninjaAvailable = $false
+    # Define runtime library flags based on configuration
+    $runtimeFlags = if ($Config -eq "Debug") { "/MDd" } else { "/MD" }
+    $runtimeLibrary = if ($Config -eq "Debug") { "MultiThreadedDebugDLL" } else { "MultiThreadedDLL" }
     
-    # First check if ninja is in PATH
-    try {
-        $null = Get-Command ninja -ErrorAction Stop
-        $ninjaAvailable = $true
-        Write-Host "Found Ninja in PATH" -ForegroundColor Green
-    }
-    catch {
-        # Try to find ninja in WinGet packages
-        $wingetNinja = Get-ChildItem -Path "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" -Recurse -Name "ninja.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($wingetNinja) {
-            $ninjaPath = Join-Path "$env:LOCALAPPDATA\Microsoft\WinGet\Packages" $ninjaNinja
-            if (Test-Path $ninjaPath) {
-                $env:PATH = "$(Split-Path $ninjaPath);$env:PATH"
-                $ninjaAvailable = $true
-                Write-Host "Found Ninja in WinGet packages and added to PATH" -ForegroundColor Green
-            }
-        }
-    }
-    
-    if ($ninjaAvailable) {
-        # Initialize Visual Studio environment for Ninja
-        if (Initialize-VSEnvironment) {
-            # Set C++ flags to handle exceptions properly
-            $env:CXXFLAGS = "/EHsc"
-            cmake -B $BUILD_DIR -GNinja -DCMAKE_CXX_FLAGS="/EHsc"
-        } else {
-            Write-Host "Failed to initialize VS environment, falling back to Visual Studio generator" -ForegroundColor Yellow
-            cmake -B $BUILD_DIR -G "Visual Studio 17 2022" -A x64 -DCMAKE_CXX_FLAGS="/EHsc"
-        }
-    } else {
-        Write-Host "Ninja not found, using Visual Studio generator" -ForegroundColor Yellow
-        cmake -B $BUILD_DIR -G "Visual Studio 17 2022" -A x64 -DCMAKE_CXX_FLAGS="/EHsc"
-    }
+    # Force Visual Studio generator for now to avoid ninja issues
+    Write-Host "Using Visual Studio generator" -ForegroundColor Yellow
+    cmake -B $BUILD_DIR -G "Visual Studio 17 2022" -A x64 -DCMAKE_CXX_FLAGS="/EHsc $runtimeFlags" -DCMAKE_MSVC_RUNTIME_LIBRARY="$runtimeLibrary"
     
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Configuration failed"
@@ -246,7 +218,7 @@ function Invoke-RunMeshDirect {
 function Invoke-RunMeshIndirect {
     Invoke-Build
     Write-Host "Running MeshIndirect example..." -ForegroundColor Yellow
-    $exePath = Join-Path $BUILD_DIR "src\examples\mesh\MeshIndirect.exe"
+    $exePath = Join-Path $BUILD_DIR "src\examples\mesh\$Config\MeshIndirect.exe"
     if (Test-Path $exePath) {
         & $exePath
     } else {
@@ -258,7 +230,7 @@ function Invoke-RunMeshIndirect {
 function Invoke-RunGpuCulling {
     Invoke-Build
     Write-Host "Running GpuCulling example..." -ForegroundColor Yellow
-    $exePath = Join-Path $BUILD_DIR "src\examples\mesh\MeshGpuCulling.exe"
+    $exePath = Join-Path $BUILD_DIR "src\examples\mesh\$Config\MeshGpuCull.exe"
     if (Test-Path $exePath) {
         & $exePath
     } else {
@@ -270,7 +242,7 @@ function Invoke-RunGpuCulling {
 function Invoke-RunDeferred {
     Invoke-Build
     Write-Host "Running Deferred Rendering example..." -ForegroundColor Yellow
-    $exePath = Join-Path $BUILD_DIR "src\examples\mesh\Deferred.exe"
+    $exePath = Join-Path $BUILD_DIR "src\examples\mesh\$Config\Deferred.exe"
     if (Test-Path $exePath) {
         & $exePath
     } else {
@@ -321,6 +293,9 @@ switch ($Target.ToLower()) {
     }
     "run-gpu-culling" { 
         Invoke-RunGpuCulling 
+    }
+    "run-deferred" { 
+        Invoke-RunDeferred 
     }
     "help" { 
         Show-Help 

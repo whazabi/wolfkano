@@ -644,6 +644,15 @@ std::shared_ptr<Sampler> Context::createSampler(VkFilter minFilter, VkFilter mag
                                    addressModeV, addressModeW, maxLod, name);
 }
 
+std::shared_ptr<Sampler> Context::createSampler(
+    VkFilter minFilter, VkFilter magFilter, VkSamplerAddressMode addressModeU,
+    VkSamplerAddressMode addressModeV, VkSamplerAddressMode addressModeW, float maxLod,
+    bool compareEnable, VkCompareOp compareOp, const std::string& name) const {
+  return std::make_shared<Sampler>(*this, minFilter, magFilter, addressModeU,
+                                   addressModeV, addressModeW, maxLod, compareEnable,
+                                   compareOp, name);
+}
+
 std::shared_ptr<Pipeline> Context::createGraphicsPipeline(
     const Pipeline::GraphicsPipelineDescriptor& desc, VkRenderPass renderPass,
     const std::string& name) {

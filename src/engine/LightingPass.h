@@ -4,6 +4,7 @@
 
 #include "Light.h"
 #include "core/Context.h"
+#include "core/FrameBuffer.h"
 #include "core/Pipeline.h"
 #include "core/RenderPass.h"
 #include "core/Sampler.h"
