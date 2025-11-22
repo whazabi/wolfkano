@@ -11,6 +11,7 @@
 #include "engine/Camera.h"
 #include "engine/CullingComputePass.h"
 #include "engine/DeferredShading.h"
+#include "engine/FullScreenPass.h"
 #include "engine/GLFWUtils.h"
 #include "engine/GLTFLoader.h"
 #include "engine/HierarchicalDepthBufferPass.h"
@@ -127,6 +128,9 @@ int main(int argc, char** argv) {
   whzengine::SSAOPass ssaoPass;
   ssaoPass.init(&context, gBuffer.depthTexture());
 
+  whzengine::FullScreenPass fullscreenPass;
+  fullscreenPass.init(&context, {swapchainFormat});
+
   whzengine::Light light;
   light.setPos(glm::vec3(-1300.f, -250.f, -200.f));
   light.setAmbientColor(glm::vec3(1.0f, 1.0f, 1.0f));
@@ -145,6 +149,8 @@ int main(int argc, char** argv) {
                     gBuffer.depthTexture(), ssaoPass.ssaoTexture(),
                     shadowPass.shadowDepthTexture());
 
+  // fullscreenPass.pipeline()->bindResource(0, 0, 0, {&textureToDisplay, 1},
+  // samplers[0]);
   // TODO: maybe implement more passes later on
   std::shared_ptr<whzcore::Pipeline> deferredPipeline = gBuffer.pipeline();
   std::shared_ptr<whzcore::Pipeline> shadowPipeline = shadowPass.pipeline();
@@ -159,7 +165,6 @@ int main(int argc, char** argv) {
                                  {textures.begin() + textureIndex, 1}, nullptr,
                                  textureIndex);
   };
-  std::cout << "BLUBB" << std::endl;
 
   whzengine::AsyncDataUploader dataUploader(context, textureReadyCB);
 
@@ -184,7 +189,6 @@ int main(int argc, char** argv) {
 
     dataUploader.queueTextureUploadTasks(std::move(t));
   };
-  std::cout << "BLUBB" << std::endl;
 
   whzengine::GLTFLoader gltfLoader;
   {
@@ -214,7 +218,6 @@ int main(int argc, char** argv) {
     cmdMgr.submit(&submitInfo);
     cmdMgr.waitForCompletion();
   }
-  std::cout << "BLUBB" << std::endl;
 
   cullingPass.init(&context, &camera, *scene.get(), buffers[3]);
   cullingPass.upload(cmdMgr);
@@ -250,7 +253,6 @@ int main(int argc, char** argv) {
   shadowPipeline->bindResource(TEXTURES_SET, BINDING_0, 0,
                                {textures.begin(), textures.end()});
   shadowPipeline->bindResource(SAMPLER_SET, BINDING_0, 0, {samplers.begin(), 1});
-  std::cout << "BLUBB" << std::endl;
 
   float r = 1.0f, g = 0.3f, b = 0.3f;
   size_t frame = 0;
@@ -328,6 +330,7 @@ int main(int argc, char** argv) {
     lightingPass.render(commandBuffer, index, light, camera.viewMatrix(),
                         camera.projectionMatrix());
 
+    fullscreenPass.render(commandBuffer, index, false);
     cmdMgr.endCmdBuffer(commandBuffer);
 
     const VkPipelineStageFlags flags = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
