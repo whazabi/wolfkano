@@ -13,6 +13,7 @@
 #include "engine/DeferredShading.h"
 #include "engine/GLFWUtils.h"
 #include "engine/GLTFLoader.h"
+#include "engine/HierarchicalDepthBufferPass.h"
 #include "engine/Light.h"
 #include "engine/LightingPass.h"
 #include "engine/RingBuffer.h"
@@ -20,7 +21,8 @@
 #include "engine/ShadowPass.h"
 
 GLFWwindow* window = nullptr;
-whzengine::Camera camera(glm::vec3(-9.f, 2.f, 2.f));
+whzengine::Camera camera(glm::vec3(-1300.f, -250.f, -200.f),
+                         glm::vec3(100.f, 100.f, -200.f));
 
 int main(int argc, char** argv) {
   void* windowHandle = initWindow(&window, &camera);
@@ -119,11 +121,14 @@ int main(int argc, char** argv) {
   whzengine::ShadowPass shadowPass;
   shadowPass.init(&context);
 
+  whzengine::HierarchicalDepthBufferPass hierarchicalDepthBufferPass;
+  hierarchicalDepthBufferPass.init(&context, gBuffer.depthTexture());
+
   whzengine::SSAOPass ssaoPass;
   ssaoPass.init(&context, gBuffer.depthTexture());
 
   whzengine::Light light;
-  light.setPos(glm::vec3(-3.5, 24.0, 2.0));
+  light.setPos(glm::vec3(-1300.f, -250.f, -200.f));
   light.setAmbientColor(glm::vec3(1.0f, 1.0f, 1.0f));
   light.setColor(glm::vec3(1.0f, 1.0f, 1.0f));
   light.initCam();
@@ -139,7 +144,7 @@ int main(int argc, char** argv) {
                     gBuffer.baseColorTexture(), gBuffer.positionTexture(),
                     gBuffer.depthTexture(), ssaoPass.ssaoTexture(),
                     shadowPass.shadowDepthTexture());
-  std::cout << "BLUBB" << std::endl;
+
   // TODO: maybe implement more passes later on
   std::shared_ptr<whzcore::Pipeline> deferredPipeline = gBuffer.pipeline();
   std::shared_ptr<whzcore::Pipeline> shadowPipeline = shadowPass.pipeline();
@@ -280,7 +285,7 @@ int main(int argc, char** argv) {
     lightCamBuffer.buffer()->copyDataToBuffer(&lightCamTransform,
                                               sizeof(UniformTransforms));
 
-    camBuffer.buffer()->copyDataToBuffer(&transform, sizeof(UniformTransforms));
+    // camBuffer.buffer()->copyDataToBuffer(&transform, sizeof(UniformTransforms));
     cmdMgr.waitForCompletion();
 
     const auto texture = context.swapchain()->acquireImage();
@@ -315,6 +320,10 @@ int main(int argc, char** argv) {
                       buffers[1]->vkBuffer(), buffers[3]->vkBuffer(), numMeshes,
                       sizeof(whzengine::IndirectDrawAndMeshData));
     light.cam.setNotDirty();
+
+    hierarchicalDepthBufferPass.generateHierarchicalDepthBuffer(commandBuffer);
+
+    ssaoPass.run(commandBuffer);
 
     lightingPass.render(commandBuffer, index, light, camera.viewMatrix(),
                         camera.projectionMatrix());

@@ -15,7 +15,8 @@
 #include "engine/RingBuffer.h"
 
 GLFWwindow* window = nullptr;
-whzengine::Camera camera(glm::vec3(-9.f, 2.f, 2.f));
+whzengine::Camera camera(glm::vec3(-1300.f, -250.f, -200.f),
+                         glm::vec3(100.f, 100.f, -200.f));
 
 int main(int argc, char** argv) {
   void* windowHandle = initWindow(&window, &camera);
@@ -146,7 +147,7 @@ int main(int argc, char** argv) {
 
       const auto exePath = utils::getExecutablePath();
       const auto modelDir = exePath.parent_path() / "resources/models/";
-      scene = gltfLoader.load((modelDir / "Bistro.glb").string(), pool,
+      scene = gltfLoader.load((modelDir / "accident_v02.glb").string(), pool,
                               gltfTextureDataLoadedCB);
       std::cout << "Loaded GLTF model" << (modelDir / "Bistro.glb").string() << std::endl;
       gltfLoader.convertModel2SingleBuffer(context, cmdMgr, cmdBuffer, *scene.get(),
