@@ -170,10 +170,8 @@ void LightingPass::init(whzcore::Context* ctx,
   _pipeline->bindResource(GBUFFERDATA_SET, BINDING_DEPTH, 0, _gBufferDepth, _sampler);
   _pipeline->bindResource(GBUFFERDATA_SET, BINDING_POSITION, 0, _gBufferPosition,
                           _sampler);
-  std::cout << "BLUBB" << std::endl;
   _pipeline->bindResource(GBUFFERDATA_SET, BINDING_AMBIENTOCCLUSION, 0, _ambientOcclusion,
                           _sampler);
-  std::cout << "BLUBB" << std::endl;
 
   const bool useSampler2DForShadows = false;
 
