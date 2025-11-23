@@ -158,7 +158,7 @@ void main() {
   float spotAttenuation =
       smoothstep(lightData.outerConeAngle, lightData.innerConeAngle, cosTheta);
   vec3 lightIntensity =
-      spotAttenuation *1.0 /* * attenuation  */* lightData.color.rgb;
+      spotAttenuation * attenuation  * lightData.color.rgb;
 
   // Final light contribution
 

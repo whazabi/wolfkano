@@ -22,7 +22,7 @@
 #include "engine/ShadowPass.h"
 
 GLFWwindow* window = nullptr;
-whzengine::Camera camera(glm::vec3(-1300.f, -250.f, -200.f),
+whzengine::Camera camera(glm::vec3(-1000.f, -200.f, -200.f),
                          glm::vec3(100.f, 100.f, -200.f));
 
 int main(int argc, char** argv) {
@@ -137,7 +137,7 @@ int main(int argc, char** argv) {
 
   whzengine::Light light;
   light.setPos(glm::vec3(-1300.f, -250.f, -500.f));
-  light.setAmbientColor(glm::vec3(0.01f, 0.1f, 0.2f));
+  light.setAmbientColor(glm::vec3(0.05f, 0.2f, 0.4f));
   light.setColor(glm::vec3(1.0f, 1.0f, 1.0f));
   light.initCam();
   light.cam.setEulerAngles(glm::vec3(0, 90, 0));
@@ -239,10 +239,10 @@ int main(int argc, char** argv) {
   deferredPipeline->bindResource(CAMERA_SET, BINDING_0, 0, camBuffer.buffer(0), 0,
                                  sizeof(UniformTransforms),
                                  VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-  deferredPipeline->bindResource(CAMERA_SET, BINDING_0, 1, camBuffer.buffer(0), 0,
+  deferredPipeline->bindResource(CAMERA_SET, BINDING_0, 1, camBuffer.buffer(1), 0,
                                  sizeof(UniformTransforms),
                                  VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-  deferredPipeline->bindResource(CAMERA_SET, BINDING_0, 2, camBuffer.buffer(0), 0,
+  deferredPipeline->bindResource(CAMERA_SET, BINDING_0, 2, camBuffer.buffer(2), 0,
                                  sizeof(UniformTransforms),
                                  VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
   deferredPipeline->bindResource(STORAGE_BUFFER_SET, BINDING_0, 0,
