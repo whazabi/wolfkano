@@ -2,7 +2,9 @@ param(
     [Parameter(Position=0)]
     [string]$Target = "all",
     
-    [string]$Config = "Release"
+    [string]$Config = "Debug",
+    
+    [string]$Generator = "auto"  # auto, vs, ninja, nmake
 )
 
 # Build directory
@@ -24,101 +26,177 @@ function Show-Help {
     Write-Host "  run-gpu-cull - Run the GPU Culling example"
     Write-Host "  run-deferred - Run the Deferred Shading example"
     Write-Host ""
+    Write-Host "Available generators:" -ForegroundColor Green
+    Write-Host "  -Generator auto    - Auto-detect best generator (default)"
+    Write-Host "  -Generator vs      - Visual Studio generator"
+    Write-Host "  -Generator ninja   - Ninja generator (fast builds)"
+    Write-Host "  -Generator nmake   - NMake generator"
+    Write-Host ""
     Write-Host "Usage examples:"
-    Write-Host "  .\build.ps1                    # Build with default settings"
-    Write-Host "  .\build.ps1 release            # Build release configuration"
-    Write-Host "  .\build.ps1 -Config Release    # Alternative release build"
-    Write-Host "  .\build.ps1 clean              # Clean build directory"
+    Write-Host "  .\make.ps1                              # Build with default settings"
+    Write-Host "  .\make.ps1 release                      # Build release configuration"
+    Write-Host "  .\make.ps1 -Config Release              # Alternative release build"
+    Write-Host "  .\make.ps1 -Generator ninja             # Use Ninja generator"
+    Write-Host "  .\make.ps1 run-deferred -Generator ninja # Run with Ninja"
+    Write-Host "  .\make.ps1 clean                        # Clean build directory"
+}
+
+function Test-Ninja {
+    try {
+        $null = Get-Command ninja -ErrorAction Stop
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Install-Ninja {
+    Write-Host "Ninja not found. Installing via winget..." -ForegroundColor Yellow
+    winget install Ninja-build.Ninja
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "Ninja installed successfully" -ForegroundColor Green
+        # Refresh PATH
+        $env:PATH = [System.Environment]::GetEnvironmentVariable("PATH", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("PATH", "User")
+        return $true
+    } else {
+        Write-Host "Failed to install Ninja" -ForegroundColor Red
+        return $false
+    }
 }
 
 function Test-Compiler {
-    # Check for Visual Studio installations
-    $vsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-    
-    if (Test-Path $vsWhere) {
-        $vsInstalls = & $vsWhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-        if ($vsInstalls) {
-            Write-Host "Found Visual Studio with C++ tools at: $vsInstalls" -ForegroundColor Green
-            return $true
+    try {
+        # Check for Visual Studio compiler
+        $vsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        if (Test-Path $vsWhere) {
+            $installPath = & $vsWhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if ($installPath) {
+                Write-Host "Found Visual Studio with C++ tools at: $installPath" -ForegroundColor Green
+                return $true
+            }
         }
-    }
-    
-    # Check for standalone build tools
-    $buildTools = Get-ItemProperty "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue | 
-                  Where-Object { $_.DisplayName -like "*Visual Studio*Build Tools*" -or $_.DisplayName -like "*Microsoft C++ Build Tools*" }
-    
-    if ($buildTools) {
-        Write-Host "Found Visual Studio Build Tools" -ForegroundColor Green
+        
+        # Fallback: check for cl.exe in PATH
+        $null = Get-Command cl -ErrorAction Stop
+        Write-Host "Found MSVC compiler in PATH" -ForegroundColor Green
         return $true
-    }
-    
-    return $false
-}
-
-function Install-BuildTools {
-    Write-Host "No C++ compiler found. You need to install Visual Studio or Visual Studio Build Tools." -ForegroundColor Red
-    Write-Host ""
-    Write-Host "Options to install a C++ compiler:" -ForegroundColor Yellow
-    Write-Host "1. Install Visual Studio Community (recommended):"
-    Write-Host "   winget install Microsoft.VisualStudio.2022.Community"
-    Write-Host ""
-    Write-Host "2. Install just the Build Tools:"
-    Write-Host "   winget install Microsoft.VisualStudio.2022.BuildTools"
-    Write-Host ""
-    Write-Host "3. Install via Visual Studio Installer (manual):"
-    Write-Host "   - Download from: https://visualstudio.microsoft.com/downloads/"
-    Write-Host "   - Make sure to include 'C++ build tools' workload"
-    Write-Host ""
-    
-    $response = Read-Host "Would you like to install Visual Studio Build Tools now? (y/N)"
-    if ($response -eq 'y' -or $response -eq 'Y') {
-        Write-Host "Installing Visual Studio Build Tools..." -ForegroundColor Yellow
-        winget install Microsoft.VisualStudio.2022.BuildTools
-        if ($LASTEXITCODE -eq 0) {
-            Write-Host "Build Tools installed. Please restart your terminal and run the script again." -ForegroundColor Green
-            exit 0
-        } else {
-            Write-Error "Failed to install Build Tools"
-            exit 1
-        }
-    } else {
-        Write-Host "Please install a C++ compiler and try again." -ForegroundColor Yellow
-        exit 1
+    } catch {
+        Write-Host "No MSVC compiler found" -ForegroundColor Red
+        return $false
     }
 }
 
 function Initialize-VSEnvironment {
+    # Try to find and initialize Visual Studio environment
     $vsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
     
     if (Test-Path $vsWhere) {
-        $vsPath = & $vsWhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-        if ($vsPath) {
-            $vcvarsPath = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+        $installPath = & $vsWhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if ($installPath) {
+            $vcvarsPath = Join-Path $installPath "VC\Auxiliary\Build\vcvars64.bat"
             if (Test-Path $vcvarsPath) {
-                Write-Host "Setting up Visual Studio environment..." -ForegroundColor Yellow
-                
-                # Run vcvars64.bat and capture environment variables
+                Write-Host "Initializing Visual Studio environment..." -ForegroundColor Yellow
+                # Import VS environment variables
                 $tempFile = [System.IO.Path]::GetTempFileName()
-                cmd /c "`"$vcvarsPath`" && set" > $tempFile
-                
-                # Parse and set environment variables
+                cmd /c "`"$vcvarsPath`" && set" | Out-File -FilePath $tempFile -Encoding ascii
                 Get-Content $tempFile | ForEach-Object {
-                    if ($_ -match '^([^=]+)=(.*)$') {
-                        $name = $matches[1]
-                        $value = $matches[2]
-                        # Only set important compiler-related variables
-                        if ($name -match '^(PATH|INCLUDE|LIB|LIBPATH|WindowsSdkDir|VCToolsInstallDir|Platform|PROCESSOR_ARCHITECTURE)$') {
-                            [Environment]::SetEnvironmentVariable($name, $value, 'Process')
-                        }
+                    if ($_ -match "^([^=]+)=(.*)$") {
+                        [System.Environment]::SetEnvironmentVariable($matches[1], $matches[2])
                     }
                 }
-                
                 Remove-Item $tempFile
                 return $true
             }
         }
     }
+    
+    Write-Host "Could not initialize Visual Studio environment" -ForegroundColor Yellow
     return $false
+}
+
+function Install-BuildTools {
+    Write-Host "Visual Studio Build Tools not found." -ForegroundColor Red
+    Write-Host "Please install Visual Studio Build Tools or Visual Studio with C++ workload." -ForegroundColor Yellow
+    Write-Host "You can download it from: https://visualstudio.microsoft.com/downloads/" -ForegroundColor Cyan
+    exit 1
+}
+
+function Get-CMakeGenerator {
+    param([string]$RequestedGenerator)
+    
+    switch ($RequestedGenerator.ToLower()) {
+        "ninja" {
+            if (-not (Test-Ninja)) {
+                $install = Read-Host "Ninja not found. Install it now? (y/N)"
+                if ($install -eq 'y' -or $install -eq 'Y') {
+                    if (-not (Install-Ninja)) {
+                        Write-Error "Cannot use Ninja generator without Ninja installed"
+                        exit 1
+                    }
+                } else {
+                    Write-Error "Ninja generator requires Ninja to be installed"
+                    exit 1
+                }
+            }
+            return @{
+                Generator = "Ninja"
+                Platform = $null
+                UsesConfig = $true
+            }
+        }
+        "vs" {
+            # Detect Visual Studio version
+            $vsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            $generator = "Visual Studio 17 2022"
+            
+            if (Test-Path $vsWhere) {
+                $installPath = & $vsWhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+                if ($installPath -match "\\(\d+)\\") {
+                    $majorVersion = $matches[1]
+                    switch ($majorVersion) {
+                        "17" { $generator = "Visual Studio 17 2022" }
+                        "16" { $generator = "Visual Studio 16 2019" }
+                        "15" { $generator = "Visual Studio 15 2017" }
+                        default { $generator = "Visual Studio 17 2022" }
+                    }
+                }
+            }
+            
+            return @{
+                Generator = $generator
+                Platform = "x64"
+                UsesConfig = $false
+            }
+        }
+        "nmake" {
+            return @{
+                Generator = "NMake Makefiles"
+                Platform = $null
+                UsesConfig = $true
+            }
+        }
+        "auto" {
+            # Prefer Ninja if available, then Visual Studio
+            if (Test-Ninja) {
+                Write-Host "Auto-detected: Using Ninja generator" -ForegroundColor Yellow
+                return @{
+                    Generator = "Ninja"
+                    Platform = $null
+                    UsesConfig = $true
+                }
+            } elseif (Test-Compiler) {
+                Write-Host "Auto-detected: Using Visual Studio generator" -ForegroundColor Yellow
+                return Get-CMakeGenerator "vs"
+            } else {
+                Write-Error "No suitable generator found"
+                exit 1
+            }
+        }
+        default {
+            Write-Error "Unknown generator: $RequestedGenerator"
+            exit 1
+        }
+    }
 }
 
 function Invoke-Configure {
@@ -130,13 +208,60 @@ function Invoke-Configure {
         return
     }
     
-    # Define runtime library flags based on configuration
-    $runtimeFlags = if ($Config -eq "Debug") { "/MDd" } else { "/MD" }
-    $runtimeLibrary = if ($Config -eq "Debug") { "MultiThreadedDebugDLL" } else { "MultiThreadedDLL" }
+    # Initialize VS environment to ensure compilers are available
+    Initialize-VSEnvironment
     
-    # Force Visual Studio generator for now to avoid ninja issues
-    Write-Host "Using Visual Studio generator" -ForegroundColor Yellow
-    cmake -B $BUILD_DIR -G "Visual Studio 17 2022" -A x64 -DCMAKE_CXX_FLAGS="/EHsc $runtimeFlags" -DCMAKE_MSVC_RUNTIME_LIBRARY="$runtimeLibrary"
+    # Clean build directory if generator changed
+    if (Test-Path "$BUILD_DIR/CMakeCache.txt") {
+        $cacheContent = Get-Content "$BUILD_DIR/CMakeCache.txt" -ErrorAction SilentlyContinue
+        $currentGenerator = $cacheContent | Where-Object { $_ -match "CMAKE_GENERATOR:INTERNAL=(.+)" } | ForEach-Object { $matches[1] }
+        
+        $genInfo = Get-CMakeGenerator $Generator
+        if ($currentGenerator -and $currentGenerator -ne $genInfo.Generator) {
+            Write-Host "Generator changed from '$currentGenerator' to '$($genInfo.Generator)'. Cleaning build directory..." -ForegroundColor Yellow
+            if (Test-Path $BUILD_DIR) {
+                Remove-Item -Recurse -Force $BUILD_DIR
+            }
+        }
+    }
+    
+    # Get the appropriate generator
+    $genInfo = Get-CMakeGenerator $Generator
+    
+    Write-Host "Using generator: $($genInfo.Generator)" -ForegroundColor Yellow
+    
+    # Build CMake command
+    $cmakeArgs = @("-B", $BUILD_DIR, "-G", $genInfo.Generator)
+    
+    # Add platform if needed
+    if ($genInfo.Platform) {
+        $cmakeArgs += @("-A", $genInfo.Platform)
+    }
+    
+    # Add configuration for single-config generators
+    if ($genInfo.UsesConfig) {
+        $cmakeArgs += "-DCMAKE_BUILD_TYPE=$Config"
+    }
+    
+    # Force consistent runtime library - use Release runtime for all builds
+    # This prevents conflicts with pre-built libraries like SPIRV-Tools
+    Write-Host "Using Release runtime library (/MD) to avoid conflicts with dependencies" -ForegroundColor Yellow
+    $cmakeArgs += @(
+        "-DCMAKE_CXX_FLAGS=/EHsc /MD",
+        "-DCMAKE_C_FLAGS=/MD",
+        "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL"
+    )
+    
+    # Add debug-specific flags if needed, but keep release runtime
+    if ($Config -eq "Debug") {
+        $cmakeArgs += @(
+            "-DCMAKE_CXX_FLAGS_DEBUG=/Od /Zi /MD",
+            "-DCMAKE_C_FLAGS_DEBUG=/Od /Zi /MD"
+        )
+    }
+    
+    Write-Host "CMake command: cmake $($cmakeArgs -join ' ')" -ForegroundColor Cyan
+    & cmake @cmakeArgs
     
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Configuration failed"
@@ -148,7 +273,18 @@ function Invoke-Build {
     Invoke-Configure
     Write-Host "Building project with $Config configuration..." -ForegroundColor Yellow
     $cores = [Environment]::ProcessorCount
-    cmake --build $BUILD_DIR --config $Config -j $cores
+    
+    # Get generator info to determine build command
+    $genInfo = Get-CMakeGenerator $Generator
+    
+    if ($genInfo.UsesConfig) {
+        # Single-config generators (Ninja, NMake) - config was set during configure
+        cmake --build $BUILD_DIR -j $cores
+    } else {
+        # Multi-config generators (Visual Studio) - specify config during build
+        cmake --build $BUILD_DIR --config $Config -j $cores
+    }
+    
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Build failed"
         exit 1
@@ -242,7 +378,7 @@ function Invoke-RunGpuCulling {
 function Invoke-RunDeferred {
     Invoke-Build
     Write-Host "Running Deferred Rendering example..." -ForegroundColor Yellow
-    $exePath = Join-Path $BUILD_DIR "src\examples\mesh\$Config\Deferred.exe"
+    $exePath = Join-Path $BUILD_DIR "src\examples\mesh\Deferred.exe"#"src\examples\mesh\$Config\Deferred.exe"
     if (Test-Path $exePath) {
         & $exePath
     } else {
