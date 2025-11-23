@@ -147,7 +147,7 @@ int main(int argc, char** argv) {
 
       const auto exePath = utils::getExecutablePath();
       const auto modelDir = exePath.parent_path() / "resources/models/";
-      scene = gltfLoader.load((modelDir / "accident_v02.glb").string(), pool,
+      scene = gltfLoader.load((modelDir / "Bistro.glb").string(), pool,
                               gltfTextureDataLoadedCB);
       std::cout << "Loaded GLTF model" << (modelDir / "Bistro.glb").string() << std::endl;
       gltfLoader.convertModel2SingleBuffer(context, cmdMgr, cmdBuffer, *scene.get(),

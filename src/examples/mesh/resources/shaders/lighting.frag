@@ -104,7 +104,7 @@ float PCF(vec4 clipSpaceCoordWrtLight) {
 }
 
 void main() {
-  float depth = texture(gBufferDepth, fragTexCoord).r;
+  // float depth = texture(gBufferDepth, fragTexCoord).r;
   vec4 worldPos = texture(gBufferPosition, fragTexCoord);
 
   vec3 basecolor = texture(gBufferBaseColor, fragTexCoord).rgb;
@@ -115,14 +115,14 @@ void main() {
     return;
   }
 
-  vec3 camPos = cameraData.viewInv[3].xyz;
-  vec3 V = normalize(camPos - worldPos.xyz);
-
   vec2 gbufferSpecularData = texture(gBufferSpecular, fragTexCoord).rg;
   float metallic = gbufferSpecularData.r;
   float roughness = gbufferSpecularData.g;
   vec4 gbufferNormalData = texture(gBufferWorldNormal, fragTexCoord);
   vec3 N = normalize(gbufferNormalData.xyz);
+
+  vec3 camPos = cameraData.viewInv[3].xyz;
+  vec3 V = normalize(camPos - worldPos.xyz);
 
   vec3 F0 = vec3(0.04);
   F0 = mix(F0, basecolor, metallic);
@@ -158,9 +158,10 @@ void main() {
   float spotAttenuation =
       smoothstep(lightData.outerConeAngle, lightData.innerConeAngle, cosTheta);
   vec3 lightIntensity =
-      spotAttenuation * attenuation * lightData.color.rgb;
+      spotAttenuation *1.0 /* * attenuation  */* lightData.color.rgb;
 
   // Final light contribution
+
   vec3 finalColor = (NdotL * (lightIntensity) * (diffuse + specular)) + ambient;
 
   float ao = texture(ambientOcclusion, fragTexCoord).r;

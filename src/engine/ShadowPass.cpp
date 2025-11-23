@@ -126,7 +126,7 @@ void ShadowPass::render(VkCommandBuffer cmdBuf, int frameId,
       .x = 0.0f,
       .y = static_cast<float>(_depthTexture->vkExtents().height),
       .width = static_cast<float>(_depthTexture->vkExtents().width),
-      .height = static_cast<float>(_depthTexture->vkExtents().height),
+      .height = -static_cast<float>(_depthTexture->vkExtents().height),
       .minDepth = 0.0f,
       .maxDepth = 1.0f,
   };

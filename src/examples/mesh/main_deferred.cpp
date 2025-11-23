@@ -60,6 +60,7 @@ int main(int argc, char** argv) {
       windowHandle, validationLayers, instExtension, deviceExtension,
       VkQueueFlags(VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT));
 
+  // init swapchain
   const VkExtent2D extents =
       context.physicalDevice().surfaceCapabilities().minImageExtent;
   const VkFormat swapchainFormat = VK_FORMAT_B8G8R8A8_UNORM;
@@ -122,6 +123,9 @@ int main(int argc, char** argv) {
   whzengine::ShadowPass shadowPass;
   shadowPass.init(&context);
 
+  // whzengine::NoisePass noisePass;
+  // noisePass.init(&context);
+
   whzengine::HierarchicalDepthBufferPass hierarchicalDepthBufferPass;
   hierarchicalDepthBufferPass.init(&context, gBuffer.depthTexture());
 
@@ -132,11 +136,11 @@ int main(int argc, char** argv) {
   fullscreenPass.init(&context, {swapchainFormat});
 
   whzengine::Light light;
-  light.setPos(glm::vec3(-1300.f, -250.f, -200.f));
-  light.setAmbientColor(glm::vec3(1.0f, 1.0f, 1.0f));
+  light.setPos(glm::vec3(-1300.f, -250.f, -500.f));
+  light.setAmbientColor(glm::vec3(0.01f, 0.1f, 0.2f));
   light.setColor(glm::vec3(1.0f, 1.0f, 1.0f));
   light.initCam();
-  light.cam.setEulerAngles(glm::vec3(90, 0, 0));
+  light.cam.setEulerAngles(glm::vec3(0, 90, 0));
   light.recalculateVP();
 
   UniformTransforms lightCamTransform = {.model = glm::mat4(1.0f),
@@ -146,12 +150,18 @@ int main(int argc, char** argv) {
   whzengine::LightingPass lightingPass;
   lightingPass.init(&context, gBuffer.normalTexture(), gBuffer.specularTexture(),
                     gBuffer.baseColorTexture(), gBuffer.positionTexture(),
-                    gBuffer.depthTexture(), ssaoPass.ssaoTexture(),
-                    shadowPass.shadowDepthTexture());
+                    hierarchicalDepthBufferPass.hierarchicalDepthTexture(),
+                    ssaoPass.ssaoTexture(), shadowPass.shadowDepthTexture());
 
-  // fullscreenPass.pipeline()->bindResource(0, 0, 0, {&textureToDisplay, 1},
-  // samplers[0]);
-  // TODO: maybe implement more passes later on
+  // whzengine::SSRIntersectPass ssrPass;
+  // ssrPass.init(&context, &camera, gBuffer.normalTexture(), gBuffer.specularTexture(),
+  //              lightingPass.texture(), gBuffer.positionTexture(),
+  //              gBuffer.depthTexture(), ssaoPass.ssaoTexture(),
+  //              shadowPass.shadowDepthTexture());
+
+  auto textureToDisplay = lightingPass.texture();
+  fullscreenPass.pipeline()->bindResource(0, 0, 0, {&textureToDisplay, 1}, samplers[0]);
+
   std::shared_ptr<whzcore::Pipeline> deferredPipeline = gBuffer.pipeline();
   std::shared_ptr<whzcore::Pipeline> shadowPipeline = shadowPass.pipeline();
 
@@ -190,6 +200,7 @@ int main(int argc, char** argv) {
     dataUploader.queueTextureUploadTasks(std::move(t));
   };
 
+  // load model
   whzengine::GLTFLoader gltfLoader;
   {
     const auto cmdBuffer = cmdMgr.getCmdBufferToBegin();
@@ -219,8 +230,11 @@ int main(int argc, char** argv) {
     cmdMgr.waitForCompletion();
   }
 
+  // init pipeline
   cullingPass.init(&context, &camera, *scene.get(), buffers[3]);
   cullingPass.upload(cmdMgr);
+
+  // noisePass.upload(cmdMgr);
 
   deferredPipeline->bindResource(CAMERA_SET, BINDING_0, 0, camBuffer.buffer(0), 0,
                                  sizeof(UniformTransforms),
@@ -238,13 +252,13 @@ int main(int argc, char** argv) {
                                  {textures.begin(), textures.end()});
   deferredPipeline->bindResource(SAMPLER_SET, BINDING_0, 0, {samplers.begin(), 1});
 
-  shadowPipeline->bindResource(CAMERA_SET, BINDING_0, 0, camBuffer.buffer(0), 0,
+  shadowPipeline->bindResource(CAMERA_SET, BINDING_0, 0, lightCamBuffer.buffer(0), 0,
                                sizeof(UniformTransforms),
                                VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-  shadowPipeline->bindResource(CAMERA_SET, BINDING_0, 1, camBuffer.buffer(0), 0,
+  shadowPipeline->bindResource(CAMERA_SET, BINDING_0, 1, lightCamBuffer.buffer(1), 0,
                                sizeof(UniformTransforms),
                                VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-  shadowPipeline->bindResource(CAMERA_SET, BINDING_0, 2, camBuffer.buffer(0), 0,
+  shadowPipeline->bindResource(CAMERA_SET, BINDING_0, 2, lightCamBuffer.buffer(2), 0,
                                sizeof(UniformTransforms),
                                VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
   shadowPipeline->bindResource(STORAGE_BUFFER_SET, BINDING_0, 0,
@@ -265,6 +279,9 @@ int main(int argc, char** argv) {
   dataUploader.startProcessing();
   pool.unpause();
   gltfLoader.waitforLoaded();
+
+  // start window loop
+  static int displayMode = 4;
   while (!glfwWindowShouldClose(window)) {
     const auto now = glfwGetTime();
     const auto delta = now - time;
@@ -280,6 +297,8 @@ int main(int argc, char** argv) {
       camera.setNotDirty();
     }
 
+    camBuffer.buffer()->copyDataToBuffer(&transform, sizeof(UniformTransforms));
+
     if (light.cam.isDirty()) {
       lightCamTransform.view = light.cam.viewMatrix();
       lightCamTransform.projection = light.cam.projectionMatrix();
@@ -287,9 +306,7 @@ int main(int argc, char** argv) {
     lightCamBuffer.buffer()->copyDataToBuffer(&lightCamTransform,
                                               sizeof(UniformTransforms));
 
-    // camBuffer.buffer()->copyDataToBuffer(&transform, sizeof(UniformTransforms));
     cmdMgr.waitForCompletion();
-
     const auto texture = context.swapchain()->acquireImage();
     const auto index = context.swapchain()->currentImageIdx();
 
@@ -298,8 +315,8 @@ int main(int argc, char** argv) {
     cullingPass.cull(commandBuffer, index);
     cullingPass.addBarrierForCulledBuffers(
         commandBuffer, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
-        context.physicalDevice().computeFamilyIndex().value(),
-        context.physicalDevice().computeFamilyIndex().value());
+        context.physicalDevice().graphicsFamilyIndex().value(),
+        context.physicalDevice().graphicsFamilyIndex().value());
 
     gBuffer.render(commandBuffer, index,
                    {
@@ -323,12 +340,15 @@ int main(int argc, char** argv) {
                       sizeof(whzengine::IndirectDrawAndMeshData));
     light.cam.setNotDirty();
 
-    hierarchicalDepthBufferPass.generateHierarchicalDepthBuffer(commandBuffer);
+    // noisePass.generateNoise(commandBuffer);
+    // hierarchicalDepthBufferPass.generateHierarchicalDepthBuffer(commandBuffer);
 
     ssaoPass.run(commandBuffer);
 
     lightingPass.render(commandBuffer, index, light, camera.viewMatrix(),
                         camera.projectionMatrix());
+
+    // ssrPass.run(commandBuffer);
 
     fullscreenPass.render(commandBuffer, index, false);
     cmdMgr.endCmdBuffer(commandBuffer);
@@ -345,6 +365,36 @@ int main(int argc, char** argv) {
 
     camBuffer.nextBuffer();
     lightCamBuffer.nextBuffer();
+
+    // Handle input (add this after glfwPollEvents())
+    static bool keyPressed = false;
+    if (glfwGetKey(window, GLFW_KEY_R) == GLFW_PRESS && !keyPressed) {
+      displayMode = (displayMode + 1) % 4;  // cycle through 4 modes
+      keyPressed = true;
+
+      std::shared_ptr<whzcore::Texture> textureToDisplay;
+      switch (displayMode) {
+        case 0:
+          textureToDisplay = gBuffer.normalTexture();
+          break;
+        case 1:
+          textureToDisplay = gBuffer.baseColorTexture();
+          break;
+        case 2:
+          textureToDisplay = gBuffer.specularTexture();
+          break;
+        case 3:
+          textureToDisplay = gBuffer.positionTexture();
+          break;
+        case 4:
+          textureToDisplay = lightingPass.texture();
+          break;
+      }
+      fullscreenPass.pipeline()->bindResource(0, 0, 0, {&textureToDisplay, 1},
+                                              samplers[0]);
+    } else if (glfwGetKey(window, GLFW_KEY_R) == GLFW_RELEASE) {
+      keyPressed = false;
+    }
   }
 
   vkDeviceWaitIdle(context.device());

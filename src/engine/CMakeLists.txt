@@ -8,7 +8,7 @@ add_library(${PROJECT_NAME} ${sources})
 target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../)
 target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_20)
 set_target_properties(${PROJECT_NAME} PROPERTIES CXX_STANDARD 20)
-target_link_libraries(${PROJECT_NAME} PRIVATE fastgltf meshoptimizer)
+target_link_libraries(${PROJECT_NAME} PRIVATE whazabi_core fastgltf meshoptimizer)
 
 if(WIN_MANAGER STREQUAL "Win32")
   target_compile_definitions(${PROJECT_NAME} PUBLIC USE_WIN32)

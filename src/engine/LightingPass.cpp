@@ -213,7 +213,7 @@ void LightingPass::render(VkCommandBuffer cmdBuf, uint32_t index, const Light& d
       .x = 0.0f,
       .y = static_cast<float>(_height),
       .width = static_cast<float>(_width),
-      .height = static_cast<float>(_height),
+      .height = -static_cast<float>(_height),
       .minDepth = 0.0f,
       .maxDepth = 1.0f,
   };

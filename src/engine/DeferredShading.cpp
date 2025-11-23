@@ -124,10 +124,12 @@ void DeferredShading::init(whzcore::Context* context, uint32_t width, uint32_t h
   _pipeline = context->createGraphicsPipeline(gDesc, _renderPass->vkRenderPass(),
                                               "Deferred pipeline");
 
-  _pipeline->allocateDescriptors({{.set = CAMERA_SET, .count = 3},
-                                  {.set = TEXTURES_SET, .count = 1},
-                                  {.set = SAMPLER_SET, .count = 1},
-                                  {.set = STORAGE_BUFFER_SET, .count = 1}});
+  _pipeline->allocateDescriptors({
+      {.set = CAMERA_SET, .count = 3},
+      {.set = TEXTURES_SET, .count = 1},
+      {.set = SAMPLER_SET, .count = 1},
+      {.set = STORAGE_BUFFER_SET, .count = 1},
+  });
 }
 
 void DeferredShading::render(VkCommandBuffer cmdBuffer, int frameId,
@@ -162,7 +164,7 @@ void DeferredShading::render(VkCommandBuffer cmdBuffer, int frameId,
       .x = 0.0f,
       .y = static_cast<float>(_baseColorTexture->vkExtents().height),
       .width = static_cast<float>(_baseColorTexture->vkExtents().width),
-      .height = static_cast<float>(_baseColorTexture->vkExtents().height),
+      .height = -static_cast<float>(_baseColorTexture->vkExtents().height),
       .minDepth = 0.0f,
       .maxDepth = 1.0f};
 
