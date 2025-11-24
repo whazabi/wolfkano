@@ -18,7 +18,7 @@ class SSAOPass {
   void init(whzcore::Context* ctx, std::shared_ptr<whzcore::Texture> depthTexture);
   void run(VkCommandBuffer cmdBuffer);
 
-  std::shared_ptr<whzcore::Texture> ssaoTexture() const { return _outSSAOTexture; }
+  std::shared_ptr<whzcore::Texture> texture() const { return _outSSAOTexture; }
 
  private:
   whzcore::Context* _context = nullptr;

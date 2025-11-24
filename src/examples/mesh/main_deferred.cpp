@@ -146,17 +146,15 @@ int main(int argc, char** argv) {
   UniformTransforms lightCamTransform = {.model = glm::mat4(1.0f),
                                          .view = light.cam.viewMatrix(),
                                          .projection = light.cam.projectionMatrix()};
-
   whzengine::LightingPass lightingPass;
   lightingPass.init(&context, gBuffer.normalTexture(), gBuffer.specularTexture(),
                     gBuffer.baseColorTexture(), gBuffer.positionTexture(),
-                    hierarchicalDepthBufferPass.hierarchicalDepthTexture(),
-                    ssaoPass.ssaoTexture(), shadowPass.shadowDepthTexture());
+                    gBuffer.depthTexture(), ssaoPass.texture(), shadowPass.texture());
 
   // whzengine::SSRIntersectPass ssrPass;
   // ssrPass.init(&context, &camera, gBuffer.normalTexture(), gBuffer.specularTexture(),
   //              lightingPass.texture(), gBuffer.positionTexture(),
-  //              gBuffer.depthTexture(), ssaoPass.ssaoTexture(),
+  //              gBuffer.depthTexture(), ssaoPass.texture(),
   //              shadowPass.shadowDepthTexture());
 
   auto textureToDisplay = lightingPass.texture();
@@ -281,7 +279,6 @@ int main(int argc, char** argv) {
   gltfLoader.waitforLoaded();
 
   // start window loop
-  static int displayMode = 4;
   while (!glfwWindowShouldClose(window)) {
     const auto now = glfwGetTime();
     const auto delta = now - time;
@@ -365,36 +362,6 @@ int main(int argc, char** argv) {
 
     camBuffer.nextBuffer();
     lightCamBuffer.nextBuffer();
-
-    // Handle input (add this after glfwPollEvents())
-    static bool keyPressed = false;
-    if (glfwGetKey(window, GLFW_KEY_R) == GLFW_PRESS && !keyPressed) {
-      displayMode = (displayMode + 1) % 4;  // cycle through 4 modes
-      keyPressed = true;
-
-      std::shared_ptr<whzcore::Texture> textureToDisplay;
-      switch (displayMode) {
-        case 0:
-          textureToDisplay = gBuffer.normalTexture();
-          break;
-        case 1:
-          textureToDisplay = gBuffer.baseColorTexture();
-          break;
-        case 2:
-          textureToDisplay = gBuffer.specularTexture();
-          break;
-        case 3:
-          textureToDisplay = gBuffer.positionTexture();
-          break;
-        case 4:
-          textureToDisplay = lightingPass.texture();
-          break;
-      }
-      fullscreenPass.pipeline()->bindResource(0, 0, 0, {&textureToDisplay, 1},
-                                              samplers[0]);
-    } else if (glfwGetKey(window, GLFW_KEY_R) == GLFW_RELEASE) {
-      keyPressed = false;
-    }
   }
 
   vkDeviceWaitIdle(context.device());

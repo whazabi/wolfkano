@@ -26,7 +26,7 @@ class ShadowPass {
 
   std::shared_ptr<whzcore::Pipeline> pipeline() const { return _pipeline; }
 
-  std::shared_ptr<whzcore::Texture> shadowDepthTexture() const { return _depthTexture; }
+  std::shared_ptr<whzcore::Texture> texture() const { return _depthTexture; }
 
  private:
   void initTextures(whzcore::Context* ctx);
