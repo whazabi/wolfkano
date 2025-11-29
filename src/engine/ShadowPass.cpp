@@ -93,7 +93,7 @@ void ShadowPass::init(whzcore::Context* ctx) {
                                                "ShadowMap pipeline");
 
   _pipeline->allocateDescriptors({
-      {.set = CAMERA_SET, .count = 3},
+      {.set = CAMERA_SET, .count = _context->swapchain()->imageCount()},
       {.set = TEXTURES_SET, .count = 1},
       {.set = SAMPLER_SET, .count = 1},
       {.set = STORAGE_BUFFER_SET, .count = 1},

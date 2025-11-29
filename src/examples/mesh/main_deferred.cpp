@@ -138,7 +138,7 @@ int main(int argc, char** argv) {
   whzengine::Light light;
   light.setPos(glm::vec3(-1300.f, -250.f, -500.f));
   light.setAmbientColor(glm::vec3(0.05f, 0.2f, 0.4f));
-  light.setColor(glm::vec3(1.0f, 1.0f, 1.0f));
+  light.setColor(glm::vec3(5.0f, 5.0f, 5.0f));
   light.initCam();
   light.cam.setEulerAngles(glm::vec3(0, 90, 0));
   light.recalculateVP();

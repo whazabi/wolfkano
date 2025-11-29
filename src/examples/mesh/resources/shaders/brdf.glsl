@@ -10,10 +10,9 @@ vec3 fresnelSchlick(float cosTheta, vec3 F0) {
 // GGX/Trowbridge-Reitz
 // Determines the distribution of microfacets on the surface.
 // It models how rough or smooth a surface appears.
-float distributionGGX(vec3 N, vec3 H, float roughness) {
+float distributionGGX(float NdotH, float roughness) {
   float a = roughness * roughness;
   float a2 = a * a;
-  float NdotH = max(dot(N, H), 0.0);
   float NdotH2 = NdotH * NdotH;
 
   float nom = a2;
@@ -29,15 +28,10 @@ float geometrySchlickGGX(float NdotV, float roughness) {
   float r = (roughness + 1.0) * 0.5;
   float r2 = r * r;
 
-  float nom = NdotV;
-  float denom = NdotV * (1.0 - r2) + r2;
-
-  return nom / denom;
+  return NdotV / (NdotV * (1.0 - r2) + r2);
 }
 
-float geometrySmith(vec3 N, vec3 V, vec3 L, float roughness) {
-  float NdotV = max(dot(N, V), 0.0);
-  float NdotL = max(dot(N, L), 0.0);
+float geometrySmith(float NdotV, float NdotL, float roughness) {
   float ggx2 = geometrySchlickGGX(NdotV, roughness);
   float ggx1 = geometrySchlickGGX(NdotL, roughness);
 
