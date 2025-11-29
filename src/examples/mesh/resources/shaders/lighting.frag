@@ -81,13 +81,20 @@ float computeShadow(vec4 clipSpaceCoordWrtLight) {
 }
 
 float PCF(vec4 clipSpaceCoordWrtLight) {
-  vec2 texCoord = clipSpaceCoordWrtLight.xy / clipSpaceCoordWrtLight.w;
+  // Check if fragment is within light's viewing frustum first
+  vec3 ndcCoord = clipSpaceCoordWrtLight.xyz / clipSpaceCoordWrtLight.w;
+  
+  // If outside the light's frustum, no shadow
+  if (ndcCoord.x < -1.0 || ndcCoord.x > 1.0 || 
+      ndcCoord.y < -1.0 || ndcCoord.y > 1.0 || 
+      ndcCoord.z < 0.0 || ndcCoord.z > 1.0 ||
+      clipSpaceCoordWrtLight.w <= 0.0) {
+    return 1.0; // No shadow - fully lit
+  }
+
+  vec2 texCoord = ndcCoord.xy;
   texCoord = texCoord * .5 + .5;
   texCoord.y = 1.0 - texCoord.y;
-  if (texCoord.x > 1.0 || texCoord.y > 1.0 || texCoord.x < 0.0 ||
-      texCoord.y < 0.0) {
-    return 1.0;
-  }
 
   vec2 texSize = textureSize(shadowMap, 0);
 
