@@ -123,12 +123,6 @@ int main(int argc, char** argv) {
   whzengine::ShadowPass shadowPass;
   shadowPass.init(&context);
 
-  // whzengine::NoisePass noisePass;
-  // noisePass.init(&context);
-
-  whzengine::HierarchicalDepthBufferPass hierarchicalDepthBufferPass;
-  hierarchicalDepthBufferPass.init(&context, gBuffer.depthTexture());
-
   whzengine::SSAOPass ssaoPass;
   ssaoPass.init(&context, gBuffer.depthTexture());
 
@@ -150,12 +144,6 @@ int main(int argc, char** argv) {
   lightingPass.init(&context, gBuffer.normalTexture(), gBuffer.specularTexture(),
                     gBuffer.baseColorTexture(), gBuffer.positionTexture(),
                     gBuffer.depthTexture(), ssaoPass.texture(), shadowPass.texture());
-
-  // whzengine::SSRIntersectPass ssrPass;
-  // ssrPass.init(&context, &camera, gBuffer.normalTexture(), gBuffer.specularTexture(),
-  //              lightingPass.texture(), gBuffer.positionTexture(),
-  //              gBuffer.depthTexture(), ssaoPass.texture(),
-  //              shadowPass.shadowDepthTexture());
 
   auto textureToDisplay = lightingPass.texture();
   fullscreenPass.pipeline()->bindResource(0, 0, 0, {&textureToDisplay, 1}, samplers[0]);
@@ -328,15 +316,10 @@ int main(int argc, char** argv) {
                       sizeof(whzengine::IndirectDrawAndMeshData));
     light.cam.setNotDirty();
 
-    // noisePass.generateNoise(commandBuffer);
-    // hierarchicalDepthBufferPass.generateHierarchicalDepthBuffer(commandBuffer);
-
     ssaoPass.run(commandBuffer);
 
     lightingPass.render(commandBuffer, index, light, camera.viewMatrix(),
                         camera.projectionMatrix());
-
-    // ssrPass.run(commandBuffer);
 
     fullscreenPass.render(commandBuffer, index, false);
     cmdMgr.endCmdBuffer(commandBuffer);

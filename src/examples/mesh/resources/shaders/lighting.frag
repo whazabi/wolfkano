@@ -167,19 +167,18 @@ void main() {
 
   // Final light contribution
 
-  vec3 finalColor = (NdotL * (lightIntensity) * (diffuse + specular)) + ambient;
+  vec3 direct = (NdotL * (lightIntensity) * (diffuse + specular));
 
   float ao = texture(ambientOcclusion, fragTexCoord).r;
-  finalColor *= ao;
-
-  outColor = vec4(finalColor, 1.0);
 
   vec4 clipSpaceCoordWrtLight = lightData.VP * vec4(worldPos.xyz, 1.0f);
   float vis = PCF(clipSpaceCoordWrtLight);
 
   if (vis <= .001) {
-    vis = .3;
+    vis = 0.0;
   }
 
-  outColor.xyz *= vis;
+  vec3 finalColor = direct * vis + ambient;
+
+  outColor = vec4(finalColor*ao, 1.0);
 }
