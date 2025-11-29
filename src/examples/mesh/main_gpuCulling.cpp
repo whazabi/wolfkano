@@ -249,18 +249,16 @@ int main(int argc, char** argv) {
   cullingPass.upload(cmdMgr);
   pipeline = context.createGraphicsPipeline(gpDesc, renderPass->vkRenderPass(), "main");
   pipeline->allocateDescriptors({
-      {.set = CAMERA_SET, .count = 3},
+      {.set = CAMERA_SET, .count = framesInFlight},
       {.set = TEXTURES_SET, .count = 1},
       {.set = SAMPLER_SET, .count = 1},
       {.set = STORAGE_BUFFER_SET, .count = 1},
   });
 
-  pipeline->bindResource(CAMERA_SET, BINDING_0, 0, camBuffer.buffer(0), 0,
-                         sizeof(UniformTransforms), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-  pipeline->bindResource(CAMERA_SET, BINDING_0, 1, camBuffer.buffer(1), 0,
-                         sizeof(UniformTransforms), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-  pipeline->bindResource(CAMERA_SET, BINDING_0, 2, camBuffer.buffer(2), 0,
-                         sizeof(UniformTransforms), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+  for (uint32_t i = 0; i < framesInFlight; ++i) {
+    pipeline->bindResource(CAMERA_SET, BINDING_0, i, camBuffer.buffer(i), 0,
+                           sizeof(UniformTransforms), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+  }
   pipeline->bindResource(STORAGE_BUFFER_SET, BINDING_0, 0,
                          {buffers[0], buffers[1], buffers[3], buffers[2]},
                          VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);

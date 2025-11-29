@@ -233,16 +233,11 @@ int main(int argc, char** argv) {
   cullingPass.upload(cmdMgr);
 
   // noisePass.upload(cmdMgr);
-
-  deferredPipeline->bindResource(CAMERA_SET, BINDING_0, 0, camBuffer.buffer(0), 0,
-                                 sizeof(UniformTransforms),
-                                 VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-  deferredPipeline->bindResource(CAMERA_SET, BINDING_0, 1, camBuffer.buffer(1), 0,
-                                 sizeof(UniformTransforms),
-                                 VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-  deferredPipeline->bindResource(CAMERA_SET, BINDING_0, 2, camBuffer.buffer(2), 0,
-                                 sizeof(UniformTransforms),
-                                 VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+  for (uint32_t i = 0; i < framesInFlight; ++i) {
+    deferredPipeline->bindResource(CAMERA_SET, BINDING_0, i, camBuffer.buffer(i), 0,
+                                   sizeof(UniformTransforms),
+                                   VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+  }
   deferredPipeline->bindResource(STORAGE_BUFFER_SET, BINDING_0, 0,
                                  {buffers[0], buffers[1], buffers[3], buffers[2]},
                                  VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
@@ -250,15 +245,11 @@ int main(int argc, char** argv) {
                                  {textures.begin(), textures.end()});
   deferredPipeline->bindResource(SAMPLER_SET, BINDING_0, 0, {samplers.begin(), 1});
 
-  shadowPipeline->bindResource(CAMERA_SET, BINDING_0, 0, lightCamBuffer.buffer(0), 0,
-                               sizeof(UniformTransforms),
-                               VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-  shadowPipeline->bindResource(CAMERA_SET, BINDING_0, 1, lightCamBuffer.buffer(1), 0,
-                               sizeof(UniformTransforms),
-                               VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-  shadowPipeline->bindResource(CAMERA_SET, BINDING_0, 2, lightCamBuffer.buffer(2), 0,
-                               sizeof(UniformTransforms),
-                               VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+  for (uint32_t i = 0; i < framesInFlight; ++i) {
+    shadowPipeline->bindResource(CAMERA_SET, BINDING_0, i, lightCamBuffer.buffer(i), 0,
+                                 sizeof(UniformTransforms),
+                                 VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+  }
   shadowPipeline->bindResource(STORAGE_BUFFER_SET, BINDING_0, 0,
                                {buffers[0], buffers[1], buffers[3], buffers[2]},
                                VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
@@ -312,8 +303,8 @@ int main(int argc, char** argv) {
     cullingPass.cull(commandBuffer, index);
     cullingPass.addBarrierForCulledBuffers(
         commandBuffer, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
-        context.physicalDevice().graphicsFamilyIndex().value(),
-        context.physicalDevice().graphicsFamilyIndex().value());
+        context.physicalDevice().computeFamilyIndex().value(),
+        context.physicalDevice().computeFamilyIndex().value());
 
     gBuffer.render(commandBuffer, index,
                    {

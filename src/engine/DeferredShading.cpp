@@ -125,7 +125,7 @@ void DeferredShading::init(whzcore::Context* context, uint32_t width, uint32_t h
                                               "Deferred pipeline");
 
   _pipeline->allocateDescriptors({
-      {.set = CAMERA_SET, .count = 3},
+      {.set = CAMERA_SET, .count = _context->swapchain()->imageCount()},
       {.set = TEXTURES_SET, .count = 1},
       {.set = SAMPLER_SET, .count = 1},
       {.set = STORAGE_BUFFER_SET, .count = 1},
