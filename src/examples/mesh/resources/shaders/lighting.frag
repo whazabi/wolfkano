@@ -109,50 +109,6 @@ void main() {
 
   vec3 basecolor = texture(gBufferBaseColor, fragTexCoord).rgb;
 
-  // Check if we should draw a red sphere at the light position
-  vec4 lightScreenPos = cameraData.viewProj * vec4(lightData.pos.xyz, 1.0);
-  vec2 lightNDC = lightScreenPos.xy / lightScreenPos.w;
-  vec2 lightScreenCoord = lightNDC * 0.5 + 0.5;
-  lightScreenCoord.y = 1.0 - lightScreenCoord.y; // Flip Y for Vulkan
-  
-  float distanceToLightCenter = length(fragTexCoord - lightScreenCoord);
-  const float lightSphereRadius = 0.02; // Adjust size as needed
-  
-  if (distanceToLightCenter < lightSphereRadius && lightScreenPos.z > 0.0) {
-    // Draw red sphere for light visualization
-    float sphereFactor = smoothstep(lightSphereRadius, lightSphereRadius * 0.8, distanceToLightCenter);
-    outColor = vec4(1.0, 0.0, 0.0, 1.0) * sphereFactor + vec4(basecolor, 1.0) * (1.0 - sphereFactor);
-    return;
-  }
-
-  // Visualize light direction vector as a line
-  vec3 lightDirEnd = lightData.pos.xyz + normalize(-lightData.dir.xyz) * 200.0; // Adjust length as needed
-  vec4 lightDirEndScreen = cameraData.viewProj * vec4(lightDirEnd, 1.0);
-  vec2 lightDirEndNDC = lightDirEndScreen.xy / lightDirEndScreen.w;
-  vec2 lightDirEndScreenCoord = lightDirEndNDC * 0.5 + 0.5;
-  lightDirEndScreenCoord.y = 1.0 - lightDirEndScreenCoord.y;
-  
-  if (lightScreenPos.z > 0.0 && lightDirEndScreen.z > 0.0) {
-    // Calculate distance from current fragment to the line between light pos and direction end
-    vec2 lineDir = normalize(lightDirEndScreenCoord - lightScreenCoord);
-    vec2 toFragment = fragTexCoord - lightScreenCoord;
-    float projLength = dot(toFragment, lineDir);
-    
-    // Only draw if projection is within the line segment
-    if (projLength >= 0.0 && projLength <= length(lightDirEndScreenCoord - lightScreenCoord)) {
-      vec2 projectedPoint = lightScreenCoord + lineDir * projLength;
-      float distanceToLine = length(fragTexCoord - projectedPoint);
-      
-      const float lineThickness = 0.003; // Adjust thickness as needed
-      if (distanceToLine < lineThickness) {
-        // Draw green line for light direction
-        float lineFactor = smoothstep(lineThickness, lineThickness * 0.5, distanceToLine);
-        outColor = vec4(0.0, 1.0, 0.0, 1.0) * lineFactor + vec4(basecolor, 1.0) * (1.0 - lineFactor);
-        return;
-      }
-    }
-  }
-
   if (worldPos.x == 0.0 && worldPos.y == 0.0 && worldPos.z == 0.0 &&
       worldPos.w == 0.0) {
     outColor = vec4(basecolor, 1.0);
@@ -184,9 +140,7 @@ void main() {
 
   vec3 specular = D * G * F / (4.0 * NdotV * NdotL + 0.0001);
 
-  vec3 kS = F;
-  vec3 kD = vec3(1.0) - kS;
-  kD *= 1.0 - metallic;
+  vec3 kD = vec3(1.0) - F;
 
   vec3 diffuse = kD * basecolor / 3.14159265359;
 
