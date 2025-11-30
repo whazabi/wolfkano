@@ -1,7 +1,6 @@
 #pragma once
 
 #include <glslang/Public/ShaderLang.h>
-#include <slang-com-helper.h>
 #include <slang-com-ptr.h>
 #include <slang.h>
 
