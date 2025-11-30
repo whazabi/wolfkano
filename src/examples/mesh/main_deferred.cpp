@@ -14,7 +14,6 @@
 #include "engine/FullScreenPass.h"
 #include "engine/GLFWUtils.h"
 #include "engine/GLTFLoader.h"
-#include "engine/HierarchicalDepthBufferPass.h"
 #include "engine/Light.h"
 #include "engine/LightingPass.h"
 #include "engine/RingBuffer.h"

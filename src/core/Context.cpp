@@ -319,6 +319,28 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
   createMemoryAllocator();
 
   setVkObjectName(_surface, VK_OBJECT_TYPE_SURFACE_KHR, "Surface: " + name);
+
+  // Create Slang GlobalSession for managing shader modules
+  if (slang::createGlobalSession(_slangGlobalSession.writeRef()) == SLANG_FAILED) {
+    std::cerr << "Failed to create Slang GlobalSession" << std::endl;
+    exit(EXIT_FAILURE);
+  }
+
+  slang::SessionDesc sessionDesc = {};
+  slang::TargetDesc targetDesc = {};
+  targetDesc.format = SLANG_SPIRV;
+  targetDesc.profile = _slangGlobalSession->findProfile("spirv_1_5");
+  targetDesc.flags = 0;
+
+  sessionDesc.targets = &targetDesc;
+  sessionDesc.targetCount = 1;
+  sessionDesc.compilerOptionEntryCount = 0;
+
+  if (_slangGlobalSession->createSession(sessionDesc, _slangSession.writeRef()) ==
+      SLANG_FAILED) {
+    std::cerr << "Failed to create Slang Session" << std::endl;
+    exit(EXIT_FAILURE);
+  }
 }
 
 Context::~Context() {
@@ -608,6 +630,12 @@ std::shared_ptr<ShaderModule> Context::createShaderModule(const std::string& fil
                                                           VkShaderStageFlagBits stages,
                                                           const std::string& name) {
   return std::make_shared<ShaderModule>(this, filePath, stages, name);
+}
+
+std::shared_ptr<ShaderModule> Context::createSlangShaderModule(
+    const std::string& filePath, VkShaderStageFlagBits stages, const std::string& name) {
+  return std::make_shared<ShaderModule>(this, this->_slangSession, filePath, stages,
+                                        name);
 }
 
 std::shared_ptr<ShaderModule> Context::createShaderModule(const std::string& filePath,

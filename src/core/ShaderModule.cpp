@@ -63,6 +63,14 @@ ShaderModule::ShaderModule(const Context* ctx, const std::string& filePath,
                            VkShaderStageFlagBits stages, const std::string& name)
     : ShaderModule(ctx, filePath, "main", stages, name) {}
 
+ShaderModule::ShaderModule(const Context* ctx,
+                           Slang::ComPtr<slang::ISession> slangSession,
+                           const std::string& filePath, VkShaderStageFlagBits stages,
+                           const std::string& name)
+    : _context(ctx), _entryPoint("main"), _vkStageFlags(stages) {
+  createShader(slangSession, filePath, _entryPoint, name);
+}
+
 ShaderModule::~ShaderModule() {
   vkDestroyShaderModule(_context->device(), _vkShaderModule, nullptr);
 }
@@ -222,6 +230,65 @@ void ShaderModule::createShader(const std::string& filePath,
   }
 
   createShader(spirv, entryPoint, name);
+}
+
+void ShaderModule::createShader(Slang::ComPtr<slang::ISession> slangSession,
+                                const std::string& filePath,
+                                const std::string& entryPointName,
+                                const std::string& name) {
+  slang::IModule* module = nullptr;
+  {
+    Slang::ComPtr<slang::IBlob> diagnosticBlob;
+    module = slangSession->loadModule(filePath.c_str(), diagnosticBlob.writeRef());
+    if (diagnosticBlob != nullptr) {
+      std::cerr << static_cast<const char*>(diagnosticBlob->getBufferPointer())
+                << std::endl;
+    }
+    if (!module) ASSERT(false, "Failed to load module");
+  }
+
+  Slang::ComPtr<slang::IEntryPoint> entryPoint;
+  module->findEntryPointByName(entryPointName.c_str(), entryPoint.writeRef());
+
+  std::vector<slang::IComponentType*> componentTypes;
+  componentTypes.push_back(module);
+  componentTypes.push_back(entryPoint);
+
+  Slang::ComPtr<slang::IComponentType> program;
+  {
+    Slang::ComPtr<slang::IBlob> diagnosticBlob;
+    SlangResult result = slangSession->createCompositeComponentType(
+        componentTypes.data(), componentTypes.size(), program.writeRef(),
+        diagnosticBlob.writeRef());
+    if (diagnosticBlob != nullptr) {
+      std::cerr << static_cast<const char*>(diagnosticBlob->getBufferPointer())
+                << std::endl;
+    }
+    if (SLANG_FAILED(result)) ASSERT(false, "Failed to create composite component type");
+  }
+
+  Slang::ComPtr<slang::IBlob> spirvCode;
+  {
+    Slang::ComPtr<slang::IBlob> diagnosticBlob;
+    SlangResult result =
+        program->getEntryPointCode(0, 0, spirvCode.writeRef(), diagnosticBlob.writeRef());
+    if (diagnosticBlob != nullptr) {
+      std::cerr << static_cast<const char*>(diagnosticBlob->getBufferPointer())
+                << std::endl;
+    }
+    if (SLANG_FAILED(result)) ASSERT(false, "Failed to get entry point code");
+  }
+
+  const VkShaderModuleCreateInfo createInfo = {
+      .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+      .codeSize = spirvCode->getBufferSize(),
+      .pCode = static_cast<const uint32_t*>(spirvCode->getBufferPointer()),
+  };
+
+  VK_CHECK(
+      vkCreateShaderModule(_context->device(), &createInfo, nullptr, &_vkShaderModule));
+  _context->setVkObjectName(_vkShaderModule, VK_OBJECT_TYPE_SHADER_MODULE,
+                            "Shader Module: " + name);
 }
 
 void ShaderModule::createShader(const std::vector<char>& spirv,

@@ -1,6 +1,9 @@
 #pragma once
 
 #include <glslang/Public/ShaderLang.h>
+#include <slang-com-helper.h>
+#include <slang-com-ptr.h>
+#include <slang.h>
 
 #include <string>
 
@@ -41,6 +44,9 @@ class ShaderModule final {
                         const std::string& name);
   explicit ShaderModule(const Context* ctx, const std::string& filePath,
                         VkShaderStageFlagBits stages, const std::string& name);
+  explicit ShaderModule(const Context* ctx, Slang::ComPtr<slang::ISession> slangSession,
+                        const std::string& filePath, VkShaderStageFlagBits stages,
+                        const std::string& name);
 
   ~ShaderModule();
 
@@ -58,6 +64,9 @@ class ShaderModule final {
 
   void printShader(const std::vector<char>& data);
   void createShader(const std::string& filePath, const std::string& entryPoint,
+                    const std::string& name);
+  void createShader(Slang::ComPtr<slang::ISession> slangSession,
+                    const std::string& filePath, const std::string& entryPoint,
                     const std::string& name);
   void createShader(const std::vector<char>& spirv, const std::string& entryPoint,
                     const std::string& name);

@@ -15,6 +15,9 @@
 #include "ShaderModule.h"
 #include "Swapchain.h"
 #include "Utils.h"
+#include "slang-com-helper.h"
+#include "slang-com-ptr.h"
+#include "slang.h"
 #include "vk_mem_alloc.h"
 
 namespace whzcore {
@@ -96,6 +99,8 @@ class Context final {
 
   VkQueue graphicsQueue(int idx = 0) const { return _gfxQueues[idx]; }
 
+  Slang::ComPtr<slang::ISession> slangSession() const { return _slangSession; }
+
   std::shared_ptr<Buffer> createBuffer(size_t size, VkBufferUsageFlags flags,
                                        VmaMemoryUsage memoryUsage,
                                        const std::string& name = "") const;
@@ -141,6 +146,9 @@ class Context final {
   std::shared_ptr<ShaderModule> createShaderModule(const std::string& filePath,
                                                    VkShaderStageFlagBits stages,
                                                    const std::string& name = "");
+  std::shared_ptr<ShaderModule> createSlangShaderModule(const std::string& filePath,
+                                                        VkShaderStageFlagBits stages,
+                                                        const std::string& name = "");
   std::shared_ptr<ShaderModule> createShaderModule(const std::string& filePath,
                                                    const std::string& entryPoint,
                                                    VkShaderStageFlagBits stages,
@@ -213,6 +221,8 @@ class Context final {
   VkDevice _device = VK_NULL_HANDLE;
   VmaAllocator _allocator = nullptr;
   VkSurfaceKHR _surface = VK_NULL_HANDLE;
+  Slang::ComPtr<slang::IGlobalSession> _slangGlobalSession;
+  Slang::ComPtr<slang::ISession> _slangSession;
 
   VkQueue _presentQueue = VK_NULL_HANDLE;
   std::vector<VkQueue> _gfxQueues;
