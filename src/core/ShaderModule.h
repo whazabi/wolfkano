@@ -1,12 +1,11 @@
 #pragma once
 
 #include <glslang/Public/ShaderLang.h>
-#include <slang-com-ptr.h>
-#include <slang.h>
 
 #include <string>
 
 #include "Context.h"
+#include "SlangInclude.h"
 #include "Utils.h"
 
 namespace whzcore {

@@ -13,12 +13,9 @@
 #include "PhysicalDevice.h"
 #include "Pipeline.h"
 #include "ShaderModule.h"
+#include "SlangInclude.h"
 #include "Swapchain.h"
 #include "Utils.h"
-#include "slang-com-helper.h"
-#include "slang-com-ptr.h"
-#include "slang.h"
-#include "vk_mem_alloc.h"
 
 namespace whzcore {
 
