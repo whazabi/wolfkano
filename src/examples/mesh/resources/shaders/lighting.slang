@@ -149,7 +149,7 @@ float PCF(float4 clipSpaceCoordWrtLight) {
 }
 
 [shader("fragment")]
-float4 fragmentMain(FragmentInput input) : SV_Target {
+float4 main(FragmentInput input) : SV_Target {
     float4 worldPos = gBufferPosition.Sample(texSampler, input.texCoord);
 
     float3 basecolor = gBufferBaseColor.Sample(texSampler, input.texCoord).rgb;
