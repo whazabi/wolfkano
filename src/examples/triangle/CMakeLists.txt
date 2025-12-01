@@ -11,7 +11,7 @@ target_compile_features(${TARGET_NAME} PUBLIC cxx_std_20)
 set_target_properties(${TARGET_NAME} PROPERTIES CMAKE_CXX_STANDARD 20)
 
 target_include_directories(${TARGET_NAME} PRIVATE ${PROJECT_SOURCE_DIR}/../..)
-target_link_libraries(${TARGET_NAME} PUBLIC whazabi_core whazabi_engine glfw imgui ${RequiredVulkanSDKLIBS} )
+target_link_libraries(${TARGET_NAME} PUBLIC whazabi_core whazabi_engine glfw)
 file(COPY resources DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
 
 # Set installation rules for deployment

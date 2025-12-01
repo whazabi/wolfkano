@@ -1,0 +1,21 @@
+{
+    "name": "whazabi-renderer",
+    "version": "0.0.1",
+    "dependencies": [
+        "vulkan",
+        "glslang",
+        "spirv-reflect",
+        "spirv-tools",
+        "volk",
+        "vulkan-memory-allocator",
+        "glm",
+        "glfw3",
+        "stb",
+        "fastgltf",
+        "meshoptimizer",
+        "shader-slang",
+        "imgui",
+        "bshoshany-thread-pool"
+    ],
+    "builtin-baseline": "b1b19307e2d2ec1eefbdb7ea069de7d4bcd31f01"
+}

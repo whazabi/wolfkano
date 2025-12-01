@@ -8,8 +8,21 @@ add_library(${PROJECT_NAME} ${sources})
 message(STATUS "Vulkan DIR: " ${Vulkan_INCLUDE_DIR})
 message(STATUS "Using window manager: ${WIN_MANAGER}")
 
-target_include_directories(${PROJECT_NAME} PRIVATE ${Vulkan_INCLUDE_DIR})
-target_link_libraries(${PROJECT_NAME} INTERFACE volk)
+# Link vcpkg packages
+target_link_libraries(${PROJECT_NAME} PUBLIC
+    Vulkan::Vulkan
+    volk::volk
+    GPUOpen::VulkanMemoryAllocator
+    glm::glm
+    glslang::glslang
+    glslang::glslang-default-resource-limits
+    glslang::SPIRV
+    unofficial::spirv-reflect
+)
+
+# Link shader-slang from vcpkg
+target_link_libraries(${PROJECT_NAME} PUBLIC slang::slang)
+
 if(WIN_MANAGER STREQUAL "Win32")
   target_compile_definitions(${PROJECT_NAME} PUBLIC USE_WIN32)
 elseif(WIN_MANAGER STREQUAL "Wayland")

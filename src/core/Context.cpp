@@ -321,7 +321,7 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
   setVkObjectName(_surface, VK_OBJECT_TYPE_SURFACE_KHR, "Surface: " + name);
 
   // Create Slang GlobalSession for managing shader modules
-  if (slang::createGlobalSession(_slangGlobalSession.writeRef()) == SLANG_FAILED) {
+  if (SLANG_FAILED(slang::createGlobalSession(_slangGlobalSession.writeRef()))) {
     std::cerr << "Failed to create Slang GlobalSession" << std::endl;
     exit(EXIT_FAILURE);
   }
@@ -336,8 +336,8 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
   sessionDesc.targetCount = 1;
   sessionDesc.compilerOptionEntryCount = 0;
 
-  if (_slangGlobalSession->createSession(sessionDesc, _slangSession.writeRef()) ==
-      SLANG_FAILED) {
+  if (SLANG_FAILED(
+          _slangGlobalSession->createSession(sessionDesc, _slangSession.writeRef()))) {
     std::cerr << "Failed to create Slang Session" << std::endl;
     exit(EXIT_FAILURE);
   }

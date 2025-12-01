@@ -16,7 +16,7 @@ foreach(target ${TARGET_NAMES})
         set_target_properties(${target} PROPERTIES CMAKE_CXX_STANDARD 20)
 
         target_include_directories(${target} PRIVATE ${PROJECT_SOURCE_DIR}/../..)
-        target_link_libraries(${target} PUBLIC whazabi_core whazabi_engine glfw imgui ${RequiredVulkanSDKLIBS} )
+        target_link_libraries(${target} PUBLIC whazabi_core whazabi_engine glfw)
 endforeach()
 
 # Copy the resources directory but exclude models subfolder

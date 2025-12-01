@@ -1,106 +1,255 @@
-# Building the whazabi_renderer Repository
+# Building whazabi_renderer
 
-This document provides instructions for building the whazabi_renderer project using the provided Makefile.
+This document provides comprehensive instructions for building the whazabi_renderer project using vcpkg package management.
 
 ## Prerequisites
 
-Before building, ensure you have the following dependencies installed:
+### Windows
 
-- CMake (version 3.11 or higher)
-- Ninja build system
-- C++20 compatible compiler (GCC or Clang)
-- Vulkan SDK (version 1.4.x recommended), tested with version 1.4.321.1
-- GLFW
-- Git
+1. **Visual Studio Build Tools** (with C++ workload) or Visual Studio Community
+2. **vcpkg** package manager
+3. **Git** (for cloning vcpkg)
+4. **CMake** (version 3.20 or higher) 
+5. **Ninja** build system (automatically installed by make.ps1 if missing)
 
-For Ubuntu/Debian systems, install dependencies with:
+### Linux
 
-```bash
-sudo apt-get update
-sudo apt-get install build-essential cmake ninja-build git
+1. **Build tools and system libraries**:
+   ```bash
+   # Ubuntu/Debian
+   sudo apt-get update
+   sudo apt-get install -y build-essential cmake git curl zip unzip tar pkg-config ninja-build
+   sudo apt-get install -y libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+   sudo apt-get install -y libgl1-mesa-dev libglu1-mesa-dev
+   
+   # Fedora/CentOS/RHEL  
+   sudo dnf install -y gcc-c++ cmake git curl zip unzip tar pkgconfig ninja-build
+   sudo dnf install -y libX11-devel libXrandr-devel libXinerama-devel libXcursor-devel libXi-devel
+   sudo dnf install -y mesa-libGL-devel mesa-libGLU-devel
+   
+   # Arch Linux
+   sudo pacman -S --needed base-devel cmake git curl zip unzip tar pkgconf ninja
+   sudo pacman -S --needed libx11 libxrandr libxinerama libxcursor libxi mesa glu
+   ```
+
+2. **Vulkan SDK** (required):
+   ```bash
+   # Ubuntu (add LunarG repository)
+   wget -qO - https://packages.lunarg.com/lunarg-signing-key-pub.asc | sudo apt-key add -
+   sudo wget -qO /etc/apt/sources.list.d/lunarg-vulkan-focal.list https://packages.lunarg.com/vulkan/lunarg-vulkan-focal.list
+   sudo apt update
+   sudo apt install vulkan-sdk
+   
+   # Fedora
+   sudo dnf install vulkan-headers vulkan-loader-devel vulkan-tools vulkan-validation-layers-devel
+   
+   # Arch Linux  
+   sudo pacman -S vulkan-devel vulkan-tools vulkan-validation-layers
+   ```
+
+3. **vcpkg** package manager
+4. **Git** (for cloning vcpkg)
+
+## vcpkg Setup
+
+### Windows
+
+1. **Install vcpkg**:
+   ```powershell
+   git clone https://github.com/Microsoft/vcpkg.git
+   cd vcpkg
+   .\bootstrap-vcpkg.bat
+   .\vcpkg integrate install
+   ```
+
+2. **Set environment variable**:
+   ```powershell
+   # Set permanently in Windows
+   [System.Environment]::SetEnvironmentVariable("VCPKG_ROOT", "C:\path\to\your\vcpkg", "User")
+   ```
+
+### Linux
+
+1. **Install vcpkg**:
+   ```bash
+   git clone https://github.com/Microsoft/vcpkg.git
+   cd vcpkg
+   ./bootstrap-vcpkg.sh
+   ./vcpkg integrate install
+   ```
+
+2. **Set environment variable**:
+   ```bash
+   # Add to your ~/.bashrc, ~/.zshrc, or ~/.profile
+   export VCPKG_ROOT="/path/to/your/vcpkg"
+   
+   # Make permanent:
+   echo 'export VCPKG_ROOT="/path/to/your/vcpkg"' >> ~/.bashrc
+   source ~/.bashrc
+   ```
+
+## Building the Project
+
+### Windows (Using make.ps1 - Recommended)
+
+```powershell
+# Check and install system dependencies
+.\make.ps1 check-deps
+
+# Configure vcpkg and install packages (first time)
+.\make.ps1 vcpkg-config
+
+# Build the project
+.\make.ps1 build
+
+# Run examples
+.\make.ps1 run-mesh
+.\make.ps1 run-triangle
+
+# Complete build from scratch
+.\make.ps1
 ```
 
-For the Vulkan SDK, download and install from [LunarG's website](https://vulkan.lunarg.com/sdk/home).
+Available make.ps1 targets:
+- `check-deps` - Check system dependencies
+- `vcpkg-config` - Configure vcpkg and install packages
+- `configure` - Configure CMake
+- `build` - Build the project  
+- `clean` - Clean build directory
+- `run-mesh`, `run-triangle` - Run examples
+- `help` - Show all available targets
 
-After installing the Vulkan SDK on Linux, set the environment variables by adding these lines to your `.bashrc` or `.zshrc` file:
+### Linux (Using Makefile)
+
 ```bash
-export VULKAN_SDK=/path/to/vulkan/sdk
-export PATH=$VULKAN_SDK/bin:$PATH
-export LD_LIBRARY_PATH=$VULKAN_SDK/lib:$LD_LIBRARY_PATH
+# Check system dependencies and setup vcpkg
+make check-deps
+make vcpkg-setup
+
+# Install distribution-specific dependencies (if needed)
+make install-deps-ubuntu  # or install-deps-fedora, install-deps-arch
+
+# Configure and build
+make configure
+make build
+
+# Run examples
+make run-mesh
+make run-triangle
+
+# Complete build from scratch
+make all
 ```
-Replace `/path/to/vulkan/sdk` with the actual path where you installed the Vulkan SDK (e.g., `/home/$USER/vulkan/1.4.321.1/x86_64`).
 
-## Basic Build Instructions
+Available Makefile targets:
+- `check-deps` - Check system dependencies
+- `vcpkg-setup` - Setup vcpkg if not configured
+- `install-deps-ubuntu/fedora/arch` - Install distribution packages
+- `configure` - Configure CMake with vcpkg
+- `build` - Build the project
+- `clean` - Clean build directory
+- `run-mesh`, `run-triangle` - Run examples
+- `help` - Show all available targets
 
-1. Clone the repository:
+### Manual CMake (Advanced)
+
+#### Windows
+```powershell
+cmake -B build -S . -G Ninja ^
+  -DCMAKE_TOOLCHAIN_FILE="%VCPKG_ROOT%\scripts\buildsystems\vcpkg.cmake" ^
+  -DCMAKE_BUILD_TYPE=Release
+
+cmake --build build -j %NUMBER_OF_PROCESSORS%
+```
+
+#### Linux
+```bash
+cmake -B build -S . -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+  -DCMAKE_BUILD_TYPE=Release
+
+cmake --build build -j$(nproc)
+```
+
+## Dependencies
+
+The project uses **vcpkg** for dependency management. All dependencies are automatically installed during configuration:
+
+- **vulkan** - Vulkan SDK headers and loader
+- **glslang** - Khronos reference compiler for GLSL/HLSL
+- **spirv-reflect** - SPIRV reflection library
+- **spirv-tools** - SPIRV optimizer and tools
+- **volk** - Meta-loader for Vulkan
+- **vulkan-memory-allocator** - AMD's Vulkan Memory Allocator
+- **glm** - OpenGL Mathematics library
+- **glfw3** - Cross-platform windowing library
+- **stb** - Single-file public domain libraries
+- **fastgltf** - Fast glTF 2.0 loader and writer
+- **meshoptimizer** - Mesh optimization library
+- **shader-slang** - Slang shading language compiler
+- **imgui** - Immediate mode GUI library
+- **bshoshany-thread-pool** - Fast C++ thread pool library
+
+All dependencies are managed through vcpkg for better version control and cross-platform consistency.
+
+## Troubleshooting
+
+### Common Issues
+
+- **VCPKG_ROOT not set**: Ensure the VCPKG_ROOT environment variable points to your vcpkg installation
+- **Missing packages**: vcpkg automatically installs required packages during configuration  
+- **Build errors**: Clean build directory: `make clean` (Linux) or `.\make.ps1 clean` (Windows)
+
+### Windows-Specific
+
+- **Visual Studio not found**: Install Visual Studio Build Tools or Visual Studio with C++ workload
+- **Ninja not found**: Run `.\make.ps1 check-deps` to install via winget
+- **Runtime library conflicts**: Build system uses Release runtime (/MD) to avoid conflicts
+
+### Linux-Specific
+
+- **Missing system dependencies**: Run `make install-deps-ubuntu` (or your distribution equivalent)
+- **Vulkan loader not found**: Ensure Vulkan SDK is installed and `libvulkan.so` is in library path
+- **Library path issues**: Build system automatically manages library paths during execution
+- **Permission issues**: Ensure vcpkg directory has proper write permissions
+
+### Library Path Management (Linux)
+
+The Makefile automatically handles library path setup. If manual intervention is needed:
+
+```bash
+# Option 1: Set library path temporarily
+export LD_LIBRARY_PATH="$VCPKG_ROOT/installed/x64-linux/lib:$LD_LIBRARY_PATH"
+
+# Option 2: Copy libraries to executable directory (handled automatically by Makefile)
+cd build/src/examples/mesh
+cp ../../../vcpkg_installed/x64-linux/lib/*.so . 2>/dev/null || true
+```
+
+## Performance Notes
+
+- **Release builds recommended**: Provides significantly better performance (3000+ FPS in mesh example)
+- **Debug builds**: May have reduced performance due to validation layers
+- **Multi-core building**: Automatically uses all available CPU cores
+- **vcpkg integration**: Ensures consistent library versions across platforms
+
+## Getting Started
+
+1. **Clone the repository**:
    ```bash
    git clone https://github.com/whazabi/whazabi_renderer.git
    cd whazabi_renderer
    ```
 
-2. Build the project (debug configuration by default):
+2. **Setup vcpkg** (see vcpkg Setup section above)
+
+3. **Build and run**:
    ```bash
-   make
-   ```
-
-3. Build with release configuration:
-   ```bash
-   make release
-   ```
-
-## Available Make Commands
-
-The Makefile provides several convenient targets:
-
-- `make` or `make all` - Configure and build the project
-- `make configure` - Run the CMake configuration step only
-- `make build` - Build the project with the current configuration
-- `make clean` - Remove the build directory
-- `make rebuild` - Clean and rebuild from scratch
-- `make debug` - Build with Debug configuration
-- `make release` - Build with Release configuration
-- `make install` - Install the built project
-- `make run-triangle` - Build and run the Triangle example
-
-You can also set the configuration explicitly:
-```bash
-make CONFIG=Release build
-```
-
-## Running Examples
-
-After building, you can run the Triangle example with:
-```bash
-make run-triangle
-```
-
-Or run it directly:
-```bash
-./build/src/examples/triangle/Triangle
-```
-
-## Troubleshooting
-
-If you encounter build errors:
-
-1. Ensure your Vulkan SDK is properly installed and in your PATH
-2. Check that all dependencies are installed
-3. Try cleaning and rebuilding:
-   ```bash
-   make rebuild
-   ```
-
-4. If you encounter issues with Google Test during the build process, you may need to disable it:
-   ```bash
-   # Add these options to your CMake configuration
-   -DENABLE_UNIT_TESTS=OFF -DUSE_GOOGLE_TEST=OFF
-   ```
-
-5. For library linking errors related to Vulkan components, ensure that the Vulkan SDK path is correctly set in your environment:
-   ```bash
-   export VULKAN_SDK=/path/to/vulkan/sdk
-   export PATH=$VULKAN_SDK/bin:$PATH
-   export LD_LIBRARY_PATH=$VULKAN_SDK/lib:$LD_LIBRARY_PATH
+   # Windows
+   .\make.ps1
+   
+   # Linux  
+   make all
    ```
 
 For more detailed information about the project structure and features, refer to the README.md file.

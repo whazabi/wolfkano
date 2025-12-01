@@ -19,6 +19,7 @@ function Show-Help {
     Write-Host "  rebuild       - Clean and rebuild from scratch"
     Write-Host "  debug         - Build with Debug configuration"
     Write-Host "  release       - Build with Release configuration"
+    Write-Host "  vcpkg-config  - Configure project with vcpkg (clean configure)"
     Write-Host "  install       - Install the project"
     Write-Host "  run-triangle  - Run the Triangle example"
     Write-Host "  run-mesh      - Run the Mesh example"
@@ -147,18 +148,20 @@ function Get-CMakeGenerator {
         "vs" {
             # Detect Visual Studio version
             $vsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-            $generator = "Visual Studio 17 2022"
+            $generator = "Visual Studio 18 2026"  # Default to 2026 as fallback
             
             if (Test-Path $vsWhere) {
                 $installPath = & $vsWhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
                 if ($installPath -match "\\(\d+)\\") {
                     $majorVersion = $matches[1]
                     switch ($majorVersion) {
+                        "18" { $generator = "Visual Studio 18 2026" }  # VS 2022 Build Tools use v16 generator
                         "17" { $generator = "Visual Studio 17 2022" }
                         "16" { $generator = "Visual Studio 16 2019" }
                         "15" { $generator = "Visual Studio 15 2017" }
-                        default { $generator = "Visual Studio 17 2022" }
+                        default { $generator = "Visual Studio 18 2026" }
                     }
+                    Write-Host "Detected Visual Studio version: $majorVersion -> $generator" -ForegroundColor Yellow
                 }
             }
             
@@ -200,7 +203,20 @@ function Get-CMakeGenerator {
 }
 
 function Invoke-Configure {
-    Write-Host "Configuring build system..." -ForegroundColor Yellow
+    Write-Host "Configuring build system with vcpkg..." -ForegroundColor Green
+    
+    # Check for vcpkg
+    if (-not $env:VCPKG_ROOT) {
+        Write-Error "VCPKG_ROOT environment variable not set. Please set it to your vcpkg installation directory."
+        exit 1
+    }
+    
+    if (-not (Test-Path $env:VCPKG_ROOT)) {
+        Write-Error "vcpkg directory not found at: $env:VCPKG_ROOT"
+        exit 1
+    }
+    
+    Write-Host "Using vcpkg from: $env:VCPKG_ROOT" -ForegroundColor Green
     
     # Check for compilers first
     if (-not (Test-Compiler)) {
@@ -230,8 +246,9 @@ function Invoke-Configure {
     
     Write-Host "Using generator: $($genInfo.Generator)" -ForegroundColor Yellow
     
-    # Build CMake command
-    $cmakeArgs = @("-B", $BUILD_DIR, "-G", $genInfo.Generator)
+    # Build CMake command with vcpkg toolchain
+    $toolchainFile = Join-Path $env:VCPKG_ROOT "scripts\buildsystems\vcpkg.cmake"
+    $cmakeArgs = @("-B", $BUILD_DIR, "-G", $genInfo.Generator, "-DCMAKE_TOOLCHAIN_FILE=$toolchainFile")
     
     # Add platform if needed
     if ($genInfo.Platform) {
@@ -304,6 +321,35 @@ function Invoke-Clean {
 function Invoke-Rebuild {
     Invoke-Clean
     Invoke-Build
+}
+
+function Invoke-VcpkgConfigure {
+    Write-Host "Configuring project with vcpkg (clean configure)..." -ForegroundColor Green
+    
+    # Check for vcpkg
+    if (-not $env:VCPKG_ROOT) {
+        Write-Error "VCPKG_ROOT environment variable not set. Please set it to your vcpkg installation directory."
+        exit 1
+    }
+    
+    if (-not (Test-Path $env:VCPKG_ROOT)) {
+        Write-Error "vcpkg directory not found at: $env:VCPKG_ROOT"
+        exit 1
+    }
+    
+    Write-Host "vcpkg root: $env:VCPKG_ROOT" -ForegroundColor Yellow
+    
+    # Clean build directory if it exists
+    if (Test-Path $BUILD_DIR) {
+        Write-Host "Cleaning existing build directory..." -ForegroundColor Yellow
+        Remove-Item -Recurse -Force $BUILD_DIR
+    }
+    
+    # Force reconfigure
+    Invoke-Configure
+    
+    Write-Host "vcpkg configuration completed successfully!" -ForegroundColor Green
+    Write-Host "To build, run: .\make.ps1 build" -ForegroundColor Cyan
 }
 
 function Invoke-Install {
@@ -411,6 +457,9 @@ switch ($Target.ToLower()) {
     "release" { 
         $Config = "Release"
         Invoke-Build 
+    }
+    "vcpkg-config" { 
+        Invoke-VcpkgConfigure 
     }
     "install" { 
         Invoke-Install 
