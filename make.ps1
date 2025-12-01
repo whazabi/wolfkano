@@ -260,20 +260,22 @@ function Invoke-Configure {
         $cmakeArgs += "-DCMAKE_BUILD_TYPE=$Config"
     }
     
-    # Force consistent runtime library - use Release runtime for all builds
-    # This prevents conflicts with pre-built libraries like SPIRV-Tools
-    Write-Host "Using Release runtime library (/MD) to avoid conflicts with dependencies" -ForegroundColor Yellow
-    $cmakeArgs += @(
-        "-DCMAKE_CXX_FLAGS=/EHsc /MD",
-        "-DCMAKE_C_FLAGS=/MD",
-        "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL"
-    )
-    
-    # Add debug-specific flags if needed, but keep release runtime
+    # Configure runtime library based on build type
     if ($Config -eq "Debug") {
+        Write-Host "Using Debug runtime library (/MDd) for Debug build" -ForegroundColor Yellow
         $cmakeArgs += @(
-            "-DCMAKE_CXX_FLAGS_DEBUG=/Od /Zi /MD",
-            "-DCMAKE_C_FLAGS_DEBUG=/Od /Zi /MD"
+            "-DCMAKE_CXX_FLAGS=/EHsc /MDd",
+            "-DCMAKE_C_FLAGS=/MDd",
+            "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDebugDLL",
+            "-DCMAKE_CXX_FLAGS_DEBUG=/Od /Zi /MDd",
+            "-DCMAKE_C_FLAGS_DEBUG=/Od /Zi /MDd"
+        )
+    } else {
+        Write-Host "Using Release runtime library (/MD) for Release build" -ForegroundColor Yellow
+        $cmakeArgs += @(
+            "-DCMAKE_CXX_FLAGS=/EHsc /MD",
+            "-DCMAKE_C_FLAGS=/MD",
+            "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL"
         )
     }
     

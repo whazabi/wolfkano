@@ -62,11 +62,18 @@ This document provides comprehensive instructions for building the whazabi_rende
    .\vcpkg integrate install
    ```
 
-2. **Set environment variable**:
+2. **Set environment variable** (if vcpkg is not auto-detected):
    ```powershell
-   # Set permanently in Windows
+   # The build system will auto-detect vcpkg from Visual Studio Build Tools
+   # If manual setup is needed, set permanently in Windows:
    [System.Environment]::SetEnvironmentVariable("VCPKG_ROOT", "C:\path\to\your\vcpkg", "User")
    ```
+
+   **Note**: If you have Visual Studio Build Tools installed, vcpkg is typically located at:
+   ```
+   C:\Program Files (x86)\Microsoft Visual Studio\<Version>\BuildTools\VC\vcpkg
+   ```
+   The build system will automatically detect and use this installation.
 
 ### Linux
 
@@ -99,24 +106,38 @@ This document provides comprehensive instructions for building the whazabi_rende
 # Configure vcpkg and install packages (first time)
 .\make.ps1 vcpkg-config
 
-# Build the project
+# Build the project (Release - default)
 .\make.ps1 build
+
+# Build Debug configuration
+.\make.ps1 debug
+
+# Build Release configuration  
+.\make.ps1 release
 
 # Run examples
 .\make.ps1 run-mesh
 .\make.ps1 run-triangle
+.\make.ps1 run-deferred
+.\make.ps1 run-gpu-culling
 
 # Complete build from scratch
 .\make.ps1
 ```
 
 Available make.ps1 targets:
-- `check-deps` - Check system dependencies
-- `vcpkg-config` - Configure vcpkg and install packages
-- `configure` - Configure CMake
-- `build` - Build the project  
+- `configure` - Configure CMake with vcpkg
+- `build` - Build the project (default: Debug)
+- `debug` - Build Debug configuration
+- `release` - Build Release configuration
 - `clean` - Clean build directory
-- `run-mesh`, `run-triangle` - Run examples
+- `rebuild` - Clean and rebuild from scratch
+- `vcpkg-config` - Configure project with vcpkg (clean configure)
+- `run-triangle` - Run the Triangle example
+- `run-mesh` - Run the Mesh example
+- `run-mesh-direct` - Run the MeshDirect example
+- `run-gpu-culling` - Run the GPU Culling example
+- `run-deferred` - Run the Deferred Shading example
 - `help` - Show all available targets
 
 ### Linux (Using Makefile)
@@ -196,15 +217,20 @@ All dependencies are managed through vcpkg for better version control and cross-
 
 ### Common Issues
 
-- **VCPKG_ROOT not set**: Ensure the VCPKG_ROOT environment variable points to your vcpkg installation
+- **VCPKG_ROOT not set**: On Windows, the build system auto-detects vcpkg from Visual Studio Build Tools. On Linux, ensure the VCPKG_ROOT environment variable points to your vcpkg installation
 - **Missing packages**: vcpkg automatically installs required packages during configuration  
 - **Build errors**: Clean build directory: `make clean` (Linux) or `.\make.ps1 clean` (Windows)
+- **Debug vs Release**: Use `.\make.ps1 debug` or `.\make.ps1 release` to build specific configurations
+- **Linking errors**: If you encounter runtime library mismatches, ensure you're using the correct build configuration and clean the build directory
 
 ### Windows-Specific
 
 - **Visual Studio not found**: Install Visual Studio Build Tools or Visual Studio with C++ workload
-- **Ninja not found**: Run `.\make.ps1 check-deps` to install via winget
-- **Runtime library conflicts**: Build system uses Release runtime (/MD) to avoid conflicts
+- **Ninja not found**: The build system will offer to install Ninja via winget if missing
+- **VCPKG_ROOT not set**: The build system automatically detects vcpkg from Visual Studio Build Tools installation. If manual setup is needed, set the environment variable to your vcpkg path
+- **Runtime library issues**: The build system automatically uses the correct runtime library:
+  - Debug builds: `/MDd` (Multi-threaded Debug DLL)
+  - Release builds: `/MD` (Multi-threaded Release DLL)
 
 ### Linux-Specific
 
