@@ -143,9 +143,9 @@ class Context final {
   std::shared_ptr<ShaderModule> createShaderModule(const std::string& filePath,
                                                    VkShaderStageFlagBits stages,
                                                    const std::string& name = "");
-  std::shared_ptr<ShaderModule> createSlangShaderModule(const std::string& filePath,
-                                                        VkShaderStageFlagBits stages,
-                                                        const std::string& name = "");
+  std::shared_ptr<ShaderModule> createSlangShaderModule(
+      const std::string& filePath, VkShaderStageFlagBits stages,
+      const std::string& entryPoint = "");
   std::shared_ptr<ShaderModule> createShaderModule(const std::string& filePath,
                                                    const std::string& entryPoint,
                                                    VkShaderStageFlagBits stages,

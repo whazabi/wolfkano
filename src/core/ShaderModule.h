@@ -44,7 +44,7 @@ class ShaderModule final {
                         VkShaderStageFlagBits stages, const std::string& name);
   explicit ShaderModule(const Context* ctx, Slang::ComPtr<slang::ISession> slangSession,
                         const std::string& filePath, VkShaderStageFlagBits stages,
-                        const std::string& name);
+                        const std::string& entryPoint);
 
   ~ShaderModule();
 

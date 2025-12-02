@@ -89,13 +89,10 @@ void LightingPass::init(whzcore::Context* ctx,
 
   auto resourcesPath = utils::getExecutablePath();
   resourcesPath = resourcesPath.parent_path() / "resources/shaders";
-
-  auto vertex_shader =
-      _context->createSlangShaderModule((resourcesPath / "fullscreen.slang").string(),
-                                        VK_SHADER_STAGE_VERTEX_BIT, "fullscreen vertex");
+  auto vertex_shader = _context->createSlangShaderModule(
+      (resourcesPath / "fullscreen.slang").string(), VK_SHADER_STAGE_VERTEX_BIT, "main");
   auto fragment_shader = _context->createSlangShaderModule(
-      (resourcesPath / "lighting.slang").string(), VK_SHADER_STAGE_FRAGMENT_BIT,
-      "lighting fragment");
+      (resourcesPath / "lighting.slang").string(), VK_SHADER_STAGE_FRAGMENT_BIT, "main");
   const std::vector<whzcore::Pipeline::SetDescriptor> setLayout = {
       {
           .set = GBUFFERDATA_SET,

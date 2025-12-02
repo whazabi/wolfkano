@@ -633,9 +633,10 @@ std::shared_ptr<ShaderModule> Context::createShaderModule(const std::string& fil
 }
 
 std::shared_ptr<ShaderModule> Context::createSlangShaderModule(
-    const std::string& filePath, VkShaderStageFlagBits stages, const std::string& name) {
+    const std::string& filePath, VkShaderStageFlagBits stages,
+    const std::string& entryPoint) {
   return std::make_shared<ShaderModule>(this, this->_slangSession, filePath, stages,
-                                        name);
+                                        entryPoint);
 }
 
 std::shared_ptr<ShaderModule> Context::createShaderModule(const std::string& filePath,

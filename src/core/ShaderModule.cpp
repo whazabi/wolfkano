@@ -66,9 +66,9 @@ ShaderModule::ShaderModule(const Context* ctx, const std::string& filePath,
 ShaderModule::ShaderModule(const Context* ctx,
                            Slang::ComPtr<slang::ISession> slangSession,
                            const std::string& filePath, VkShaderStageFlagBits stages,
-                           const std::string& name)
-    : _context(ctx), _entryPoint("main"), _vkStageFlags(stages) {
-  createShader(slangSession, filePath, _entryPoint, name);
+                           const std::string& entryPoint)
+    : _context(ctx), _entryPoint(entryPoint), _vkStageFlags(stages) {
+  createShader(slangSession, filePath, _entryPoint, entryPoint);
 }
 
 ShaderModule::~ShaderModule() {
