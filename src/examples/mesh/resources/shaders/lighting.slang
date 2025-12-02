@@ -6,13 +6,7 @@ layout(set = 0, binding = 3) Sampler2D gBufferDepth;
 layout(set = 0, binding = 4) Sampler2D gBufferPosition;
 layout(set = 0, binding = 5) Sampler2D ambientOcclusion;
 
-// #define USESAMPLERFORSHADOW // To Enable it, enable also in LightingPass.cpp
-
-#if defined(USESAMPLERFORSHADOW)
-layout(set = 0, binding = 6) Sampler2D shadowMap;
-#else
 layout(set = 0, binding = 6) Sampler2DShadow shadowMap;
-#endif
 
 // Uniform buffer structs
 struct Transforms {
@@ -105,12 +99,7 @@ float computeShadow(float4 clipSpaceCoordWrtLight) {
     const float depthBias = 0.00000015;
     zeroToOneCoordWrtLight.z = zeroToOneCoordWrtLight.z - depthBias;
 
-#if defined(USESAMPLERFORSHADOW)
-    float depthFromShadowMap = shadowMap.Sample(zeroToOneCoordWrtLight.xy).x;
-    return step(zeroToOneCoordWrtLight.z, depthFromShadowMap);
-#else
     return shadowMap.SampleCmp(zeroToOneCoordWrtLight.xy, zeroToOneCoordWrtLight.z);
-#endif
 }
 
 float PCF(float4 clipSpaceCoordWrtLight) {

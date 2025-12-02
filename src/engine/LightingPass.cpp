@@ -172,10 +172,8 @@ void LightingPass::init(whzcore::Context* ctx,
   _pipeline->bindResource(GBUFFERDATA_SET, BINDING_AMBIENTOCCLUSION, 0, _ambientOcclusion,
                           _sampler);
 
-  const bool useSampler2DForShadows = false;
-
   _pipeline->bindResource(GBUFFERDATA_SET, BINDING_SHADOWDEPTH, 0, _shadowDepth,
-                          useSampler2DForShadows ? _sampler : _samplerShadowMap);
+                          _samplerShadowMap);
   _pipeline->bindResource(TRANSFORM_LIGHT_DATA_SET, BINDING_TRANSFORM, 0, _camBuffer, 0,
                           sizeof(Transforms), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
   _pipeline->bindResource(TRANSFORM_LIGHT_DATA_SET, BINDING_LIGHT, 0, _lightBuffer, 0,
