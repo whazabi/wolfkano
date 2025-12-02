@@ -1,21 +1,18 @@
 // Texture bindings
-Texture2D gBufferWorldNormal : register(t0);
-Texture2D gBufferSpecular : register(t1);
-Texture2D gBufferBaseColor : register(t2);
-Texture2D gBufferDepth : register(t3);
-Texture2D gBufferPosition : register(t4);
-Texture2D ambientOcclusion : register(t5);
+layout(set = 0, binding = 0) Sampler2D gBufferWorldNormal;
+layout(set = 0, binding = 1) Sampler2D gBufferSpecular;
+layout(set = 0, binding = 2) Sampler2D gBufferBaseColor;
+layout(set = 0, binding = 3) Sampler2D gBufferDepth;
+layout(set = 0, binding = 4) Sampler2D gBufferPosition;
+layout(set = 0, binding = 5) Sampler2D ambientOcclusion;
 
 // #define USESAMPLERFORSHADOW // To Enable it, enable also in LightingPass.cpp
 
 #if defined(USESAMPLERFORSHADOW)
-Texture2D shadowMap : register(t6);
+layout(set = 0, binding = 6) Sampler2D shadowMap;
 #else
-Texture2D<float> shadowMap : register(t6);
+layout(set = 0, binding = 6) Sampler2DShadow shadowMap;
 #endif
-
-SamplerState texSampler : register(s0);
-SamplerComparisonState shadowSampler : register(s1);
 
 // Uniform buffer structs
 struct Transforms {
@@ -34,11 +31,10 @@ struct Lights {
     float outerConeAngle;
 };
 
-ConstantBuffer<Transforms> cameraData : register(b0);
-ConstantBuffer<Lights> lightData : register(b1);
+layout(set = 1, binding = 0) ConstantBuffer<Transforms> cameraData;
+layout(set = 1, binding = 1) ConstantBuffer<Lights> lightData;
 
 struct FragmentInput {
-    float4 position : SV_Position;
     float2 texCoord : TEXCOORD0;
 };
 
@@ -83,7 +79,7 @@ float geometrySmith(float NdotV, float NdotL, float roughness) {
 float3 generateWorldPositionFromDepth(float2 texturePos, float depth) {
     texturePos.y = 1.0f - texturePos.y;
     float4 ndc = float4((texturePos * 2.0) - 1.0, depth, 1.0);
-    float4 worldPosition = mul(cameraData.viewProjInv, ndc);
+    float4 worldPosition = mul(ndc, cameraData.viewProjInv);
     worldPosition /= worldPosition.w;
     return worldPosition.xyz;
 }
@@ -110,10 +106,10 @@ float computeShadow(float4 clipSpaceCoordWrtLight) {
     zeroToOneCoordWrtLight.z = zeroToOneCoordWrtLight.z - depthBias;
 
 #if defined(USESAMPLERFORSHADOW)
-    float depthFromShadowMap = shadowMap.Sample(texSampler, zeroToOneCoordWrtLight.xy).x;
+    float depthFromShadowMap = shadowMap.Sample(zeroToOneCoordWrtLight.xy).x;
     return step(zeroToOneCoordWrtLight.z, depthFromShadowMap);
 #else
-    return shadowMap.SampleCmp(shadowSampler, zeroToOneCoordWrtLight.xy, zeroToOneCoordWrtLight.z);
+    return shadowMap.SampleCmp(zeroToOneCoordWrtLight.xy, zeroToOneCoordWrtLight.z);
 #endif
 }
 
@@ -133,11 +129,11 @@ float PCF(float4 clipSpaceCoordWrtLight) {
     texCoord = texCoord * 0.5 + 0.5;
     texCoord.y = 1.0 - texCoord.y;
 
-    uint2 texSize;
+    float2 texSize;
     shadowMap.GetDimensions(texSize.x, texSize.y);
 
     float result = 0.0;
-    float2 offset = (1.0 / float2(texSize)) * clipSpaceCoordWrtLight.w;
+    float2 offset = (1.0 / texSize) * clipSpaceCoordWrtLight.w;
 
     for (float i = -1.5; i <= 1.5; i += 1.0) {
         for (float j = -1.5; j <= 1.5; j += 1.0) {
@@ -150,19 +146,19 @@ float PCF(float4 clipSpaceCoordWrtLight) {
 
 [shader("fragment")]
 float4 main(FragmentInput input) : SV_Target {
-    float4 worldPos = gBufferPosition.Sample(texSampler, input.texCoord);
+    float4 worldPos = gBufferPosition.Sample(input.texCoord);
 
-    float3 basecolor = gBufferBaseColor.Sample(texSampler, input.texCoord).rgb;
+    float3 basecolor = gBufferBaseColor.Sample(input.texCoord).rgb;
 
     if (worldPos.x == 0.0 && worldPos.y == 0.0 && worldPos.z == 0.0 &&
         worldPos.w == 0.0) {
         return float4(basecolor, 1.0);
     }
 
-    float2 gbufferSpecularData = gBufferSpecular.Sample(texSampler, input.texCoord).rg;
+    float2 gbufferSpecularData = gBufferSpecular.Sample(input.texCoord).rg;
     float metallic = gbufferSpecularData.r;
     float roughness = gbufferSpecularData.g;
-    float4 gbufferNormalData = gBufferWorldNormal.Sample(texSampler, input.texCoord);
+    float4 gbufferNormalData = gBufferWorldNormal.Sample(input.texCoord);
     float3 N = normalize(gbufferNormalData.xyz);
 
     float3 camPos = cameraData.viewInv[3].xyz;
@@ -203,9 +199,9 @@ float4 main(FragmentInput input) : SV_Target {
     // Final light contribution
     float3 direct = (NdotL * lightIntensity * (diffuse + specular));
 
-    float ao = ambientOcclusion.Sample(texSampler, input.texCoord).r;
+    float ao = ambientOcclusion.Sample(input.texCoord).r;
 
-    float4 clipSpaceCoordWrtLight = mul(lightData.VP, float4(worldPos.xyz, 1.0f));
+    float4 clipSpaceCoordWrtLight = mul(float4(worldPos.xyz, 1.0f), lightData.VP);
     float vis = PCF(clipSpaceCoordWrtLight);
 
     if (vis <= 0.001) {
