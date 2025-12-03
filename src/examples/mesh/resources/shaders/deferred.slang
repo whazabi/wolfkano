@@ -17,8 +17,8 @@ struct VertexOutput
 VertexOutput main(uint baseVertex: SV_StartVertexLocation, uint vertexIndex: SV_VertexID, uint drawIndex: SV_DrawIndex) {
     VertexOutput output;
 
-    uint index = indexAlias[INDICES_INDEX].indices[baseVertex + vertexIndex];
-    Vertex vertex = vertexAlias[VERTEX_INDEX].vertices[vertexIndex];
+    uint index = indexAlias[INDICES_INDEX][baseVertex + vertexIndex];
+    Vertex vertex = vertexAlias[VERTEX_INDEX][vertexIndex];
 
     float3 pos = float3(vertex.posX, vertex.posY, vertex.posZ);
     float3 normal = float3(vertex.normalX, vertex.normalY, vertex.normalZ);
@@ -27,13 +27,15 @@ VertexOutput main(uint baseVertex: SV_StartVertexLocation, uint vertexIndex: SV_
     output.position = mul(MVP.projection, mul(MVP.view, mul(float4(pos, 1.0), MVP.model)));
 
     output.texCoord = uv;
-    output.flatMeshId = indirectDrawAlias[INDIRECT_DRAW_INDEX].meshDraws[drawIndex].meshId;
+    output.flatMeshId = indirectDrawAlias[INDIRECT_DRAW_INDEX][drawIndex].meshId;
     output.flatMaterialId = vertex.material;
     output.normal = normal;
     output.tangent = float4(vertex.tangentX, vertex.tangentY, vertex.tangentZ, vertex.tangentW);
     output.modelSpacePos = pos;
     output.clipSpacePos = output.position;
     output.prevClipSpacePos = mul(MVP.projection, mul(MVP.prevView, mul(float4(pos, 1.0), MVP.model)));
+
+    return output;
 }
 
 // Fragment Shader part starts here
@@ -71,7 +73,7 @@ FragmentOutput main(FragmentInput input) {
     float roughnessFactor = 1.0;
 
     if (input.flatMaterialId != -1) {
-        MaterialData material = materialDataAlias[MATERIAL_DATA_INDEX].materials[input.flatMaterialId];
+        MaterialData material = materialDataAlias[MATERIAL_DATA_INDEX][input.flatMaterialId];
         albedoIndex = material.albedoIndex;
         normalIndex = material.normalIndex;
         metallicRoughnessIndex = material.metallicRoughnessIndex;
@@ -137,5 +139,7 @@ FragmentOutput main(FragmentInput input) {
       b.y = 1.0f - b.y;
       output.velocity = a - b;
     }
+
+    return output;
 }
 

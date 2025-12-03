@@ -46,23 +46,6 @@ struct IndirectDrawMeshData {
   uint meshId;
   int materialIndex;
 };
-
-struct VertexBuffer {
-  Vertex vertices[];
-};
-
-struct IndexBuffer {
-  uint indices[];
-};
-
-struct MaterialBuffer {
-  MaterialData materials[];
-};
-
-struct IndirectDrawAndMeshDataBuffer {
-  IndirectDrawMeshData meshDraws[];
-};
-
 struct Transforms {
   float4x4 model;
   float4x4 view;
@@ -74,7 +57,7 @@ struct Transforms {
 layout(set = 0, binding = 0) ConstantBuffer<Transforms> MVP;
 layout(set = 1, binding = 0) Texture2D BindlessImage2D[];
 layout(set = 2, binding = 0) SamplerState BindlessSampler[];
-layout(set = 3, binding = 0) StructuredBuffer<VertexBuffer> vertexAlias[4];
-layout(set = 3, binding = 0) StructuredBuffer<IndexBuffer> indexAlias[4];
-layout(set = 3, binding = 0) StructuredBuffer<IndirectDrawAndMeshDataBuffer> indirectDrawAlias[4];
-layout(set = 3, binding = 0) StructuredBuffer<MaterialBuffer> materialDataAlias[4];
+layout(set = 3, binding = 0) StructuredBuffer<Vertex> vertexAlias[4];
+layout(set = 3, binding = 0) StructuredBuffer<uint> indexAlias[4];
+layout(set = 3, binding = 0) StructuredBuffer<IndirectDrawMeshData> indirectDrawAlias[4];
+layout(set = 3, binding = 0) StructuredBuffer<MaterialData> materialDataAlias[4];
