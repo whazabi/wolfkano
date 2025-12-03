@@ -14,7 +14,7 @@ struct VertexOutput
 };
 
 [shader("vertex")]
-VertexOutput main(uint baseVertex: SV_StartVertexLocation, uint vertexIndex: SV_VertexID, uint drawIndex: SV_DrawIndex) {
+VertexOutput vertexMain(uint baseVertex: SV_StartVertexLocation, uint vertexIndex: SV_VertexID, uint drawIndex: SV_DrawIndex) {
     VertexOutput output;
 
     uint index = indexAlias[INDICES_INDEX][baseVertex + vertexIndex];
@@ -54,14 +54,14 @@ struct FragmentInput {
 struct FragmentOutput {
     float4 albedo : SV_Target0;
     float4 worldNormal : SV_Target1;
-    float4 emissive : SV_TARGET2;
-    float4 specular : SV_TARGET3;
-    float4 position : SV_TARGET4;
-    float2 velocity : SV_TARGET5; 
+    float4 emissive : SV_Target2;
+    float4 specular : SV_Target3;
+    float4 position : SV_Target4;
+    float2 velocity : SV_Target5;
 };
 
 [shader("fragment")]
-FragmentOutput main(FragmentInput input) {
+FragmentOutput fragmentMain(FragmentInput input) {
     FragmentOutput output;
 
     int albedoIndex = -1;
@@ -97,10 +97,10 @@ FragmentOutput main(FragmentInput input) {
         float4 normalSample = BindlessImage2D[normalIndex].Sample(BindlessSampler[samplerIndex], input.texCoord);
         float3 normalTan = normalSample.xyz;
         normalTan.y = 1.0 - normalTan.y;
-        normalTan.xy = normalTan.xy * 2.0f - float2(1.0);
+        normalTan.xy = normalTan.xy * 2.0f - float2(1.0, 1.0);
         normalTan.z = sqrt(max(0.0f, 1.0f - dot(normalTan.xy, normalTan.xy)));
 
-        output.worldNormal.rgb = normalize(mul(normalize(normalTan), tbn));
+        output.worldNormal.rgb = normalize(mul(tbn, normalize(normalTan)));
     } else {
         output.worldNormal.rgb = n;
     }
