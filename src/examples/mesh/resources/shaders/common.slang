@@ -85,8 +85,8 @@ Texture2D BindlessImage2D[];
 [[vk::binding(0, 2)]]
 SamplerState BindlessSampler[];
 
-// FIX: Map Set 3, Binding 0 to a single 'raw' buffer array to avoid overlap warnings.
-// ByteAddressBuffer allows us to load any struct type from raw memory.
+// Map all buffers at Set 3, Binding 0 to a generic ByteAddressBuffer array
+// This handles the aliasing cleanly without compiler warnings.
 [[vk::binding(0, 3)]]
 ByteAddressBuffer bindlessBuffers[];
 
@@ -98,12 +98,13 @@ static const int MATERIAL_DATA_INDEX = 3;
 // --- HELPER FUNCTIONS ---
 
 // Helper to load a Vertex from the bindless buffers safely
-// This replaces 'vertexAlias[VERTEX_INDEX][i]'
 Vertex LoadVertexFromBuffer(uint bufferIndex, uint vertexId)
 {
-    // sizeof(Vertex) is calculated automatically by Slang.
-    // Note: This relies on Vertex struct being packed tightly (which it is, as it uses individual floats).
-    return bindlessBuffers[bufferIndex].Load<Vertex>(vertexId * sizeof(Vertex));
+    // CRITICAL FIX: The C++ buffer is packed to 60 bytes (15 floats/ints).
+    // Slang sizeof(Vertex) might pad to 64 bytes (16-byte alignment).
+    // We force the stride to 60 to prevent memory access drift.
+    const uint stride = 60; 
+    return bindlessBuffers[bufferIndex].Load<Vertex>(vertexId * stride);
 }
 
 #endif
