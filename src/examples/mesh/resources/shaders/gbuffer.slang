@@ -28,11 +28,9 @@ struct VSOutput
 [shader("vertex")]
 VSOutput vertexMain(VSInput input)
 {
+  VSOutput output;
   // 1. Load Vertex Data (Position, Normal, UV, etc.)
   Vertex vertex = LoadVertexFromBuffer(input.vertexId);
-
-  // 2. Load Indirect Data (Mesh ID) using the Draw ID
-  IndirectDrawDataAndMeshData indirectData = LoadIndirectData(input.drawId);
 
   // 3. Unpack Vertex Properties
   float3 pos = float3(vertex.posX, vertex.posY, vertex.posZ);
@@ -43,28 +41,15 @@ VSOutput vertexMain(VSInput input)
   float4 worldPos = float4(pos, 1.0);
 
   // 4. Matrix Multiplication (Column-Vector style: P * V * M * v)
-  float4 modelPos = mul(worldPos, MVP.model);
-  float4 viewPos = mul(modelPos, MVP.view);
-  float4 clipPos = mul(viewPos, MVP.projection);
-
-  // Calculate Previous Clip Position for TAA/Motion Vectors
-  float4 prevClipPos = mul(MVP.projection, mul(MVP.prevView, mul(worldPos, MVP.model)));
-
-  // 5. Fill Output Structure
-  VSOutput output;
-  output.position = clipPos;
-
+  output.position = mul(MVP.projection, mul(MVP.view, mul(worldPos, MVP.model)));
   output.texCoord = uv;
-  output.meshId = indirectData.meshId;
+  output.meshId = LoadIndirectData(input.drawId).meshId;
   output.materialId = vertex.material;
   output.normal = normal;
   output.tangent = tangent;
   output.modelPos = pos;
-  output.clipPos = clipPos;
-  output.prevClipPos = prevClipPos;
-
-  // Optional: printf debugging (Requires 'debug-printf' capability enabled in C++)
-  // printf("Vtx: %u | Draw: %u | Mesh: %u | Mat: %d\n", input.vertexId, input.drawId, indirectData.meshId, vertex.material);
+  output.clipPos = output.position;
+  output.prevClipPos = mul(MVP.projection, mul(MVP.prevView, mul(worldPos, MVP.model)));
 
   return output;
 }
