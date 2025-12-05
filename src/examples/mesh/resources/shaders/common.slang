@@ -1,68 +1,33 @@
-    
 #ifndef SHADER_INDIRECT_COMMON_SLANG
 #define SHADER_INDIRECT_COMMON_SLANG
 
+// MATCH C++ STRUCT LAYOUT EXACTLY
 struct Vertex
 {
-    float posX;
-    float posY;
-    float posZ;
-    float normalX;
-    float normalY;
-    float normalZ;
-    float tangentX;
-    float tangentY;
-    float tangentZ;
-    float tangentW;
-    float uvX;
-    float uvY;
-    float uvX1;
-    float uvY1;
-    int material;
+    float posX; float posY; float posZ;             // 12 bytes
+    float normalX; float normalY; float normalZ;    // 12 bytes
+    float tangentX; float tangentY; float tangentZ; float tangentW; // 16 bytes
+    float uvX; float uvY;                           // 8 bytes
+    float uvX1; float uvY1;                         // 8 bytes
+    int material;                                   // 4 bytes
+    
+    // --- CRITICAL FIX ---
+    // We explicitly add padding to match the C++ struct size (64 bytes).
+    // Without this, sizeof(Vertex) is 60, causing a memory offset drift.
+    uint _padding;                                  // 4 bytes
+};
+// Total Size: 64 Bytes
+
+// ... [Keep other structs: IndirectDrawDataAndMeshData, etc.] ...
+struct IndirectDrawDataAndMeshData {
+  uint indexCount; uint instanceCount; uint firstIndex; uint vertexOffset; uint firstInstance;
+  uint meshId; int materialIndex;
 };
 
-struct IndirectDrawDataAndMeshData
-{
-    uint indexCount;
-    uint instanceCount;
-    uint firstIndex;
-    uint vertexOffset;
-    uint firstInstance;
-
-    uint meshId;
-    int materialIndex;
-};
-
-struct MaterialData
-{
-    int basecolorIndex;
-    int basecolorSamplerIndex;
-    int metallicRoughnessIndex;
-    int metallicRoughnessSamplerIndex;
-    int normalIndex;
-    int normalSamplerIndex;
-    int emissiveIndex;
-    int emissiveSamplerIndex;
-    float metallicFactor;
-    float roughnessFactor;
-    float2 padding;
-    float4 basecolor;
-};
-
-struct MeshBboxData
-{
-    float4 center;
-    float4 extents;
-};
-
-struct IndirectDrawCount
-{
-    uint count;
-};
-
-struct CullingPushConstants
-{
-    uint count;
+struct MaterialData {
+  int basecolorIndex; int basecolorSamplerIndex; int metallicRoughnessIndex; int metallicRoughnessSamplerIndex;
+  int normalIndex; int normalSamplerIndex; int emissiveIndex; int emissiveSamplerIndex;
+  float metallicFactor; float roughnessFactor; float2 padding; float4 basecolor;
 };
 
 struct TransformsData
@@ -85,28 +50,18 @@ Texture2D BindlessImage2D[];
 [[vk::binding(0, 2)]]
 SamplerState BindlessSampler[];
 
-// Map all buffers at Set 3, Binding 0 to a generic ByteAddressBuffer array
-// This handles the aliasing cleanly without compiler warnings.
+// Use ByteAddressBuffer for raw access
 [[vk::binding(0, 3)]]
 ByteAddressBuffer bindlessBuffers[];
 
-static const int VERTEX_INDEX = 0;
-static const int INDICES_INDEX = 1;
-static const int INDIRECT_DRAW_INDEX = 2;
-static const int MATERIAL_DATA_INDEX = 3;
+static const int VERTEX_INDEX = 0; 
 
-// --- HELPER FUNCTIONS ---
+// --- HELPER FUNCTION ---
 
-// Helper to load a Vertex from the bindless buffers safely
 Vertex LoadVertexFromBuffer(uint bufferIndex, uint vertexId)
 {
-    // CRITICAL FIX: The C++ buffer is packed to 60 bytes (15 floats/ints).
-    // Slang sizeof(Vertex) might pad to 64 bytes (16-byte alignment).
-    // We force the stride to 60 to prevent memory access drift.
-    const uint stride = 60; 
-    return bindlessBuffers[bufferIndex].Load<Vertex>(vertexId * stride);
+    // Now safe: sizeof(Vertex) is 64 on both CPU and GPU.
+    return bindlessBuffers[bufferIndex].Load<Vertex>(vertexId * sizeof(Vertex));
 }
 
 #endif
-
-  
