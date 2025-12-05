@@ -74,39 +74,37 @@ struct TransformsData
     float4x4 jitterMat;
 };
 
-// Layout: Set 0, Binding 0
+// --- BINDINGS ---
+
 [[vk::binding(0, 0)]]
 ConstantBuffer<TransformsData> MVP;
 
-// Layout: Set 1, Binding 0 - Bindless Textures
 [[vk::binding(0, 1)]]
 Texture2D BindlessImage2D[];
 
-// Layout: Set 2, Binding 0 - Bindless Samplers
 [[vk::binding(0, 2)]]
 SamplerState BindlessSampler[];
 
-// Layout: Set 3, Binding 0 - Storage Buffers (Aliased)
-// In Slang/HLSL, 'readonly buffer' maps to StructuredBuffer<T>.
-// Since your GLSL maps 4 different types to the same set/binding (aliasing),
-// we define them as unbounded arrays at the same binding point.
-
+// FIX: Map Set 3, Binding 0 to a single 'raw' buffer array to avoid overlap warnings.
+// ByteAddressBuffer allows us to load any struct type from raw memory.
 [[vk::binding(0, 3)]]
-StructuredBuffer<Vertex> vertexAlias[];
-
-[[vk::binding(0, 3)]]
-StructuredBuffer<uint> indexAlias[];
-
-[[vk::binding(0, 3)]]
-StructuredBuffer<IndirectDrawDataAndMeshData> indirectDrawAlias[];
-
-[[vk::binding(0, 3)]]
-StructuredBuffer<MaterialData> materialDataAlias[];
+ByteAddressBuffer bindlessBuffers[];
 
 static const int VERTEX_INDEX = 0;
 static const int INDICES_INDEX = 1;
 static const int INDIRECT_DRAW_INDEX = 2;
 static const int MATERIAL_DATA_INDEX = 3;
+
+// --- HELPER FUNCTIONS ---
+
+// Helper to load a Vertex from the bindless buffers safely
+// This replaces 'vertexAlias[VERTEX_INDEX][i]'
+Vertex LoadVertexFromBuffer(uint bufferIndex, uint vertexId)
+{
+    // sizeof(Vertex) is calculated automatically by Slang.
+    // Note: This relies on Vertex struct being packed tightly (which it is, as it uses individual floats).
+    return bindlessBuffers[bufferIndex].Load<Vertex>(vertexId * sizeof(Vertex));
+}
 
 #endif
 
