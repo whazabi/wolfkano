@@ -11,14 +11,9 @@ struct Vertex
     float uvX1; float uvY1;                         // 8 bytes
     int material;                                   // 4 bytes
     
-    // --- CRITICAL FIX ---
-    // We explicitly add padding to match the C++ struct size (64 bytes).
-    // Without this, sizeof(Vertex) is 60, causing a memory offset drift.
-    uint _padding;                                  // 4 bytes
+    uint padding;                                  // 4 bytes
 };
-// Total Size: 64 Bytes
 
-// ... [Keep other structs: IndirectDrawDataAndMeshData, etc.] ...
 struct IndirectDrawDataAndMeshData {
   uint indexCount; uint instanceCount; uint firstIndex; uint vertexOffset; uint firstInstance;
   uint meshId; int materialIndex;
@@ -55,13 +50,29 @@ SamplerState BindlessSampler[];
 ByteAddressBuffer bindlessBuffers[];
 
 static const int VERTEX_INDEX = 0; 
+static const int INDICES_INDEX = 1;
+static const int INDIRECT_DRAW_INDEX = 2;
+static const int MATERIAL_INDEX = 3;
 
 // --- HELPER FUNCTION ---
 
-Vertex LoadVertexFromBuffer(uint bufferIndex, uint vertexId)
+Vertex LoadVertexFromBuffer(uint vertexId)
 {
-    // Now safe: sizeof(Vertex) is 64 on both CPU and GPU.
-    return bindlessBuffers[bufferIndex].Load<Vertex>(vertexId * sizeof(Vertex));
+  return bindlessBuffers[VERTEX_INDEX].Load<Vertex>(vertexId * sizeof(Vertex));
 }
 
+uint LoadIndexFromBuffer(uint indexId)
+{
+  return bindlessBuffers[INDICES_INDEX].Load<uint>(indexId * sizeof(uint));
+}
+
+IndirectDrawDataAndMeshData LoadIndirectData(uint drawId)
+{
+  return bindlessBuffers[INDIRECT_DRAW_INDEX].Load<IndirectDrawDataAndMeshData>(drawId * sizeof(IndirectDrawDataAndMeshData));
+}
+
+MaterialData LoadMaterialData(int materialId)
+{
+  return bindlessBuffers[MATERIAL_INDEX].Load<MaterialData>(materialId * sizeof(MaterialData));
+}
 #endif

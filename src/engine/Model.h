@@ -17,8 +17,7 @@ struct Vertex {
   glm::vec2 texCoord1 = glm::vec2();
   uint32_t material;
 
-  // For slang compatibility
-  uint32_t _padding;
+  uint32_t _padding;  // for 16 byte alignment
 
   void applyTransform(const glm::mat4& m) {
     auto newPos = m * glm::vec4(position, 1.0f);

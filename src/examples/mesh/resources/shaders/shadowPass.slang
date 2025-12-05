@@ -8,7 +8,7 @@ struct VSOutput
 [shader("vertex")]
 VSOutput main(uint vertexId : SV_VertexID)
 {
-    Vertex vertex = LoadVertexFromBuffer(VERTEX_INDEX, vertexId);
+    Vertex vertex = LoadVertexFromBuffer(vertexId);
 
     float3 position = float3(vertex.posX, vertex.posY, vertex.posZ);
     float4 worldPos = float4(position, 1.0);

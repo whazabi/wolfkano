@@ -329,12 +329,19 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
   slang::SessionDesc sessionDesc = {};
   slang::TargetDesc targetDesc = {};
   targetDesc.format = SLANG_SPIRV;
-  targetDesc.profile = _slangGlobalSession->findProfile("spirv_1_5");
+  targetDesc.profile = _slangGlobalSession->findProfile("spirv_1_6");
   targetDesc.flags = 0;
+
+  // Make slangc support entrypoints differing from "main"
+  slang::CompilerOptionEntry optionEntry = {};
+  optionEntry.name = slang::CompilerOptionName::VulkanUseEntryPointName;
+  optionEntry.value.kind = slang::CompilerOptionValueKind::Int;
+  optionEntry.value.intValue0 = 1;
 
   sessionDesc.targets = &targetDesc;
   sessionDesc.targetCount = 1;
-  sessionDesc.compilerOptionEntryCount = 0;
+  sessionDesc.compilerOptionEntryCount = 1;
+  sessionDesc.compilerOptionEntries = &optionEntry;
 
   if (SLANG_FAILED(
           _slangGlobalSession->createSession(sessionDesc, _slangSession.writeRef()))) {
