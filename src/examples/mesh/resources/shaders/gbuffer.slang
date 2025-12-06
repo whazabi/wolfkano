@@ -1,61 +1,68 @@
 #include "common.slang"
-
-// Inputs provided by the Input Assembler
-struct VSInput
-{
-    // Maps to gl_VertexIndex (Index from buffer + Vertex Offset)
-    uint vertexId : SV_VertexID;
-    
-    // Maps to gl_DrawID (For indirect draws)
-    uint drawId : SV_DrawIndex; 
-};
-
-// Outputs to the Fragment Shader
 struct VSOutput
 {
-  float4 position : SV_Position;
+    float4 position : SV_Position;
 
-  [[vk::location(0)]] float2 texCoord : TEXCOORD0;
-  [[vk::location(1)]] nointerpolation uint meshId : MESH_ID;
-  [[vk::location(2)]] nointerpolation int materialId : MATERIAL_ID;
-  [[vk::location(3)]] float3 normal : NORMAL;
-  [[vk::location(4)]] float4 tangent : TANGENT;
-  [[vk::location(5)]] float3 modelPos : POSITION1;
-  [[vk::location(6)]] float4 clipPos : POSITION2;
-  [[vk::location(7)]] float4 prevClipPos : POSITION3;
+    [[vk::location(0)]] 
+    float2 texCoord : TEXCOORD0;
+
+    [[vk::location(1)]] 
+    nointerpolation uint flatMeshId : MESH_ID;
+
+    [[vk::location(2)]] 
+    nointerpolation int flatMaterialId : MATERIAL_ID;
+
+    [[vk::location(3)]] 
+    float3 normal : NORMAL;
+
+    [[vk::location(4)]] 
+    float4 tangent : TANGENT;
+
+    [[vk::location(5)]] 
+    float3 modelSpacePos : POSITION1;
+
+    [[vk::location(6)]] 
+    float4 clipSpacePos : POSITION2;
+
+    [[vk::location(7)]] 
+    float4 prevClipSpacePos : POSITION3;
 };
 
 [shader("vertex")]
-VSOutput vertexMain(VSInput input)
+VSOutput vertexMain(uint vertexID : SV_VertexID, 
+                    uint instanceID : SV_InstanceID,
+                    uint drawID : SV_DrawIndex)
 {
-  VSOutput output;
-  // 1. Load Vertex Data (Position, Normal, UV, etc.)
-  Vertex vertex = LoadVertexFromBuffer(input.vertexId);
+    VSOutput output;
+    // uint index = LoadIndexFromBuffer(vertexID);
 
-  // 3. Unpack Vertex Properties
-  float3 pos = float3(vertex.posX, vertex.posY, vertex.posZ);
-  float3 normal = float3(vertex.normalX, vertex.normalY, vertex.normalZ);
-  float2 uv = float2(vertex.uvX, vertex.uvY);
-  float4 tangent = float4(vertex.tangentX, vertex.tangentY, vertex.tangentZ, vertex.tangentW);
+    Vertex vertex = LoadVertexFromBuffer(vertexID);
 
-  float4 worldPos = float4(pos, 1.0);
+    float3 pos = float3(vertex.posX, vertex.posY, vertex.posZ);
+    float3 normal = float3(vertex.normalX, vertex.normalY, vertex.normalZ);
+    float2 uv = float2(vertex.uvX, vertex.uvY);
+    float4 tangent = float4(vertex.tangentX, vertex.tangentY, vertex.tangentZ, vertex.tangentW);
 
-  // 4. Matrix Multiplication (Column-Vector style: P * V * M * v)
-  output.position = mul(MVP.projection, mul(MVP.view, mul(worldPos, MVP.model)));
-  output.texCoord = uv;
-  output.meshId = LoadIndirectData(input.drawId).meshId;
-  output.materialId = vertex.material;
-  output.normal = normal;
-  output.tangent = tangent;
-  output.modelPos = pos;
-  output.clipPos = output.position;
-  output.prevClipPos = mul(MVP.projection, mul(MVP.prevView, mul(worldPos, MVP.model)));
+    float4 clipPos = mul(MVP.projection, mul(MVP.view, mul(float4(pos, 1.0), MVP.model)));
 
-  return output;
+    float4 prevClipPos = mul(MVP.projection, mul(MVP.prevView, mul(float4(pos, 1.0), MVP.model)));
+
+    IndirectDrawDataAndMeshData indirectData = LoadIndirectData(drawID);
+
+    output.position = clipPos;
+    output.texCoord = uv;
+    output.flatMeshId = indirectData.meshId;
+    output.flatMaterialId = vertex.material;
+    output.normal = normal;
+    output.tangent = tangent;
+    output.modelSpacePos = pos;
+    output.clipSpacePos = clipPos;
+    output.prevClipSpacePos = prevClipPos;
+
+    return output;
 }
 
 // Fragment Shader part starts here
-
 struct FragmentInput {
   [[vk::location(0)]] float2 texCoord : TEXCOORD0;
   [[vk::location(1)]] nointerpolation uint meshId : MESH_ID;
