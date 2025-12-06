@@ -10,6 +10,119 @@ param(
 # Build directory
 $BUILD_DIR = "build"
 
+function Test-VSBuildTools {
+    Write-Host "Checking for Visual Studio Build Tools..." -ForegroundColor Yellow
+    
+    $vsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $vsWhere) {
+        $installPath = & $vsWhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if ($installPath) {
+            Write-Host "✓ Visual Studio Build Tools found at: $installPath" -ForegroundColor Green
+            $buildToolsPath = $installPath
+            return $buildToolsPath
+        }
+    }
+    
+    # Also check for standalone Build Tools installation
+    $buildToolsPath = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022\BuildTools"
+    if (Test-Path $buildToolsPath) {
+        Write-Host "✓ Visual Studio Build Tools 2022 found at: $buildToolsPath" -ForegroundColor Green
+        return $buildToolsPath
+    }
+
+    $buildToolsPath = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\18\BuildTools"
+    if (Test-Path $buildToolsPath) {
+        Write-Host "✓ Visual Studio Build Tools 2026 found at: $buildToolsPath" -ForegroundColor Green
+        return $buildToolsPath
+    }
+    
+    Write-Host "✗ Visual Studio Build Tools not found" -ForegroundColor Red
+    return $false
+}
+
+function Find-VcpkgInstallation {
+    Write-Host "Searching for vcpkg installation..." -ForegroundColor Yellow
+    $buildToolsPath = Test-VSBuildTools
+    if ($buildToolsPath){
+        $vcpkgPath = Join-Path $buildToolsPath "VC\vcpkg"
+        if (Test-Path $vcpkgPath) {
+            Write-Host "✓ Found vcpkg at: $vcpkgPath" -ForegroundColor Green
+            return $vcpkgPath
+        }
+    }
+    
+    # Common vcpkg installation locations
+    $commonPaths = @(
+        "${env:VCPKG_ROOT}",
+        "${env:ProgramFiles}\vcpkg",
+        "${env:ProgramFiles(x86)}\vcpkg", 
+        "C:\vcpkg",
+        "C:\tools\vcpkg",
+        "${env:USERPROFILE}\vcpkg",
+        "${env:USERPROFILE}\.vcpkg",
+        "${env:LOCALAPPDATA}\vcpkg"
+    )
+    
+    foreach ($path in $commonPaths) {
+        if ($path -and (Test-Path $path)) {
+            $vcpkgExe = Join-Path $path "vcpkg.exe"
+            if (Test-Path $vcpkgExe) {
+                Write-Host "✓ Found vcpkg at: $path" -ForegroundColor Green
+                return $path
+            }
+        }
+    }
+    
+    # Try to find vcpkg in PATH
+    try {
+        $vcpkgCmd = Get-Command vcpkg -ErrorAction Stop
+        $vcpkgPath = Split-Path $vcpkgCmd.Source -Parent
+        Write-Host "✓ Found vcpkg in PATH at: $vcpkgPath" -ForegroundColor Green
+        return $vcpkgPath
+    } catch {
+        # vcpkg not in PATH
+    }
+    
+    Write-Host "✗ vcpkg not found in common locations" -ForegroundColor Red
+    return $null
+}
+
+function Initialize-BuildEnvironment {
+    Write-Host "Initializing build environment..." -ForegroundColor Cyan
+    
+    # Check for VS Build Tools
+    $hasBuildTools = Test-VSBuildTools
+    
+    # Find and set vcpkg root if not already set
+    if (-not $env:VCPKG_ROOT) {
+        $vcpkgPath = Find-VcpkgInstallation
+        if ($vcpkgPath) {
+            $env:VCPKG_ROOT = $vcpkgPath
+            Write-Host "✓ Set VCPKG_ROOT environment variable to: $vcpkgPath" -ForegroundColor Green
+        } else {
+            Write-Host "⚠ vcpkg not found automatically. Please install vcpkg or set VCPKG_ROOT manually." -ForegroundColor Yellow
+            Write-Host "  Download vcpkg from: https://github.com/Microsoft/vcpkg" -ForegroundColor Cyan
+        }
+    } else {
+        Write-Host "✓ VCPKG_ROOT already set to: $env:VCPKG_ROOT" -ForegroundColor Green
+    }
+    
+    # Check if both are available
+    if ($hasBuildTools -and $env:VCPKG_ROOT) {
+        Write-Host "✓ Build environment ready: VS Build Tools and vcpkg both available" -ForegroundColor Green
+    } elseif (-not $hasBuildTools) {
+        Write-Host "⚠ VS Build Tools not found. Some build operations may fail." -ForegroundColor Yellow
+        Write-Host "  Install from: https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio-2022" -ForegroundColor Cyan
+    } elseif (-not $env:VCPKG_ROOT) {
+        Write-Host "⚠ vcpkg not found. Package management may not work." -ForegroundColor Yellow
+    }
+    
+    Write-Host "" # Empty line for better readability
+}
+
+# Initialize build environment when script starts
+Initialize-BuildEnvironment
+
 function Show-Help {
     Write-Host "Available targets:" -ForegroundColor Green
     Write-Host "  all (default) - Configure and build the project"
@@ -207,12 +320,21 @@ function Invoke-Configure {
     
     # Check for vcpkg
     if (-not $env:VCPKG_ROOT) {
-        Write-Error "VCPKG_ROOT environment variable not set. Please set it to your vcpkg installation directory."
-        exit 1
+        Write-Host "VCPKG_ROOT environment variable not set. Attempting to find vcpkg..." -ForegroundColor Yellow
+        $vcpkgPath = Find-VcpkgInstallation
+        if ($vcpkgPath) {
+            $env:VCPKG_ROOT = $vcpkgPath
+            Write-Host "✓ Found and set VCPKG_ROOT to: $vcpkgPath" -ForegroundColor Green
+        } else {
+            Write-Error "vcpkg not found. Please install vcpkg or set VCPKG_ROOT environment variable."
+            Write-Host "Download vcpkg from: https://github.com/Microsoft/vcpkg" -ForegroundColor Cyan
+            exit 1
+        }
     }
     
     if (-not (Test-Path $env:VCPKG_ROOT)) {
         Write-Error "vcpkg directory not found at: $env:VCPKG_ROOT"
+        Write-Host "Please verify your vcpkg installation or update VCPKG_ROOT." -ForegroundColor Yellow
         exit 1
     }
     
@@ -330,12 +452,21 @@ function Invoke-VcpkgConfigure {
     
     # Check for vcpkg
     if (-not $env:VCPKG_ROOT) {
-        Write-Error "VCPKG_ROOT environment variable not set. Please set it to your vcpkg installation directory."
-        exit 1
+        Write-Host "VCPKG_ROOT environment variable not set. Attempting to find vcpkg..." -ForegroundColor Yellow
+        $vcpkgPath = Find-VcpkgInstallation
+        if ($vcpkgPath) {
+            $env:VCPKG_ROOT = $vcpkgPath
+            Write-Host "✓ Found and set VCPKG_ROOT to: $vcpkgPath" -ForegroundColor Green
+        } else {
+            Write-Error "vcpkg not found. Please install vcpkg or set VCPKG_ROOT environment variable."
+            Write-Host "Download vcpkg from: https://github.com/Microsoft/vcpkg" -ForegroundColor Cyan
+            exit 1
+        }
     }
     
     if (-not (Test-Path $env:VCPKG_ROOT)) {
         Write-Error "vcpkg directory not found at: $env:VCPKG_ROOT"
+        Write-Host "Please verify your vcpkg installation or update VCPKG_ROOT." -ForegroundColor Yellow
         exit 1
     }
     

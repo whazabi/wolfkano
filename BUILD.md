@@ -6,8 +6,8 @@ This document provides comprehensive instructions for building the whazabi_rende
 
 ### Windows
 
-1. **Visual Studio Build Tools** (with C++ workload) or Visual Studio Community
-2. **vcpkg** package manager
+1. **Visual Studio Build Tools** (with C++ workload including vcpkg) or Visual Studio Community (2022 or 2026)
+2. **vcpkg** package manager (if not already installed in 1.)
 3. **Git** (for cloning vcpkg)
 4. **CMake** (version 3.20 or higher) 
 5. **Ninja** build system (automatically installed by make.ps1 if missing)
