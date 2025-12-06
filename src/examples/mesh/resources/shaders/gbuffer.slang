@@ -1,63 +1,64 @@
-#include "common.slang"
+#include "common.slang" 
+
 struct VSOutput
 {
-    float4 position : SV_Position;
-
-    [[vk::location(0)]] 
-    float2 texCoord : TEXCOORD0;
-
-    [[vk::location(1)]] 
-    nointerpolation uint flatMeshId : MESH_ID;
-
-    [[vk::location(2)]] 
-    nointerpolation int flatMaterialId : MATERIAL_ID;
-
-    [[vk::location(3)]] 
-    float3 normal : NORMAL;
-
-    [[vk::location(4)]] 
-    float4 tangent : TANGENT;
-
-    [[vk::location(5)]] 
-    float3 modelSpacePos : POSITION1;
-
-    [[vk::location(6)]] 
-    float4 clipSpacePos : POSITION2;
-
-    [[vk::location(7)]] 
-    float4 prevClipSpacePos : POSITION3;
+    [[vk::location(0)]] float2 outTexCoord;
+    [[vk::location(1)]] nointerpolation uint outflatMeshId;
+    [[vk::location(2)]] nointerpolation int outflatMaterialId;
+    [[vk::location(3)]] float3 outNormal;
+    [[vk::location(4)]] float4 outTangent;
+    [[vk::location(5)]] float3 outModelSpacePos;
+    [[vk::location(6)]] float4 outClipSpacePos;
+    [[vk::location(7)]] float4 outPrevClipSpacePos;
+    
+    float4 sv_position : SV_Position;
 };
 
 [shader("vertex")]
-VSOutput vertexMain(uint vertexID : SV_VertexID, 
-                    uint instanceID : SV_InstanceID,
-                    uint drawID : SV_DrawIndex)
+VSOutput vertexMain(
+    uint vertexId : SV_VertexID,
+    uint instanceId : SV_InstanceID,
+    uint drawId : SV_DrawIndex 
+)
 {
-    VSOutput output;
-    // uint index = LoadIndexFromBuffer(vertexID);
-
-    Vertex vertex = LoadVertexFromBuffer(vertexID);
+    // 1. Load Data
+    Vertex vertex = LoadVertexFromBuffer(vertexId);
 
     float3 pos = float3(vertex.posX, vertex.posY, vertex.posZ);
     float3 normal = float3(vertex.normalX, vertex.normalY, vertex.normalZ);
     float2 uv = float2(vertex.uvX, vertex.uvY);
-    float4 tangent = float4(vertex.tangentX, vertex.tangentY, vertex.tangentZ, vertex.tangentW);
 
-    float4 clipPos = mul(MVP.projection, mul(MVP.view, mul(float4(pos, 1.0), MVP.model)));
+    // 2. Matrix Math
+    // ASSUMPTION: You REMOVED 'column_major' from common.slang.
+    // If so, matrices are read as Row-Major (Transposed view of GL data).
+    // We use mul(Vector, Matrix) to fix the transposition.
+    
+    float4 worldPos = mul(float4(pos, 1.0), MVP.model);
+    float4 viewPos  = mul(worldPos, MVP.view);
+    float4 clipPos  = mul(viewPos, MVP.projection);
 
-    float4 prevClipPos = mul(MVP.projection, mul(MVP.prevView, mul(float4(pos, 1.0), MVP.model)));
+    float4 prevViewPos = mul(worldPos, MVP.prevView);
+    float4 prevClipPos = mul(prevViewPos, MVP.projection);
 
-    IndirectDrawDataAndMeshData indirectData = LoadIndirectData(drawID);
+    // 3. VULKAN COORDINATE FIX
+    // Flip Y to correct for Vulkan's Y-down coordinate system.
+    // This fixes the Winding Order (Backface Culling) issue.
+    clipPos.y = -clipPos.y;
+    prevClipPos.y = -prevClipPos.y;
 
-    output.position = clipPos;
-    output.texCoord = uv;
-    output.flatMeshId = indirectData.meshId;
-    output.flatMaterialId = vertex.material;
-    output.normal = normal;
-    output.tangent = tangent;
-    output.modelSpacePos = pos;
-    output.clipSpacePos = clipPos;
-    output.prevClipSpacePos = prevClipPos;
+    IndirectDrawDataAndMeshData meshData = LoadIndirectData(drawId);
+
+    VSOutput output;
+    output.sv_position = clipPos;
+    
+    output.outTexCoord = uv;
+    output.outflatMeshId = meshData.meshId;
+    output.outflatMaterialId = vertex.material;
+    output.outNormal = normal;
+    output.outTangent = float4(vertex.tangentX, vertex.tangentY, vertex.tangentZ, vertex.tangentW);
+    output.outModelSpacePos = pos;
+    output.outClipSpacePos = clipPos;
+    output.outPrevClipSpacePos = prevClipPos;
 
     return output;
 }

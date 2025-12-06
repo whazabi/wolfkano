@@ -26,11 +26,11 @@ struct MaterialData {
 
 struct TransformsData
 {
-    float4x4 model;
-    float4x4 view;
-    float4x4 projection;
-    float4x4 prevView;
-    float4x4 jitterMat;
+  float4x4 model;
+  float4x4 view;
+  float4x4 projection;
+  float4x4 prevView;
+  float4x4 jitterMat;
 };
 
 // --- BINDINGS ---
