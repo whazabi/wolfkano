@@ -26,12 +26,8 @@ VSOutput vertexMain(uint vertexId: SV_VertexID, uint instanceId: SV_InstanceID,
                     uint drawId: SV_DrawIndex, uint baseVertex: SV_StartVertexLocation) {
   // Load indirect draw data to get mesh information
   IndirectDrawDataAndMeshData meshData = LoadIndirectData(drawId);
-  
-  // CRITICAL: GLSL uses gl_VertexIndex directly, but Slang subtracts BaseVertex automatically
-  // To match GLSL behavior, we need to add BaseVertex back to compensate
-  uint glslEquivalentIndex = vertexId + baseVertex;
-  
-  Vertex vertex = LoadVertexFromBuffer(glslEquivalentIndex);
+
+  Vertex vertex = LoadVertexFromBuffer(vertexId + baseVertex);
 
   float3 pos = float3(vertex.posX, vertex.posY, vertex.posZ);
   float3 normal = float3(vertex.normalX, vertex.normalY, vertex.normalZ);
