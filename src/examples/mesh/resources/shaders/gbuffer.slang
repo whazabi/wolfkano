@@ -23,25 +23,23 @@ struct VSOutput {
 
 [shader("vertex")]
 VSOutput vertexMain(uint vertexId: SV_VertexID, uint instanceId: SV_InstanceID,
-                    uint drawId: SV_DrawIndex) {
-  Vertex vertex = LoadVertexFromBuffer(vertexId);
+                    uint drawId: SV_DrawIndex, uint baseVertex: SV_StartVertexLocation) {
+  // Load indirect draw data to get mesh information
+  IndirectDrawDataAndMeshData meshData = LoadIndirectData(drawId);
+  
+  // CRITICAL: GLSL uses gl_VertexIndex directly, but Slang subtracts BaseVertex automatically
+  // To match GLSL behavior, we need to add BaseVertex back to compensate
+  uint glslEquivalentIndex = vertexId + baseVertex;
+  
+  Vertex vertex = LoadVertexFromBuffer(glslEquivalentIndex);
 
   float3 pos = float3(vertex.posX, vertex.posY, vertex.posZ);
   float3 normal = float3(vertex.normalX, vertex.normalY, vertex.normalZ);
   float2 uv = float2(vertex.uvX, vertex.uvY);
 
-  // --- FIX IS HERE ---
-  // Use mul(Vector, Matrix) order.
-  // This reads the C++ Column-Major matrix correctly in Slang's default Row-Major view.
-
-  float4 worldPos = mul(float4(pos, 1.0), MVP.model);
-  float4 viewPos = mul(worldPos, MVP.view);
-  float4 clipPos = mul(viewPos, MVP.projection);
-
-  float4 prevViewPos = mul(worldPos, MVP.prevView);
-  float4 prevClipPos = mul(prevViewPos, MVP.projection);
-
-  IndirectDrawDataAndMeshData meshData = LoadIndirectData(drawId);
+  // Matrix multiplication - match GLSL order: MVP.projection * MVP.view * MVP.model * pos
+  float4 clipPos = mul(MVP.projection, mul(MVP.view, mul(MVP.model, float4(pos, 1.0))));
+  float4 prevClipPos = mul(MVP.projection, mul(MVP.prevView, mul(MVP.model, float4(pos, 1.0))));
 
   VSOutput output;
   output.sv_position = clipPos;
