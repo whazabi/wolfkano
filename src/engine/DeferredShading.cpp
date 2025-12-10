@@ -46,11 +46,10 @@ void DeferredShading::init(whzcore::Context* context, uint32_t width, uint32_t h
   const auto exePath = utils::getExecutablePath();
   const auto shaderPath = exePath.parent_path() / "resources/shaders/";
 
-  auto vertexShader = context->createSlangShaderModule(
-      (shaderPath / "gbuffer.slang").string(), VK_SHADER_STAGE_VERTEX_BIT, "vertexMain");
-  auto fragmentShader =
-      context->createSlangShaderModule((shaderPath / "gbuffer.slang").string(),
-                                       VK_SHADER_STAGE_FRAGMENT_BIT, "fragmentMain");
+  auto vertexShader = context->createShaderModule((shaderPath / "gbuffer.vert").string(),
+                                                  VK_SHADER_STAGE_VERTEX_BIT, "main");
+  auto fragmentShader = context->createShaderModule(
+      (shaderPath / "gbuffer.frag").string(), VK_SHADER_STAGE_FRAGMENT_BIT, "main");
 
   const std::vector<whzcore::Pipeline::SetDescriptor> setLayout = {
       {

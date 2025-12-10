@@ -29,9 +29,8 @@ void ShadowPass::init(whzcore::Context* ctx) {
 
   auto vertex_shader = _context->createShaderModule(
       (resourcesPath / "shadowPass.vert").string(), VK_SHADER_STAGE_VERTEX_BIT, "main");
-  auto fragment_shader =
-      _context->createShaderModule((resourcesPath / "empty.frag").string(),
-                                   VK_SHADER_STAGE_FRAGMENT_BIT, "shadowmap fragment");
+  auto fragment_shader = _context->createShaderModule(
+      (resourcesPath / "empty.frag").string(), VK_SHADER_STAGE_FRAGMENT_BIT, "main");
 
   const std::vector<whzcore::Pipeline::SetDescriptor> setLayout = {
       {
