@@ -18,6 +18,7 @@ struct Vertex {
   float uvX1;
   float uvY1;
   int material;
+  int padding;
 };
 
 struct MaterialData {

@@ -49,6 +49,13 @@ VkPhysicalDeviceVulkan13Features Context::_enable13Features = {
     .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
 };
 
+VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR Context::_swapchainMaintenance1Features =
+    {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR,
+        .pNext = nullptr,
+        .swapchainMaintenance1 = VK_FALSE,
+};
+
 VkPhysicalDeviceAccelerationStructureFeaturesKHR Context::_accelStructFeatures = {
     .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
 };
@@ -240,6 +247,7 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
   featureChain.push_back(_enable11Features);
   featureChain.push_back(_enable12Features);
   featureChain.push_back(_enable13Features);
+  featureChain.push_back(_swapchainMaintenance1Features);
 
   if (_physicalDevice.isMultiviewSupported() && _enableMultiViewFlag) {
     _enable11Features.multiview = VK_TRUE;
@@ -394,6 +402,10 @@ void Context::enableDynamicRenderingFeature() {
 void Context::enableBufferDeviceAddressFeature() {
   _enable12Features.bufferDeviceAddress = VK_TRUE;
   _enable12Features.bufferDeviceAddressCaptureReplay = VK_TRUE;
+}
+
+void Context::enableSwapchainMaintenance1Feature() {
+  _swapchainMaintenance1Features.swapchainMaintenance1 = VK_TRUE;
 }
 
 bool Context::isMultiviewEnabled() { return _enableMultiViewFlag; }

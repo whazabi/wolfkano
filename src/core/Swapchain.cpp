@@ -61,21 +61,48 @@ Swapchain::Swapchain(const Context& context, const PhysicalDevice& physicalDevic
   };
 
   VK_CHECK(vkCreateFence(_device, &fenceInfo, nullptr, &_acquireFence));
+
+  // Create present fences for frame synchronization
+  _presentFences.resize(imgCount);
+  for (size_t i = 0; i < imgCount; ++i) {
+    VK_CHECK(vkCreateFence(_device, &fenceInfo, nullptr, &_presentFences[i]));
+    context.setVkObjectName(_presentFences[i], VK_OBJECT_TYPE_FENCE,
+                            "Swapchain Present Fence " + std::to_string(i));
+  }
 }
 
 Swapchain::~Swapchain() {
   VK_CHECK(vkWaitForFences(_device, 1, &_acquireFence, VK_TRUE, UINT64_MAX));
   vkDestroyFence(_device, _acquireFence, nullptr);
-  vkDestroySemaphore(_device, _imgRendered, nullptr);
-  vkDestroySemaphore(_device, _imgAvailable, nullptr);
+
+  // Destroy present fences
+  for (auto fence : _presentFences) {
+    vkDestroyFence(_device, fence, nullptr);
+  }
+
+  // Destroy semaphores
+  for (auto semaphore : _imgRenderedSemaphores) {
+    vkDestroySemaphore(_device, semaphore, nullptr);
+  }
+  for (auto semaphore : _imgAvailableSemaphores) {
+    vkDestroySemaphore(_device, semaphore, nullptr);
+  }
   vkDestroySwapchainKHR(_device, _swapchain, nullptr);
 }
 
 std::shared_ptr<Texture> Swapchain::acquireImage() {
   VK_CHECK(vkWaitForFences(_device, 1, &_acquireFence, VK_TRUE, UINT64_MAX));
   VK_CHECK(vkResetFences(_device, 1, &_acquireFence));
-  VK_CHECK(vkAcquireNextImageKHR(_device, _swapchain, UINT64_MAX, _imgAvailable,
-                                 _acquireFence, &_imgIdx));
+
+  // Wait for the present fence of the frame we're about to reuse
+  const uint32_t frameIndex = _currentFrame % _presentFences.size();
+  VK_CHECK(vkWaitForFences(_device, 1, &_presentFences[frameIndex], VK_TRUE, UINT64_MAX));
+  VK_CHECK(vkResetFences(_device, 1, &_presentFences[frameIndex]));
+
+  // Now it's safe to use the semaphore for this frame
+  VK_CHECK(vkAcquireNextImageKHR(_device, _swapchain, UINT64_MAX,
+                                 _imgAvailableSemaphores[frameIndex], _acquireFence,
+                                 &_imgIdx));
   return _images[_imgIdx];
 }
 
@@ -83,31 +110,49 @@ VkSubmitInfo Swapchain::createSubmitInfo(const VkCommandBuffer* buffer,
                                          const VkPipelineStageFlags* submitStageMask,
                                          bool waitForImgAvailable,
                                          bool signalImgPresented) const {
+  // Use current frame index for consistent semaphore selection
+  const uint32_t frameIndex = _currentFrame % _imgAvailableSemaphores.size();
+
   const VkSubmitInfo submitInfo{
       .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-      .waitSemaphoreCount = waitForImgAvailable ? (_imgAvailable ? 1u : 0) : 0,
-      .pWaitSemaphores = waitForImgAvailable ? &_imgAvailable : VK_NULL_HANDLE,
+      .waitSemaphoreCount = waitForImgAvailable ? 1u : 0,
+      .pWaitSemaphores =
+          waitForImgAvailable ? &_imgAvailableSemaphores[frameIndex] : VK_NULL_HANDLE,
       .pWaitDstStageMask = submitStageMask,
       .commandBufferCount = 1,
       .pCommandBuffers = buffer,
-      .signalSemaphoreCount = signalImgPresented ? (_imgRendered ? 1u : 0) : 0,
-      .pSignalSemaphores = signalImgPresented ? &_imgRendered : VK_NULL_HANDLE,
+      .signalSemaphoreCount = signalImgPresented ? 1u : 0,
+      .pSignalSemaphores =
+          signalImgPresented ? &_imgRenderedSemaphores[frameIndex] : VK_NULL_HANDLE,
   };
 
   return submitInfo;
 }
 
-void Swapchain::present() const {
+void Swapchain::present() const { present(_currentFrame % _presentFences.size()); }
+
+void Swapchain::present(uint32_t frameIndex) const {
+  // Setup fence info for present - fence will be signaled when present completes
+  VkSwapchainPresentFenceInfoKHR fenceInfo{
+      .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_KHR,
+      .pNext = nullptr,
+      .swapchainCount = 1,
+      .pFences = &_presentFences[frameIndex]};
+
   const VkPresentInfoKHR presentInfo{
       .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+      .pNext = &fenceInfo,  // Chain the fence info
       .waitSemaphoreCount = 1,
-      .pWaitSemaphores = &_imgRendered,
+      .pWaitSemaphores = &_imgRenderedSemaphores[frameIndex],
       .swapchainCount = 1,
       .pSwapchains = &_swapchain,
       .pImageIndices = &_imgIdx,
   };
 
   VK_CHECK(vkQueuePresentKHR(_presentQueue, &presentInfo));
+
+  // Move to next frame
+  _currentFrame++;
 }
 
 void Swapchain::createTextures(const Context& context, VkFormat imageFormat,
@@ -131,11 +176,19 @@ void Swapchain::createSemaphores(const Context& ctx) {
       .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
   };
 
-  VK_CHECK(vkCreateSemaphore(_device, &semaphoreInfo, nullptr, &_imgAvailable));
-  ctx.setVkObjectName(_imgAvailable, VK_OBJECT_TYPE_SEMAPHORE,
-                      "Swapchain: Image Available semaphore");
-  VK_CHECK(vkCreateSemaphore(_device, &semaphoreInfo, nullptr, &_imgRendered));
-  ctx.setVkObjectName(_imgRendered, VK_OBJECT_TYPE_SEMAPHORE,
-                      "Swapchain: Image Rendered semaphore");
+  const uint32_t imageCount = static_cast<uint32_t>(_images.size());
+  _imgAvailableSemaphores.resize(imageCount);
+  _imgRenderedSemaphores.resize(imageCount);
+
+  for (uint32_t i = 0; i < imageCount; ++i) {
+    VK_CHECK(
+        vkCreateSemaphore(_device, &semaphoreInfo, nullptr, &_imgAvailableSemaphores[i]));
+    ctx.setVkObjectName(_imgAvailableSemaphores[i], VK_OBJECT_TYPE_SEMAPHORE,
+                        "Swapchain: Image Available semaphore " + std::to_string(i));
+    VK_CHECK(
+        vkCreateSemaphore(_device, &semaphoreInfo, nullptr, &_imgRenderedSemaphores[i]));
+    ctx.setVkObjectName(_imgRenderedSemaphores[i], VK_OBJECT_TYPE_SEMAPHORE,
+                        "Swapchain: Image Rendered semaphore " + std::to_string(i));
+  }
 }
 }  // namespace whzcore

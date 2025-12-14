@@ -25,12 +25,14 @@ int main(int argc, char** argv) {
       VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME,
 #endif
       VK_KHR_SURFACE_EXTENSION_NAME,
+      VK_KHR_SURFACE_MAINTENANCE_1_EXTENSION_NAME,
       VK_EXT_DEBUG_UTILS_EXTENSION_NAME,
       VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME,
   };
 
   const std::vector<std::string> deviceExtension = {
       VK_KHR_SWAPCHAIN_EXTENSION_NAME,
+      VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME,
       VK_EXT_MEMORY_BUDGET_EXTENSION_NAME,
   };
 
@@ -41,6 +43,7 @@ int main(int argc, char** argv) {
 
   whzcore::Context::enableDefaultFeatures();
   whzcore::Context::enableBufferDeviceAddressFeature();
+  whzcore::Context::enableSwapchainMaintenance1Feature();
 
   whzcore::Context context(windowHandle, validationLayers, instExtension, deviceExtension,
                            0);

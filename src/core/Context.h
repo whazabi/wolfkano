@@ -76,6 +76,8 @@ class Context final {
 
   static void enableBufferDeviceAddressFeature();
 
+  static void enableSwapchainMaintenance1Feature();
+
   static bool isMultiviewEnabled();
 
   static void enableFragmentDensityMapFeatures();
@@ -235,6 +237,7 @@ class Context final {
   static VkPhysicalDeviceVulkan11Features _enable11Features;
   static VkPhysicalDeviceVulkan12Features _enable12Features;
   static VkPhysicalDeviceVulkan13Features _enable13Features;
+  static VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR _swapchainMaintenance1Features;
 
   static VkPhysicalDeviceAccelerationStructureFeaturesKHR _accelStructFeatures;
   static VkPhysicalDeviceRayTracingPipelineFeaturesKHR _rayTracingPipelineFeatures;
