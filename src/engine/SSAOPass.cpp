@@ -11,16 +11,22 @@ constexpr uint32_t BINDING_OUT_SSAO = 0;
 
 constexpr uint32_t INPUT_TEXTURES_SET = 1;
 constexpr uint32_t BINDING_GBUFFER_DEPTH = 0;
+constexpr uint32_t BINDING_GBUFFER_POS = 1;
+constexpr uint32_t BINDING_GBUFFER_NORMAL = 2;
 
 struct PushConstant {
+  glm::aligned_mat4 viewProj;
   glm::uvec2 resolution;
   uint32_t frameIdx;
 };
 
-void SSAOPass::init(whzcore::Context* ctx,
-                    std::shared_ptr<whzcore::Texture> depthTexture) {
+void SSAOPass::init(whzcore::Context* ctx, std::shared_ptr<whzcore::Texture> depthTexture,
+                    std::shared_ptr<whzcore::Texture> positionTexture,
+                    std::shared_ptr<whzcore::Texture> normalTexture) {
   _context = ctx;
   _gbufferDepth = depthTexture;
+  _gbufferPosition = positionTexture;
+  _gbufferNormal = normalTexture;
 
   _sampler = _context->createSampler(
       VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
@@ -41,9 +47,8 @@ void SSAOPass::init(whzcore::Context* ctx,
   auto resourcesPath = utils::getExecutablePath();
   resourcesPath = resourcesPath.parent_path() / "resources/shaders";
 
-  auto shader =
-      _context->createShaderModule((resourcesPath / "ssao.comp").string(),
-                                   VK_SHADER_STAGE_COMPUTE_BIT, "ssao compute shader");
+  auto shader = _context->createSlangShaderModule((resourcesPath / "ssao.slang").string(),
+                                                  VK_SHADER_STAGE_COMPUTE_BIT, "main");
 
   const std::vector<whzcore::Pipeline::SetDescriptor> setLayout = {
       {
@@ -60,6 +65,12 @@ void SSAOPass::init(whzcore::Context* ctx,
           .bindings =
               {
                   VkDescriptorSetLayoutBinding{BINDING_GBUFFER_DEPTH,
+                                               VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                               1, VK_SHADER_STAGE_COMPUTE_BIT},
+                  VkDescriptorSetLayoutBinding{BINDING_GBUFFER_POS,
+                                               VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                               1, VK_SHADER_STAGE_COMPUTE_BIT},
+                  VkDescriptorSetLayoutBinding{BINDING_GBUFFER_NORMAL,
                                                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                                1, VK_SHADER_STAGE_COMPUTE_BIT},
               },
@@ -91,11 +102,16 @@ void SSAOPass::init(whzcore::Context* ctx,
                           VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
   _pipeline->bindResource(INPUT_TEXTURES_SET, BINDING_GBUFFER_DEPTH, 0, _gbufferDepth,
                           _sampler);
+  _pipeline->bindResource(INPUT_TEXTURES_SET, BINDING_GBUFFER_POS, 0, _gbufferPosition,
+                          _sampler);
+  _pipeline->bindResource(INPUT_TEXTURES_SET, BINDING_GBUFFER_NORMAL, 0, _gbufferNormal,
+                          _sampler);
 }
 
-void SSAOPass::run(VkCommandBuffer cmdBuffer) {
+void SSAOPass::run(VkCommandBuffer cmdBuffer, const glm::aligned_mat4& projMatrix) {
   _pipeline->bind(cmdBuffer);
   PushConstant pc{
+      .viewProj = projMatrix,
       .resolution =
           glm::uvec2{
               _context->swapchain()->extent().width,

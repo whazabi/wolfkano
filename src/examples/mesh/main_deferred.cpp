@@ -127,7 +127,8 @@ int main(int argc, char** argv) {
   shadowPass.init(&context);
 
   whzengine::SSAOPass ssaoPass;
-  ssaoPass.init(&context, gBuffer.depthTexture());
+  ssaoPass.init(&context, gBuffer.depthTexture(), gBuffer.positionTexture(),
+                gBuffer.normalTexture());
 
   whzengine::FullScreenPass fullscreenPass;
   fullscreenPass.init(&context, {swapchainFormat});
@@ -319,7 +320,7 @@ int main(int argc, char** argv) {
                       sizeof(whzengine::IndirectDrawAndMeshData));
     light.cam.setNotDirty();
 
-    ssaoPass.run(commandBuffer);
+    ssaoPass.run(commandBuffer, camera.projectionMatrix());
 
     lightingPass.render(commandBuffer, index, light, camera.viewMatrix(),
                         camera.projectionMatrix());
