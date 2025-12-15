@@ -54,6 +54,11 @@ struct TransformsData {
   column_major float4x4 jitterMat;
 };
 
+struct MeshBboxData {
+  float4 center;
+  float4 extents;
+};
+
 // --- BINDINGS ---
 
 [[vk::binding(0, 0)]]

@@ -32,7 +32,7 @@ float calculateLinearDepth(float depth) {
 } 
 
 [shader("vertex")]
-VertexOutput main(uint vertexIndex : SV_VertexID) {
+VertexOutput vertexMain(uint vertexIndex : SV_VertexID) {
     VertexOutput output;
     output.position = float4(positions[vertexIndex], 0.0, 1.0);
     output.texCoord = texCoords[vertexIndex];
@@ -40,7 +40,7 @@ VertexOutput main(uint vertexIndex : SV_VertexID) {
 }
 
 [shader("fragment")]
-float4 main(VertexOutput input) : SV_Target {
+float4 fragmentMain(VertexOutput input) : SV_Target {
   float4 color = fragSampler.Sample(input.texCoord);
   if (pushConst.showAsDepth != 0) {
     color = float4(float3(calculateLinearDepth(color.r)), 1.0);

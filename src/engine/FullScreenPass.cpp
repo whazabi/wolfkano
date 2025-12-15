@@ -35,11 +35,11 @@ void FullScreenPass::init(whzcore::Context* ctx,
   resourcesPath = resourcesPath.parent_path() / "resources/shaders";
 
   auto vertexShader =
-      _context->createShaderModule((resourcesPath / "fullscreen.vert").string(),
-                                   VK_SHADER_STAGE_VERTEX_BIT, "main vertex");
+      _context->createSlangShaderModule((resourcesPath / "fullscreen.slang").string(),
+                                        VK_SHADER_STAGE_VERTEX_BIT, "vertexMain");
   auto fragmentShader =
-      _context->createShaderModule((resourcesPath / "fullscreen.frag").string(),
-                                   VK_SHADER_STAGE_FRAGMENT_BIT, "main fragment");
+      _context->createSlangShaderModule((resourcesPath / "fullscreen.slang").string(),
+                                        VK_SHADER_STAGE_FRAGMENT_BIT, "fragmentMain");
 
   const std::vector<whzcore::Pipeline::SetDescriptor> setLayout = {
       {
