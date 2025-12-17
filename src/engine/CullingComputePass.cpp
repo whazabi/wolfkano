@@ -46,8 +46,8 @@ void CullingComputePass::init(whzcore::Context* context, Camera* camera,
   auto resourcesPath = utils::getExecutablePath();
   resourcesPath = resourcesPath.parent_path() / "resources/shaders";
 
-  auto shader = context->createShaderModule((resourcesPath / "gpuCulling.comp").string(),
-                                            VK_SHADER_STAGE_COMPUTE_BIT, "compute");
+  auto shader = context->createSlangShaderModule(
+      (resourcesPath / "culling.slang").string(), VK_SHADER_STAGE_COMPUTE_BIT, "main");
 
   const std::vector<whzcore::Pipeline::SetDescriptor> setLayout = {
       {
