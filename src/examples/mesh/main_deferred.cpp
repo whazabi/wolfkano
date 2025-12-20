@@ -25,7 +25,15 @@ whzengine::Camera camera(glm::vec3(-1000.f, -200.f, -200.f),
                          glm::vec3(100.f, 100.f, -200.f));
 
 int main(int argc, char** argv) {
-  void* windowHandle = initWindow(&window, &camera);
+  whzengine::Light light;
+  light.setPos(glm::vec3(-1300.f, -250.f, -500.f));
+  light.setAmbientColor(glm::vec3(0.05f, 0.2f, 0.4f) * 0.6f);
+  light.setColor(glm::vec3(5.0f, 5.0f, 5.0f));
+  light.initCam();
+  light.cam.setEulerAngles(glm::vec3(0, 90, 0));
+  light.recalculateVP();
+
+  void* windowHandle = initWindow(&window, &camera, &light);
 
   const std::vector<std::string> instExtension = {
 #ifdef USE_WIN32
@@ -132,14 +140,6 @@ int main(int argc, char** argv) {
 
   whzengine::FullScreenPass fullscreenPass;
   fullscreenPass.init(&context, {swapchainFormat});
-
-  whzengine::Light light;
-  light.setPos(glm::vec3(-1300.f, -250.f, -500.f));
-  light.setAmbientColor(glm::vec3(0.05f, 0.2f, 0.4f) * 0.6f);
-  light.setColor(glm::vec3(5.0f, 5.0f, 5.0f));
-  light.initCam();
-  light.cam.setEulerAngles(glm::vec3(0, 90, 0));
-  light.recalculateVP();
 
   UniformTransforms lightCamTransform = {.model = glm::mat4(1.0f),
                                          .view = light.cam.viewMatrix(),

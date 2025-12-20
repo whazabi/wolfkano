@@ -119,6 +119,20 @@ void Camera::setEulerAngles(const glm::vec3& dir) {
   _isDirty = true;
 }
 
+void Camera::setFov(float fov) {
+  if (fov < 0.0f || fov > 180.0f) return;
+  _fov = fov;
+  _projectionMatrix =
+      glm::perspective<double>(glm::radians(_fov), _aspect, _nearPlane, _farPlane);
+}
+
+void Camera::setAspect(float aspect) {
+  if (aspect < 0.0f) return;
+  _aspect = aspect;
+  _projectionMatrix =
+      glm::perspective<double>(glm::radians(_fov), _aspect, _nearPlane, _farPlane);
+}
+
 glm::vec3 Camera::right() const {
   const auto view = glm::mat4_cast(_orientation);
   return glm::vec3(view[0][0], view[1][0], view[2][0]);

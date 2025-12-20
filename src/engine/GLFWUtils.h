@@ -16,10 +16,12 @@
 #include <glm/glm.hpp>
 
 #include "Camera.h"
+#include "Light.h"
 
 extern whzengine::Camera* _camera;
+extern whzengine::Light* _light;
 
-void* initWindow(GLFWwindow** outWindow, whzengine::Camera* camPtr, int width = 1920,
+void* initWindow(GLFWwindow** outWindow, whzengine::Camera* camPtr, whzengine::Light* lightPtr = nullptr, int width = 1920,
                  int height = 1080);
 
 void* initWindow(GLFWwindow** outWindow, const char* title);

@@ -13,6 +13,7 @@
 
 // Define the global variables declared as extern in the header
 whzengine::Camera* _camera = nullptr;
+whzengine::Light* _light = nullptr;
 int _width = 0;
 int _height = 0;
 bool _mouseLeftPressed = false;
@@ -21,7 +22,7 @@ glm::vec2 _mousePos = glm::vec2(0.0f);
 
 #if defined(_WIN32) || defined(__linux__)
 
-void* initWindow(GLFWwindow** outWindow, whzengine::Camera* camPtr, int width,
+void* initWindow(GLFWwindow** outWindow, whzengine::Camera* camPtr, whzengine::Light* lightPtr, int width,
                  int height) {
   void* windowHandle = nullptr;
   if (!glfwInit()) {
@@ -29,6 +30,7 @@ void* initWindow(GLFWwindow** outWindow, whzengine::Camera* camPtr, int width,
   }
 
   _camera = camPtr;
+  _light = lightPtr;
 
   glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
   glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
@@ -152,6 +154,50 @@ void* initWindow(GLFWwindow** outWindow, whzengine::Camera* camPtr, int width,
         if (key == GLFW_KEY_C && pressed) {
           if (_camera) {
             _camera->move(-_camera->up(), deltaT);
+          }
+        }
+
+        // Light controls
+        if (key == GLFW_KEY_U && pressed) {
+          if (_light) {
+            auto pos = glm::vec3(_light->pos.x, _light->pos.y, _light->pos.z);
+            pos.y += deltaT;
+            _light->setPos(pos);
+          }
+        }
+        if (key == GLFW_KEY_J && pressed) {
+          if (_light) {
+            auto pos = glm::vec3(_light->pos.x, _light->pos.y, _light->pos.z);
+            pos.y -= deltaT;
+            _light->setPos(pos);
+          }
+        }
+        if (key == GLFW_KEY_I && pressed) {
+          if (_light) {
+            auto pos = glm::vec3(_light->pos.x, _light->pos.y, _light->pos.z);
+            pos.z -= deltaT;
+            _light->setPos(pos);
+          }
+        }
+        if (key == GLFW_KEY_K && pressed) {
+          if (_light) {
+            auto pos = glm::vec3(_light->pos.x, _light->pos.y, _light->pos.z);
+            pos.z += deltaT;
+            _light->setPos(pos);
+          }
+        }
+        if (key == GLFW_KEY_O && pressed) {
+          if (_light) {
+            auto pos = glm::vec3(_light->pos.x, _light->pos.y, _light->pos.z);
+            pos.x -= deltaT;
+            _light->setPos(pos);
+          }
+        }
+        if (key == GLFW_KEY_L && pressed) {
+          if (_light) {
+            auto pos = glm::vec3(_light->pos.x, _light->pos.y, _light->pos.z);
+            pos.x += deltaT;
+            _light->setPos(pos);
           }
         }
       });

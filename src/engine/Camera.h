@@ -45,6 +45,10 @@ class Camera {
 
   void setEulerAngles(const glm::vec3& dir);
 
+  void setFov(float fov);
+
+  void setAspect(float aspect);
+
   glm::vec3 right() const;
 
   glm::vec3 up() const;

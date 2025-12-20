@@ -11,6 +11,8 @@ struct Light {
   Light() = default;
   void initCam() {
     cam = Camera(glm::vec3(pos.x, pos.y, pos.z));
+    cam.setFov(glm::degrees(outerAngle) * 2.0f);
+    cam.setAspect(1.0f);
     VP = cam.projectionMatrix() * cam.viewMatrix();
     dir = glm::vec4(cam.direction(), 1.0f);
   }
