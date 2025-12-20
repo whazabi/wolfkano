@@ -147,7 +147,8 @@ int main(int argc, char** argv) {
   whzengine::LightingPass lightingPass;
   lightingPass.init(&context, gBuffer.normalTexture(), gBuffer.specularTexture(),
                     gBuffer.baseColorTexture(), gBuffer.positionTexture(),
-                    gBuffer.depthTexture(), ssaoPass.texture(), shadowPass.texture());
+                    gBuffer.depthTexture(), ssaoPass.texture(), shadowPass.texture(),
+                    gBuffer.emissiveTexture());
 
   auto textureToDisplay = lightingPass.texture();
   fullscreenPass.pipeline()->bindResource(0, 0, 0, {&textureToDisplay, 1}, samplers[0]);

@@ -16,6 +16,7 @@ constexpr uint32_t BINDING_DEPTH = 3;
 constexpr uint32_t BINDING_POSITION = 4;
 constexpr uint32_t BINDING_AMBIENTOCCLUSION = 5;
 constexpr uint32_t BINDING_SHADOWDEPTH = 6;
+constexpr uint32_t BINDING_EMISSIVE = 7;
 
 constexpr uint32_t TRANSFORM_LIGHT_DATA_SET = 1;
 constexpr uint32_t BINDING_TRANSFORM = 0;
@@ -34,7 +35,8 @@ void LightingPass::init(whzcore::Context* ctx,
                         std::shared_ptr<whzcore::Texture> gBufferPosition,
                         std::shared_ptr<whzcore::Texture> gBufferDepth,
                         std::shared_ptr<whzcore::Texture> ambientOcclusion,
-                        std::shared_ptr<whzcore::Texture> shadowDepth) {
+                        std::shared_ptr<whzcore::Texture> shadowDepth,
+                        std::shared_ptr<whzcore::Texture> emissive) {
   _context = ctx;
   _gBufferNormal = gBufferNormal;
   _gBufferSpecular = gBufferSpecular;
@@ -43,6 +45,7 @@ void LightingPass::init(whzcore::Context* ctx,
   _gBufferDepth = gBufferDepth;
   _ambientOcclusion = ambientOcclusion;
   _shadowDepth = shadowDepth;
+  _emissive = emissive;
   _width = _context->swapchain()->extent().width;
   _height = _context->swapchain()->extent().height;
 
@@ -120,6 +123,9 @@ void LightingPass::init(whzcore::Context* ctx,
                   VkDescriptorSetLayoutBinding{BINDING_SHADOWDEPTH,
                                                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                                1, VK_SHADER_STAGE_FRAGMENT_BIT},
+                  VkDescriptorSetLayoutBinding{BINDING_EMISSIVE,
+                                               VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                               1, VK_SHADER_STAGE_FRAGMENT_BIT},
               },
       },
       {
@@ -169,6 +175,7 @@ void LightingPass::init(whzcore::Context* ctx,
                           _sampler);
   _pipeline->bindResource(GBUFFERDATA_SET, BINDING_AMBIENTOCCLUSION, 0, _ambientOcclusion,
                           _sampler);
+  _pipeline->bindResource(GBUFFERDATA_SET, BINDING_EMISSIVE, 0, _emissive, _sampler);
 
   _pipeline->bindResource(GBUFFERDATA_SET, BINDING_SHADOWDEPTH, 0, _shadowDepth,
                           _samplerShadowMap);

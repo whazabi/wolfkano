@@ -7,6 +7,7 @@ layout(set = 0, binding = 4) Sampler2D gBufferPosition;
 layout(set = 0, binding = 5) Sampler2D ambientOcclusion;
 
 layout(set = 0, binding = 6) Sampler2DShadow shadowMap;
+layout(set = 0, binding = 7) Sampler2D emissive;
 
 // Uniform buffer structs
 struct Transforms {
@@ -194,8 +195,8 @@ float4 main(FragmentInput input) : SV_Target {
   if (vis <= 0.001) {
     vis = 0.0;
   }
-
-  float3 finalColor = direct * vis + ambient;
+  float3 emissiveColor = emissive.Sample(input.texCoord).rgb;
+  float3 finalColor = direct * vis + ambient + emissiveColor;
 
   return float4(finalColor * ao, 1.0);
 }

@@ -21,7 +21,8 @@ class LightingPass {
             std::shared_ptr<whzcore::Texture> position,
             std::shared_ptr<whzcore::Texture> depth,
             std::shared_ptr<whzcore::Texture> ambientOcclusion,
-            std::shared_ptr<whzcore::Texture> shadowDepth);
+            std::shared_ptr<whzcore::Texture> shadowDepth,
+            std::shared_ptr<whzcore::Texture> emissive);
 
   void render(VkCommandBuffer cmdBuf, uint32_t index, const Light& lights,
               const glm::mat4& viewMat, const glm::mat4& projMat);
@@ -46,6 +47,7 @@ class LightingPass {
   std::shared_ptr<whzcore::Texture> _shadowDepth;
   std::shared_ptr<whzcore::Sampler> _sampler;
   std::shared_ptr<whzcore::Sampler> _samplerShadowMap;
+  std::shared_ptr<whzcore::Texture> _emissive;
 
   std::shared_ptr<whzcore::Buffer> _camBuffer;
   std::shared_ptr<whzcore::Buffer> _lightBuffer;
