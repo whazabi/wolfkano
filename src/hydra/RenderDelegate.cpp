@@ -17,28 +17,29 @@ static bool _enableParallelPrimSync = TfGetEnvSetting(HD_WOLFI_ENABLE_PARALLEL_P
 
 const TfTokenVector HdWolfiRenderDelegate::SUPPORTED_RPRIM_TYPES = {
     HdPrimTypeTokens->mesh,
-    // New type, specific to mesh light source geom.
-    // HdPrmanTokens->meshLightSourceMesh, HdPrmanTokens->meshLightSourceVolume
 };
 
 const TfTokenVector HdWolfiRenderDelegate::SUPPORTED_SPRIM_TYPES = {
-    HdPrimTypeTokens->camera,
-    HdPrimTypeTokens->material,
-    // TODO: implement in the near future
-    //  HdPrimTypeTokens->distantLight,  HdPrimTypeTokens->domeLight,
-    HdPrimTypeTokens->light,
-    HdPrimTypeTokens->sphereLight,
+    HdPrimTypeTokens->camera,         HdPrimTypeTokens->material,
+    HdPrimTypeTokens->light,          HdPrimTypeTokens->sphereLight,
     HdPrimTypeTokens->extComputation,
 };
 
 const TfTokenVector HdWolfiRenderDelegate::SUPPORTED_BPRIM_TYPES = {
     HdPrimTypeTokens->renderBuffer,
-    HdPrimTypeTokens->renderSettings,
 };
+
+HdWolfiRenderDelegate::HdWolfiRenderDelegate()
+    : HdRenderDelegate(HdRenderSettingsMap()),
+      _renderParam(std::make_shared<HdWolfikanoRenderer>()) {
+  if (_renderParam->IsValid()) {
+    _Initialize();
+  }
+}
 
 HdWolfiRenderDelegate::HdWolfiRenderDelegate(HdRenderSettingsMap const& settingsMap)
     : HdRenderDelegate(settingsMap),
-      _renderParam(std::make_unique<HdWolfikanoRenderer>()) {
+      _renderParam(std::make_shared<HdWolfikanoRenderer>()) {
   if (_renderParam->IsValid()) {
     _Initialize();
   }
@@ -66,16 +67,36 @@ void HdWolfiRenderDelegate::_Initialize() {
 
 HdWolfiRenderDelegate::~HdWolfiRenderDelegate() = default;
 
+////////////////////////////////////////////////////////////////////////////
+///
+/// Hydra 2.0 API
+///
+////////////////////////////////////////////////////////////////////////////
+
+void HdWolfiRenderDelegate::SetTerminalSceneIndex(
+    const HdSceneIndexBaseRefPtr& terminalSceneIndex) {
+  if (terminalSceneIndex) {
+    if (!_wolfiSceneIndex) {
+      _wolfiSceneIndex =
+          std::make_unique<HdWolfiSceneIndex>(terminalSceneIndex, _renderParam.get());
+    }
+  }
+}
+
+HdRenderPassSharedPtr HdWolfiRenderDelegate::CreateRenderPass(
+    HdRenderIndex* index, HdRprimCollection const& collection) {
+  if (!_renderPass) {
+    _renderPass = std::make_shared<HdWolfiRenderPass>(index, collection, _renderParam);
+  }
+  return _renderPass;
+}
+
 HdRenderSettingsMap HdWolfiRenderDelegate::GetRenderSettingsMap() const {
   return _settingsMap;
 }
 
 HdRenderSettingDescriptorList HdWolfiRenderDelegate::GetRenderSettingDescriptors() const {
   return _settingDescriptors;
-}
-
-HdRenderParam* HdWolfiRenderDelegate::GetRenderParam() const {
-  return _renderParam.get();
 }
 
 VtDictionary HdWolfiRenderDelegate::GetRenderStats() const {
@@ -100,102 +121,59 @@ TfTokenVector const& HdWolfiRenderDelegate::GetSupportedBprimTypes() const {
   return SUPPORTED_BPRIM_TYPES;
 }
 
-HdResourceRegistrySharedPtr HdWolfiRenderDelegate::GetResourceRegistry() const {
-  return _resourceRegistry;
-}
-
-HdRenderPassSharedPtr HdWolfiRenderDelegate::CreateRenderPass(
-    HdRenderIndex* index, HdRprimCollection const& collection) {
-  if (!_renderPass) {
-    _renderPass = std::make_shared<HdWolfiRenderPass>(index, collection, _renderParam);
-  }
-  return _renderPass;
-}
-
-HdInstancer* HdWolfiRenderDelegate::CreateInstancer(HdSceneDelegate* delegate,
-                                                    SdfPath const& id) {
-  return new HdWolfiInstancer(delegate, id);
-}
-
-void HdWolfiRenderDelegate::DestroyInstancer(HdInstancer* instancer) { delete instancer; }
-
 HdRprim* HdWolfiRenderDelegate::CreateRprim(TfToken const& typeId,
                                             SdfPath const& rprimId) {
-  if (typeId == HdPrimTypeTokens->mesh) {
-    return new HdWolfiMesh(rprimId, false /* isMeshLight */);
-  } else {
-    TF_CODING_ERROR("Unknown Rprim Type %s", typeId.GetText());
-  }
-
-  return nullptr;
+  // We accept the prim creation to satisfy the host, but the object does nothing.
+  // The actual data loading happens in the Observers (SetTerminalSceneIndex).
+  return new nullptr;
 }
 
 void HdWolfiRenderDelegate::DestroyRprim(HdRprim* rPrim) { delete rPrim; }
 
 HdSprim* HdWolfiRenderDelegate::CreateSprim(TfToken const& typeId,
                                             SdfPath const& sprimId) {
-  HdSprim* sprim = nullptr;
-  if (typeId == HdPrimTypeTokens->camera) {
-    sprim = new HdWolfiCamera(sprimId);
-  } else if (typeId == HdPrimTypeTokens->material) {
-    sprim = new HdWolfiMaterial(sprimId);
-  } else if (typeId == HdPrimTypeTokens->light ||
-             typeId == HdPrimTypeTokens->distantLight ||
-             typeId == HdPrimTypeTokens->domeLight ||
-             typeId == HdPrimTypeTokens->rectLight ||
-             typeId == HdPrimTypeTokens->diskLight ||
-             typeId == HdPrimTypeTokens->cylinderLight ||
-             typeId == HdPrimTypeTokens->sphereLight ||
-             typeId == HdPrimTypeTokens->meshLight ||
-             typeId == HdPrimTypeTokens->pluginLight) {
-    sprim = new HdWolfiLight(sprimId, typeId);
-
-    // Disregard fallback prims in count.
-    if (sprim && sprim->GetId() != SdfPath()) {
-      _renderParam->IncreaseSceneLightCount();
-    }
-  } else if (typeId == HdPrimTypeTokens->extComputation) {
-    sprim = new HdExtComputation(sprimId);
-  } else {
-    TF_CODING_ERROR("Unknown Sprim Type %s", typeId.GetText());
-  }
-
-  return sprim;
+  // We accept the prim creation to satisfy the host, but the object does nothing.
+  // The actual data loading happens in the Observers (SetTerminalSceneIndex).
+  return nullptr;
 }
 
 HdSprim* HdWolfiRenderDelegate::CreateFallbackSprim(TfToken const& typeId) {
   // For fallback sprims, create objects with an empty scene path.
   // They'll use default values and won't be updated by a scene delegate.
-  return CreateSprim(typeid, SdfPath::EmptyPath())
+  return nullptr;
 }
 
-void HdWolfiRenderDelegate::DestroySprim(HdSprim* sprim) {
-  if (dynamic_cast<HdWolfiLight*>(sprim)) {
-    // Disregard fallback prims in count.
-    if (sprim->GetId() != SdfPath()) {
-      _renderParam->DecreaseSceneLightCount();
-    }
-  }
-  delete sprim;
-}
+void HdWolfiRenderDelegate::DestroySprim(HdSprim* sprim) { delete sprim; }
 
 HdBprim* HdWolfiRenderDelegate::CreateBprim(TfToken const& typeId,
                                             SdfPath const& bprimId) {
-  if (typeId == HdPrimTypeTokens->renderBuffer) {
-    return new HdWolfiRenderBuffer(bprimId);
-  } else if (typeId == HdPrimTypeTokens->renderSettings) {
-    return new HdWolfiRenderSettings(bprimId);
-  } else {
-    TF_CODING_ERROR("Unknown Bprim Type %s", typeId.GetText());
-  }
+  // We accept the prim creation to satisfy the host, but the object does nothing.
+  // The actual data loading happens in the Observers (SetTerminalSceneIndex).
   return nullptr;
 }
 
 HdBprim* HdWolfiRenderDelegate::CreateFallbackBprim(TfToken const& typeId) {
-  return CreateBprim(typeId, SdfPath::EmptyPath());
+  return nullptr;
 }
 
 void HdWolfiRenderDelegate::DestroyBprim(HdBprim* bPrim) { delete bPrim; }
+
+// -----------------------------------------------------------------------------
+// Stubs (Required by Base Class but unused in Hydra 2.0)
+// -----------------------------------------------------------------------------
+
+HdResourceRegistrySharedPtr HdWolfiRenderDelegate::GetResourceRegistry() const {
+  return nullptr;
+}
+
+HdInstancer* HdWolfiRenderDelegate::CreateInstancer(HdSceneDelegate*, SdfPath const&) {
+  return nullptr;
+}
+void HdWolfiRenderDelegate::DestroyInstancer(HdInstancer*) {}
+
+HdRenderParam* HdWolfiRenderDelegate::GetRenderParam() const {
+  return _renderParam.get();
+}
 
 HdAovDescriptor HdWolfiRenderDelegate::GetDefaultAovDescriptor(
     TfToken const& name) const {
@@ -216,15 +194,9 @@ TfTokenVector HdWolfiRenderDelegate::GetMaterialRenderContexts() const {
 #endif
 }
 
-TfTokenVector HdWolfiRenderDelegate::GetShaderSourceTypes() const {
-  return HdWolfiMaterial::GetShaderSourceTypes();
-}
-
-#if HD_API_VERSION > 46
 TfTokenVector HdWolfiRenderDelegate::GetRenderSettingsNamespaces() const {
   return {_tokens->wolfi};
 }
-#endif
 
 #if HD_API_VERSION >= 60
 HdContainerDataSourceHandle HdWolfiRenderDelegate::GetCapabilities() const {
@@ -296,24 +268,6 @@ HdRenderIndex* HdWolfiRenderDelegate::GetRenderIndex() const {
   return nullptr;
 }
 
-#if HD_API_VERSION >= 55
-
-////////////////////////////////////////////////////////////////////////////
-///
-/// Hydra 2.0 API
-///
-////////////////////////////////////////////////////////////////////////////
-
-void HdWolfiRenderDelegate::SetTerminalSceneIndex(
-    const HdSceneIndexBaseRefPtr& terminalSceneIndex) {
-  if (terminalSceneIndex) {
-    if (!_wolfiSceneIndex) {
-      _wolfiSceneIndex =
-          std::make_unique<HdWolfiSceneIndex>(terminalSceneIndex, _renderParam.get());
-    }
-  }
-}
-
 void HdWolfiRenderDelegate::Update() {
   if (_wolfiSceneIndex) {
     _wolfiSceneIndex->Update();
@@ -322,19 +276,5 @@ void HdWolfiRenderDelegate::Update() {
     return;
   }
 }
-
-#if HD_API_VERSION >= 71
-bool HdWolfiRenderDelegate::IsParallelSyncEnabled(const TfToken& primType) const {
-  // The prim types below have been reviewed for Sync thread safety.
-  //
-  // Notable exceptions include integrator, renderSettings,
-  // volume, and lights.  These exceptions are generally due
-  // to interaction with HdChangeTracker state.
-  return _enableParallelPrimSync &&
-         (primType == HdPrimTypeTokens->camera || primType == HdPrimTypeTokens->material);
-}
-#endif
-
-#endif
 
 PXR_NAMESPACE_CLOSE_SCOPE

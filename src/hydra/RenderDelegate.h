@@ -7,6 +7,36 @@
 
 PXR_NAMESPACE_OPEN_SCOPE
 
+// -----------------------------------------------------------------------------
+// Null Prims (The "Black Hole" optimization)
+// -----------------------------------------------------------------------------
+// In Hydra 2.0, we rely on Observers. However, the base class requires us to
+// return objects. We return these "Null" objects that do absolutely nothing.
+// This allows us to delete HdWolfiMesh.cpp, HdWolfiMaterial.cpp, etc.
+
+class NullRprim : public HdRprim {
+ public:
+  NullRprim(SdfPath const& id) : HdRprim(id) {}
+  void Sync(HdSceneDelegate*, HdRenderParam*, HdDirtyBits*, TfToken const&) override {}
+  HdDirtyBits GetInitialDirtyBitsMask() const override { return 0; }
+  HdDirtyBits _PropagateDirtyBits(HdDirtyBits bits) const override { return 0; }
+  void _InitRepr(TfToken const&, HdDirtyBits) override {}
+};
+
+class NullSprim : public HdSprim {
+ public:
+  NullSprim(SdfPath const& id) : HdSprim(id) {}
+  void Sync(HdSceneDelegate*, HdRenderParam*, HdDirtyBits*) override {}
+  HdDirtyBits GetInitialDirtyBitsMask() const override { return 0; }
+};
+
+class NullBprim : public HdBprim {
+ public:
+  NullBprim(SdfPath const& id) : HdBprim(id) {}
+  void Sync(HdSceneDelegate*, HdRenderParam*, HdDirtyBits*) override {}
+  HdDirtyBits GetInitialDirtyBitsMask() const override { return 0; }
+};
+
 class HdWolfiRenderDelegate : public HdRenderDelegate {
  public:
   HdWolfiRenderDelegate();
@@ -56,15 +86,9 @@ class HdWolfiRenderDelegate : public HdRenderDelegate {
 
   TfTokenVector GetMaterialRenderContexts() const override;
 
-  TfTokenVector GetShaderSourceTypes() const override;
-
-#if HD_API_VERSION > 46
-
   TfTokenVector GetRenderSettingsNamespaces() const override;
-#endif
 
 #if HD_API_VERSION >= 60
-
   HdContainerDataSourceHandle GetCapabilities() const override;
 #endif
 
@@ -83,8 +107,6 @@ class HdWolfiRenderDelegate : public HdRenderDelegate {
   /// Restart background rendering threads.
   bool Restart() override;
 
-#if HD_API_VERSION >= 55
-
   ////////////////////////////////////////////////////////////////////////////
   ///
   /// Hydra 2.0 API
@@ -94,13 +116,6 @@ class HdWolfiRenderDelegate : public HdRenderDelegate {
   void SetTerminalSceneIndex(const HdSceneIndexBaseRefPtr& inputSceneIndex) override;
 
   void Update() override;
-
-#if HD_API_VERSION >= 71
-
-  bool IsParallelSyncEnabled(const TfToken& primType) const override;
-#endif
-
-#endif
 
   // ------------------------------------------------------------------------
   // Public (non-virtual) API
@@ -117,8 +132,6 @@ class HdWolfiRenderDelegate : public HdRenderDelegate {
 
   void _Initialize();
 
-  static int _GetCpuConfig(const HdRenderSettingsMap& settingsMap);
-
  protected:
   static const TfTokenVector SUPPORTED_RPRIM_TYPES;
   static const TfTokenVector SUPPORTED_SPRIM_TYPES;
@@ -128,7 +141,6 @@ class HdWolfiRenderDelegate : public HdRenderDelegate {
 
   std::unique_ptr<HdWolfiSceneIndex> _wolfiSceneIndex;
 
-  HdResourceRegistrySharedPtr _resourceRegistry;
   HdRenderPassSharedPtr _renderPass;
   HdRenderSettingDescriptorList _settingDescriptors;
 };
