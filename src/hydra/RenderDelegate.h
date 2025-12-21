@@ -7,36 +7,6 @@
 
 PXR_NAMESPACE_OPEN_SCOPE
 
-// -----------------------------------------------------------------------------
-// Null Prims (The "Black Hole" optimization)
-// -----------------------------------------------------------------------------
-// In Hydra 2.0, we rely on Observers. However, the base class requires us to
-// return objects. We return these "Null" objects that do absolutely nothing.
-// This allows us to delete HdWolfiMesh.cpp, HdWolfiMaterial.cpp, etc.
-
-class NullRprim : public HdRprim {
- public:
-  NullRprim(SdfPath const& id) : HdRprim(id) {}
-  void Sync(HdSceneDelegate*, HdRenderParam*, HdDirtyBits*, TfToken const&) override {}
-  HdDirtyBits GetInitialDirtyBitsMask() const override { return 0; }
-  HdDirtyBits _PropagateDirtyBits(HdDirtyBits bits) const override { return 0; }
-  void _InitRepr(TfToken const&, HdDirtyBits) override {}
-};
-
-class NullSprim : public HdSprim {
- public:
-  NullSprim(SdfPath const& id) : HdSprim(id) {}
-  void Sync(HdSceneDelegate*, HdRenderParam*, HdDirtyBits*) override {}
-  HdDirtyBits GetInitialDirtyBitsMask() const override { return 0; }
-};
-
-class NullBprim : public HdBprim {
- public:
-  NullBprim(SdfPath const& id) : HdBprim(id) {}
-  void Sync(HdSceneDelegate*, HdRenderParam*, HdDirtyBits*) override {}
-  HdDirtyBits GetInitialDirtyBitsMask() const override { return 0; }
-};
-
 class HdWolfiRenderDelegate : public HdRenderDelegate {
  public:
   HdWolfiRenderDelegate();
@@ -137,7 +107,7 @@ class HdWolfiRenderDelegate : public HdRenderDelegate {
   static const TfTokenVector SUPPORTED_SPRIM_TYPES;
   static const TfTokenVector SUPPORTED_BPRIM_TYPES;
 
-  std::shared_ptr<HdWolfikanoRenderer> _renderParam;
+  std::shared_ptr<HdWolfiRenderer> _renderParam;
 
   std::unique_ptr<HdWolfiSceneIndex> _wolfiSceneIndex;
 

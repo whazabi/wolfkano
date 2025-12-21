@@ -20,9 +20,10 @@ const TfTokenVector HdWolfiRenderDelegate::SUPPORTED_RPRIM_TYPES = {
 };
 
 const TfTokenVector HdWolfiRenderDelegate::SUPPORTED_SPRIM_TYPES = {
-    HdPrimTypeTokens->camera,         HdPrimTypeTokens->material,
-    HdPrimTypeTokens->light,          HdPrimTypeTokens->sphereLight,
-    HdPrimTypeTokens->extComputation,
+    HdPrimTypeTokens->camera,
+    HdPrimTypeTokens->material,
+    HdPrimTypeTokens->light,
+    HdPrimTypeTokens->sphereLight,
 };
 
 const TfTokenVector HdWolfiRenderDelegate::SUPPORTED_BPRIM_TYPES = {
@@ -31,15 +32,14 @@ const TfTokenVector HdWolfiRenderDelegate::SUPPORTED_BPRIM_TYPES = {
 
 HdWolfiRenderDelegate::HdWolfiRenderDelegate()
     : HdRenderDelegate(HdRenderSettingsMap()),
-      _renderParam(std::make_shared<HdWolfikanoRenderer>()) {
+      _renderParam(std::make_shared<HdWolfiRenderer>()) {
   if (_renderParam->IsValid()) {
     _Initialize();
   }
 }
 
 HdWolfiRenderDelegate::HdWolfiRenderDelegate(HdRenderSettingsMap const& settingsMap)
-    : HdRenderDelegate(settingsMap),
-      _renderParam(std::make_shared<HdWolfikanoRenderer>()) {
+    : HdRenderDelegate(settingsMap), _renderParam(std::make_shared<HdWolfiRenderer>()) {
   if (_renderParam->IsValid()) {
     _Initialize();
   }
