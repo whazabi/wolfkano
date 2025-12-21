@@ -1,9 +1,9 @@
 #pragma once
 
-#include "pxr/imaging/hd/renderDelegate.h"
-#include "pxr/imaging/hd/resourceRegistry.h"
-#include "pxr/imaging/hd/version.h"
-#include "pxr/pxr.h"
+#include <pxr/imaging/hd/renderDelegate.h>
+#include <pxr/imaging/hd/resourceRegistry.h>
+#include <pxr/imaging/hd/version.h>
+#include <pxr/pxr.h>
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -124,9 +124,9 @@ class HdWolfiRenderDelegate : public HdRenderDelegate {
   static const TfTokenVector SUPPORTED_SPRIM_TYPES;
   static const TfTokenVector SUPPORTED_BPRIM_TYPES;
 
-  std::shared_ptr<HdWolfiSession> _renderParam;
+  std::shared_ptr<HdWolfikanoRenderer> _renderParam;
 
-  std::unique_ptr<HdWolfiSceneIndex> _antennaFactorySceneIndices;
+  std::unique_ptr<HdWolfiSceneIndex> _wolfiSceneIndex;
 
   HdResourceRegistrySharedPtr _resourceRegistry;
   HdRenderPassSharedPtr _renderPass;
@@ -134,5 +134,3 @@ class HdWolfiRenderDelegate : public HdRenderDelegate {
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE
-
-#endif  // EXT_RMANPKG_PLUGIN_RENDERMAN_PLUGIN_HD_PRMAN_RENDER_DELEGATE_H
