@@ -15,7 +15,8 @@
     "meshoptimizer",
     "shader-slang",
     "imgui",
-    "bshoshany-thread-pool"
+    "bshoshany-thread-pool",
+    "usd"
   ],
   "builtin-baseline": "594ad8871e1e8e45f8e626c015fd611163430207"
 }

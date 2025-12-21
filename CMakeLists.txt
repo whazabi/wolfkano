@@ -18,6 +18,7 @@ find_package(fastgltf REQUIRED)
 find_package(meshoptimizer REQUIRED)
 find_package(slang REQUIRED)
 find_package(imgui REQUIRED)
+find_package(pxr REQUIRED)
 
 # bshoshany-thread-pool is header-only
 find_path(BSHOSHANY_THREAD_POOL_INCLUDE_DIRS "BS_thread_pool.hpp")
@@ -61,3 +62,4 @@ set(RequiredVulkanSDKLIBS
 add_subdirectory(src/core)
 add_subdirectory(src/engine)
 add_subdirectory(src/examples)
+add_subdirectory(src/hydra)

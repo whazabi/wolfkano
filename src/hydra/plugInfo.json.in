@@ -1,0 +1,20 @@
+{
+    "Plugins": [
+        {
+            "Info": {
+                "Types": {
+                    "HdWolfiPlugin": {
+                        "bases": ["HdRendererPlugin"],
+                        "displayName": "WOLFI",
+                        "priority": 0
+                    }
+                }
+            },
+            "LibraryPath": "@CMAKE_SHARED_LIBRARY_PREFIX@hdWolfi@CMAKE_SHARED_LIBRARY_SUFFIX@",
+            "Name": "hdWolfi",
+            "ResourcePath": "resources",
+            "Root": "..",
+            "Type": "library"
+        }
+    ]
+}
