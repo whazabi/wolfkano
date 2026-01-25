@@ -9,12 +9,6 @@
 
 PXR_NAMESPACE_OPEN_SCOPE
 
-#if HD_API_VERSION >= 71
-TF_DEFINE_ENV_SETTING(HD_WOLFI_ENABLE_PARALLEL_PRIM_SYNC, true,
-                      "Enables parallel prim Sync for supported prim types");
-static bool _enableParallelPrimSync = TfGetEnvSetting(HD_WOLFI_ENABLE_PARALLEL_PRIM_SYNC);
-#endif
-
 const TfTokenVector HdWolfiRenderDelegate::SUPPORTED_RPRIM_TYPES = {
     HdPrimTypeTokens->mesh,
 };
@@ -31,15 +25,10 @@ const TfTokenVector HdWolfiRenderDelegate::SUPPORTED_BPRIM_TYPES = {
 };
 
 HdWolfiRenderDelegate::HdWolfiRenderDelegate()
-    : HdRenderDelegate(HdRenderSettingsMap()),
-      _renderParam(std::make_shared<HdWolfiRenderer>()) {
-  if (_renderParam->IsValid()) {
-    _Initialize();
-  }
-}
+    : HdRenderDelegate(HdRenderSettingsMap()) {}
 
 HdWolfiRenderDelegate::HdWolfiRenderDelegate(HdRenderSettingsMap const& settingsMap)
-    : HdRenderDelegate(settingsMap), _renderParam(std::make_shared<HdWolfiRenderer>()) {
+    : HdRenderDelegate(settingsMap), _renderParam(std::make_shared<HdWolfiSession>()) {
   if (_renderParam->IsValid()) {
     _Initialize();
   }
@@ -53,13 +42,13 @@ void HdWolfiRenderDelegate::_Initialize() {
   // Prepare list of render settings descriptors
   _settingDescriptors.reserve(3);
   _settingDescriptors[0] = {"Enable Scene Lighting",
-                            HdWolfiRenderSttingsTokens->enableLighting,
+                            HdWolfiRenderSettingsTokens->enableLighting,
                             VtValue(HdWolfiConfig::GetInstance().useLighting)};
   _settingDescriptors[1] = {"Maximum number of lights",
-                            HdWolfiRenderSttingsTokens->maxLights,
+                            HdWolfiRenderSettingsTokens->maxLights,
                             VtValue(HdWolfiConfig::GetInstance().maxLights)};
   _settingDescriptors[2] = {"Enable Ambient Occlusion",
-                            HdWolfiRenderSttingsTokens->enableAmbientOcclusion,
+                            HdWolfiRenderSettingsTokens->enableAmbientOcclusion,
                             VtValue(HdWolfiConfig::GetInstance().enableSSAO)};
 
   _PopulateDefaultSettings(_settingDescriptors);
@@ -163,7 +152,7 @@ void HdWolfiRenderDelegate::DestroyBprim(HdBprim* bPrim) { delete bPrim; }
 // -----------------------------------------------------------------------------
 
 HdResourceRegistrySharedPtr HdWolfiRenderDelegate::GetResourceRegistry() const {
-  return nullptr;
+  return HdResourceRegistrySharedPtr();
 }
 
 HdInstancer* HdWolfiRenderDelegate::CreateInstancer(HdSceneDelegate*, SdfPath const&) {
@@ -197,16 +186,6 @@ TfTokenVector HdWolfiRenderDelegate::GetMaterialRenderContexts() const {
 TfTokenVector HdWolfiRenderDelegate::GetRenderSettingsNamespaces() const {
   return {_tokens->wolfi};
 }
-
-#if HD_API_VERSION >= 60
-HdContainerDataSourceHandle HdWolfiRenderDelegate::GetCapabilities() const {
-  static const HdContainerDataSourceHandle result =
-      HdRenderCapabilitiesSchema::Builder()
-          .SetMotionBlur(HdRetainedTypedSampledDataSource<bool>::New(false))
-          .Build();
-  return result;
-}
-#endif
 
 void HdWolfiRenderDelegate::SetRenderSetting(TfToken const& key, VtValue const& value) {
   HdRenderDelegate::SetRenderSetting(key, value);

@@ -1,16 +1,16 @@
-#pragma
+#pragma once
 
 PXR_NAMESPACE_OPEN_SCOPE
 
 class HdWolfiSceneIndex {
  public:
   HdWolfiSceneIndex(const HdSceneIndexBaseRefPtr& inputSceneIndex,
-                    HdWolfiRenderer* renderParam);
+                    HdWolfiSession* renderParam);
 
   void Update();
 
  private:
-  static HdContainerDataSourceHandle _Args(HdWolfiRenderer* const renderParam);
+  static HdContainerDataSourceHandle _Args(HdWolfiSession* const renderParam);
 
   HdsiPrimTypeNoticeBatchingSceneIndexRefPtr _noticeBatchingSceneIndex;
   HdsiPrimManagingSceneIndexObserverRefPtr _primManagingSceneIndexObserver;

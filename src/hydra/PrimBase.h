@@ -9,7 +9,7 @@ class HdWolfiPrimBase : public HdsiPrimManagingSceneIndexObserver::PrimBase {
   HdWolfiPrimBase(HdWolfiPrimBase* renderParam) : _renderParam(renderParam) {};
   ~HdWolfiPrimBase() override = default;
 
-  HdWolfiRenderer* _renderParam;
+  HdWolfiSession* _renderParam;
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE

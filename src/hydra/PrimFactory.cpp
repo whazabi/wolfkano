@@ -1,8 +1,9 @@
 #include "HdPrimFactory.h"
+#include "Mesh.h"
 
 PXR_NAMESPACE_OPEN_SCOPE
 
-HdWolfiPrimFactory::HdWolfiPrimFactory(HdWolfiRenderer* const renderParam)
+HdWolfiPrimFactory::HdWolfiPrimFactory(HdWolfiSession* const renderParam)
     : _renderParam(renderParam) {}
 
 HdsiPrimManagingSceneIndexObserver::PrimBaseHandle HdWolfiPrimFactory::CreatePrim(

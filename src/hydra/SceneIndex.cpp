@@ -8,14 +8,14 @@
 PXR_NAMESPACE_OPEN_SCOPE
 
 HdWolfiSceneIndex::HdWolfiSceneIndex(const HdSceneIndexBaseRefPtr& terminalSceneIndex,
-                                     HdWolfiRenderer* renderParam)
+                                     HdWolfiSession* renderParam)
     : _noticeBatchingSceneIndex(HdsiPrimTypeNoticeBatchingSceneIndex::New(
           terminalSceneIndex,
           HdWolfiPrimFactory::GetPrimTypeNoticeBatchingSceneIndexInputArgs())),
       _primManagingSceneIndexObserver(HdsiPrimManagingSceneIndexObserver::New(
           _noticeBatchingSceneIndex, _Args(renderParam))) {}
 
-HdContainerDataSourceHandle HdWolfiSceneIndex::_Args(HdWolfiRenderer* const renderParam) {
+HdContainerDataSourceHandle HdWolfiSceneIndex::_Args(HdWolfiSession* const renderParam) {
   using DataSrc = HdRetainedTypedSampledDataSource<
       HdsiPrimManagingSceneIndexObserver::PrimFactoryBaseHandle>;
 

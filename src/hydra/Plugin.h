@@ -9,9 +9,10 @@ class HdWolfiPlugin : public HdRendererPlugin {
   HdWolfiPlugin() = default;
   ~HdWolfiPlugin() override = default;
 
-  bool IsSupported(bool gpuEnabled) const override;
+  bool IsSupported(HdRendererCreateArgs const& rendererCreateArgs,
+                   std::string* reason = nullptr) const override;
 
-  HdRenderDelegate* CreateRenderDelegate() override;
+  HdRendererDelegate* CreateRenderDelegate() override;
   HdRenderDelegate* CreateRenderDelegate(HdRenderSettingsMap const& settingsMap) override;
 
   void DeleteRenderDelegate(HdRenderDelegate* renderDelegate) override;

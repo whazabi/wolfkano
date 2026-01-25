@@ -23,7 +23,7 @@ class HdWolfiPrimFactory : public HdsiPrimManagingSceneIndexObserver::PrimFactor
   static const HdContainerDataSourceHandle GetPrimTypeNoticeBatchingSceneIndexInputArgs();
 
  private:
-  HdWolfiRenderer* const _renderParam;
+  HdWolfiSession* const _renderParam;
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE

@@ -58,10 +58,6 @@ class HdWolfiRenderDelegate : public HdRenderDelegate {
 
   TfTokenVector GetRenderSettingsNamespaces() const override;
 
-#if HD_API_VERSION >= 60
-  HdContainerDataSourceHandle GetCapabilities() const override;
-#endif
-
   void SetRenderSetting(TfToken const& key, VtValue const& value) override;
 
   bool IsPauseSupported() const override { return true; }
@@ -107,7 +103,7 @@ class HdWolfiRenderDelegate : public HdRenderDelegate {
   static const TfTokenVector SUPPORTED_SPRIM_TYPES;
   static const TfTokenVector SUPPORTED_BPRIM_TYPES;
 
-  std::shared_ptr<HdWolfiRenderer> _renderParam;
+  std::shared_ptr<HdWolfiSession> _renderParam;
 
   std::unique_ptr<HdWolfiSceneIndex> _wolfiSceneIndex;
 
