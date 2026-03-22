@@ -9,6 +9,13 @@ class HdWolfiPlugin : public HdRendererPlugin {
   HdWolfiPlugin() = default;
   ~HdWolfiPlugin() override = default;
 
+  /* Hydra 2.0 */
+  bool IsSupported(HdContainerDataSourceHandle const& rendererCreateArgs,
+                   std::string* reasonWhyNot = nullptr) const override;
+  
+  
+
+  /* Hydra 1.0 */
   bool IsSupported(bool gpuEnabled) const override;
 
   HdRenderDelegate* CreateRenderDelegate() override;
