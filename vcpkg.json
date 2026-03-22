@@ -16,7 +16,10 @@
     "shader-slang",
     "imgui",
     "bshoshany-thread-pool",
-    "usd"
+    {
+      "name": "usd",
+      "version>=": "26.3"
+    }
   ],
   "builtin-baseline": "b472291f295551b7127359ea38fdd2ca092f6f1b"
 }

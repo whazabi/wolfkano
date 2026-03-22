@@ -550,7 +550,7 @@ std::shared_ptr<Model> GLTFLoader::load(const std::string& filePath) {
   return model;
 }
 
-template <BS::opt_t Options>
+template <BS::tp Options>
 std::shared_ptr<Model> GLTFLoader::load(const std::string& filePath,
                                         BS::thread_pool<Options>& pool,
                                         std::function<void(int, int)> callback) {

@@ -18,7 +18,7 @@ find_package(fastgltf REQUIRED)
 find_package(meshoptimizer REQUIRED)
 find_package(slang REQUIRED)
 find_package(imgui REQUIRED)
-find_package(pxr REQUIRED)
+find_package(pxr 0.26.3 CONFIG REQUIRED)
 
 # bshoshany-thread-pool is header-only
 find_path(BSHOSHANY_THREAD_POOL_INCLUDE_DIRS "BS_thread_pool.hpp")

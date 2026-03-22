@@ -1,26 +1,24 @@
 #pragma once
 
+#include <pxr/imaging/hd/retainedDataSource.h>
+#include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hdsi/primManagingSceneIndexObserver.h>
+#include <pxr/imaging/hdsi/primTypeNoticeBatchingSceneIndex.h>
+
+#include "Session.h"
 
 PXR_NAMESPACE_OPEN_SCOPE
 
-using HdWolfiPrimFactoryHandle = std::shared_potr<class HdWolfiPrimFactory>;
-
-/// \class HdWolfiPrimFactory
-///
-/// Implements HdsiPrimManagingSceneIndexObserver::PrimFactoryBase
-/// to translate scene index prims into crater::Create/Modify/DeleteFoo
-/// calls.
-///
-class HdWolfiPrimFactory : public HdsiPrimManagingSceneIndexObserver::PrimFactoryBase {
+class HdWolfiPrimFactory final
+    : public HdsiPrimManagingSceneIndexObserver::PrimFactoryBase {
  public:
-  HdWolfiPrimFactory(HdWolfiSession* renderParam);
+  explicit HdWolfiPrimFactory(HdWolfiSession* renderParam);
 
   HdsiPrimManagingSceneIndexObserver::PrimBaseHandle CreatePrim(
       const HdSceneIndexObserver::AddedPrimEntry& entry,
       const HdsiPrimManagingSceneIndexObserver* observer) override;
 
-  static const HdContainerDataSourceHandle GetPrimTypeNoticeBatchingSceneIndexInputArgs();
+  static HdContainerDataSourceHandle GetPrimTypeNoticeBatchingSceneIndexInputArgs();
 
  private:
   HdWolfiSession* const _renderParam;

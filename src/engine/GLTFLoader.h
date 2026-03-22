@@ -33,7 +33,7 @@ class GLTFLoader {
 
   std::shared_ptr<Model> load(const std::vector<char>& buffer);
   std::shared_ptr<Model> load(const std::string& filePath);
-  template <BS::opt_t Options>
+  template <BS::tp Options>
   std::shared_ptr<Model> load(const std::string& filePath, BS::thread_pool<Options>& pool,
                               std::function<void(int, int)> callback);
 

@@ -2,39 +2,32 @@
 
 #include <pxr/imaging/hd/rendererPluginRegistry.h>
 
-#include "RenderDelegate.h"
+#include "Renderer.h"
 
 PXR_NAMESPACE_OPEN_SCOPE
 
-TF_REGISTRY_FUNCTION(TfType) { HdRendererPlugin::Define<HdWolfiPlugin>(); }
+TF_REGISTRY_FUNCTION(TfType) { HdRendererPluginRegistry::Define<HdWolfiPlugin>(); }
 
-bool HdWolfiPlugin::IsSupported(HdRendererCreateArgs const& rendererCreateArgs,
-                                std::string* reason) const {
-  const bool gpuEnabled = rendererCreateArgs.gpuEnabled;
-  const bool support =
-      gpuEnabled && HdWolfiRenderDelegate::IsSupported(rendererCreateArgs);
-  if (!support) {
-    TF_DEBUG(HD_RENDERER_PLUGIN)
-        .Msg("HdWolfiPlugin: Not supported on this system: %s\n",
-             gpuEnabled ? "Graphics interface not supported" : "GPU disabled");
-    if (reason) {
-      *reason = gpuEnabled ? "Graphics interface not supported" : "GPU disabled";
-    }
-  }
-  return support;
+bool HdWolfiPlugin::IsSupported(HdContainerDataSourceHandle const&, std::string*) const {
+  return true;
 }
 
-HdRenderDelegate* HdWolfiPlugin::CreateRenderDelegate() {
-  return new HdWolfiRenderDelegate();
+bool HdWolfiPlugin::IsSupported(HdRendererCreateArgs const&, std::string*) const { return true; }
+
+bool HdWolfiPlugin::IsSupported(bool gpuEnabled) const { return gpuEnabled; }
+
+std::unique_ptr<HdRenderer> HdWolfiPlugin::_CreateRenderer(
+    HdSceneIndexBaseRefPtr const& sceneIndex,
+    HdContainerDataSourceHandle const& rendererCreateArgs) {
+  return std::make_unique<HdWolfiRenderer>(sceneIndex, rendererCreateArgs);
 }
 
-HdRenderDelegate* HdWolfiPlugin::CreateRenderDelegate(
-    HdRenderSettingsMap const& settingsMap) {
-  return new HdWolfiRenderDelegate(settingsMap);
+HdRenderDelegate* HdWolfiPlugin::CreateRenderDelegate() { return nullptr; }
+
+HdRenderDelegate* HdWolfiPlugin::CreateRenderDelegate(HdRenderSettingsMap const&) {
+  return nullptr;
 }
 
-void HdWolfiPlugin::DeleteRenderDelegate(HdRenderDelegate* renderDelegate) {
-  delete renderDelegate;
-}
+void HdWolfiPlugin::DeleteRenderDelegate(HdRenderDelegate*) {}
 
 PXR_NAMESPACE_CLOSE_SCOPE

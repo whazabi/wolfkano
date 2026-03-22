@@ -1,10 +1,10 @@
-# Hydra Render Delegate Integration
+# Hydra Renderer Integration
 
-This directory contains a Hydra render delegate implementation for the Whazabi renderer, enabling USD/Hydra scene graph integration.
+This directory contains a Hydra 2.0 `HdRenderer` implementation for the Whazabi renderer, enabling USD/Hydra scene graph integration.
 
 ## Overview
 
-The Hydra render delegate provides an interface between USD's Hydra rendering framework and the Whazabi Vulkan renderer. This allows you to:
+The Hydra renderer provides an interface between USD's Hydra framework and the Whazabi Vulkan renderer. This allows you to:
 
 - Load and render USD scenes
 - Use Hydra's scene graph management
@@ -13,7 +13,7 @@ The Hydra render delegate provides an interface between USD's Hydra rendering fr
 
 ## Files
 
-- `RenderDelegate.h/cpp` - Main render delegate implementation
+- `Renderer.h/cpp` - Main `HdRenderer` implementation
 - `CMakeLists.txt` - Build configuration
 - `plugInfo.json.in` - USD plugin discovery configuration
 - `README.md` - This file
@@ -34,25 +34,17 @@ cmake --build build
 ## Usage Example
 
 ```cpp
-#include "hydra/RenderDelegate.h"
-#include "pxr/imaging/hd/engine.h"
-#include "pxr/imaging/hd/renderIndex.h"
+#include "hydra/Renderer.h"
+#include "pxr/imaging/hd/rendererPluginRegistry.h"
 
-// Create the render delegate
-HdRenderSettingsMap settings;
-auto renderDelegate = std::make_unique<HdWolfikanoDelegate>(settings);
-
-// Create Hydra engine and render index
-HdEngine engine;
-HdRenderIndex renderIndex(&*renderDelegate, HdDriverVector());
-
-// Use the engine to render your USD scene
-// ... scene loading and rendering code
+// Load the plugin and create the renderer from a scene index.
+// The renderer exposes HdLegacyRenderControlInterface for
+// compatibility with existing task-based clients.
 ```
 
 ## Integration Points
 
-The render delegate integrates with your existing renderer components:
+The renderer integrates with your existing renderer components:
 
 - **Core**: Uses Buffer, Context, Pipeline, etc. for GPU resource management
 - **Engine**: Integrates with Camera, Model loading, and render passes

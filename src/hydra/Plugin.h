@@ -1,24 +1,29 @@
 #pragma once
 
+#include <pxr/imaging/hd/rendererCreateArgs.h>
 #include <pxr/imaging/hd/rendererPlugin.h>
 
 PXR_NAMESPACE_OPEN_SCOPE
 
-class HdWolfiPlugin : public HdRendererPlugin {
+class HdWolfiPlugin final : public HdRendererPlugin {
  public:
   HdWolfiPlugin() = default;
   ~HdWolfiPlugin() override = default;
 
-  /* Hydra 2.0 */
   bool IsSupported(HdContainerDataSourceHandle const& rendererCreateArgs,
                    std::string* reasonWhyNot = nullptr) const override;
-
-  /* Hydra 1.0 */
+  bool IsSupported(HdRendererCreateArgs const& rendererCreateArgs,
+                   std::string* reasonWhyNot = nullptr) const override;
   bool IsSupported(bool gpuEnabled) const override;
 
-  HdRendererDelegate* CreateRenderDelegate() override;
-  HdRenderDelegate* CreateRenderDelegate(HdRenderSettingsMap const& settingsMap) override;
+ protected:
+  std::unique_ptr<HdRenderer> _CreateRenderer(
+      HdSceneIndexBaseRefPtr const& sceneIndex,
+      HdContainerDataSourceHandle const& rendererCreateArgs) override;
 
+ public:
+  HdRenderDelegate* CreateRenderDelegate() override;
+  HdRenderDelegate* CreateRenderDelegate(HdRenderSettingsMap const& settingsMap) override;
   void DeleteRenderDelegate(HdRenderDelegate* renderDelegate) override;
 
  private:

@@ -13,7 +13,7 @@ file(GLOB_RECURSE HYDRA_HEADERS
 add_library(${PROJECT_NAME} SHARED ${HYDRA_SOURCES} ${HYDRA_HEADERS})
 
 # Set C++ standard
-set_property(TARGET ${PROJECT_NAME} PROPERTY CXX_STANDARD 17)
+set_property(TARGET ${PROJECT_NAME} PROPERTY CXX_STANDARD 20)
 set_property(TARGET ${PROJECT_NAME} PROPERTY CXX_STANDARD_REQUIRED ON)
 
 # Include directories
@@ -22,19 +22,17 @@ target_include_directories(${PROJECT_NAME}
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${PXR_INCLUDE_DIRS}
     PRIVATE
-        ${CMAKE_SOURCE_DIR}/src/core
-        ${CMAKE_SOURCE_DIR}/src/engine
+        ${CMAKE_SOURCE_DIR}/src
 )
 
 # Link USD/Hydra libraries
 target_link_libraries(${PROJECT_NAME}
     PUBLIC
-        pxr::hd
-        pxr::usd
+        hd
+        hdsi
+        usd
+        glm
     PRIVATE
-        # Link to your core renderer libraries if needed
-        # core_renderer
-        # engine_renderer
 )
 
 # Set preprocessor definitions
