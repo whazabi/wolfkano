@@ -1,6 +1,17 @@
 #pragma once
 
+#include <pxr/imaging/hd/meshSchema.h>
+#include <pxr/imaging/hd/meshUtil.h>
+#include <pxr/imaging/hd/primOriginSchema.h>
+#include <pxr/imaging/hd/primvarSchema.h>
+#include <pxr/imaging/hd/primvarsSchema.h>
+#include <pxr/imaging/hdsi/primManagingSceneIndexObserver.h>
+#include <pxr/pxr.h>
+
 #include "PrimBase.h"
+#include "Session.h"
+#include "engine/Mesh.h"
+#include "engine/Object.h"
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -10,7 +21,7 @@ class HdWolfiMesh : public HdWolfiPrimBase {
  public:
   HdWolfiMesh(HdContainerDataSourceHandle const& source, SdfPath const& primPath,
               const HdsiPrimManagingSceneIndexObserver* observer,
-              HdWolfiRenderer* renderParam);
+              HdWolfiSession* renderParam);
   ~HdWolfiMesh() override = default;
 
  protected:
