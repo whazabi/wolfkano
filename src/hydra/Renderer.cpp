@@ -7,6 +7,10 @@
 
 PXR_NAMESPACE_OPEN_SCOPE
 
+HdRenderer::~HdRenderer() = default;
+
+HdLegacyRenderControlInterface* HdRenderer::GetLegacyRenderControl() { return nullptr; }
+
 HdWolfiRenderer::HdWolfiRenderer(const HdSceneIndexBaseRefPtr& sceneIndex,
                                  HdContainerDataSourceHandle const& rendererCreateArgs)
     : _rendererCreateArgs(rendererCreateArgs),

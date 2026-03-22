@@ -1,5 +1,6 @@
 #pragma once
 
+#include <pxr/imaging/hd/sceneIndex.h>
 #include <pxr/imaging/hd/sceneIndexObserver.h>
 #include <pxr/imaging/hdsi/primManagingSceneIndexObserver.h>
 

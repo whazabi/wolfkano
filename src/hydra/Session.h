@@ -11,6 +11,16 @@
 #include <string>
 #include <vector>
 
+#if defined(_WIN32)
+#if defined(hdWolfi_EXPORTS)
+#define HD_WOLFI_API __declspec(dllexport)
+#else
+#define HD_WOLFI_API __declspec(dllimport)
+#endif
+#else
+#define HD_WOLFI_API
+#endif
+
 PXR_NAMESPACE_OPEN_SCOPE
 
 #define HD_WOLFI_RENDER_SETTINGS_TOKENS \
@@ -19,7 +29,7 @@ PXR_NAMESPACE_OPEN_SCOPE
   (maxLights)                          \
   (enableAmbientOcclusion)
 
-TF_DECLARE_PUBLIC_TOKENS(HdWolfiRenderSettingsTokens, TF_API,
+TF_DECLARE_PUBLIC_TOKENS(HdWolfiRenderSettingsTokens, HD_WOLFI_API,
                          HD_WOLFI_RENDER_SETTINGS_TOKENS);
 
 struct HdWolfiMeshData {

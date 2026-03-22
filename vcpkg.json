@@ -18,7 +18,10 @@
     "bshoshany-thread-pool",
     {
       "name": "usd",
-      "version>=": "26.3"
+      "version>=": "26.3",
+      "features": [
+        "imaging"
+      ]
     }
   ],
   "builtin-baseline": "b472291f295551b7127359ea38fdd2ca092f6f1b"

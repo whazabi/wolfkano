@@ -73,9 +73,13 @@ void HdWolfiMaterial::_Sync(const HdsiPrimManagingSceneIndexObserver* observer) 
   if (const HdContainerDataSourceHandle nodes = network.GetNodes().GetContainer()) {
     const TfTokenVector nodeNames = nodes->GetNames();
     if (!nodeNames.empty()) {
-      const HdMaterialNodeSchema nodeSchema(nodes->Get(nodeNames.front()));
-      materialData.surfaceNodeIdentifier =
-          _GetValue(nodeSchema.GetNodeIdentifier(), TfToken()).GetString();
+      const HdContainerDataSourceHandle nodeContainer =
+          HdContainerDataSource::Cast(nodes->Get(nodeNames.front()));
+      if (nodeContainer) {
+        const HdMaterialNodeSchema nodeSchema(nodeContainer);
+        materialData.surfaceNodeIdentifier =
+            _GetValue(nodeSchema.GetNodeIdentifier(), TfToken()).GetString();
+      }
     }
   }
 

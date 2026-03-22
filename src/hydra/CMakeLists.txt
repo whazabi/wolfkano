@@ -18,10 +18,8 @@ set_property(TARGET ${PROJECT_NAME} PROPERTY CXX_STANDARD_REQUIRED ON)
 
 # Include directories
 target_include_directories(${PROJECT_NAME} 
-    PUBLIC
-        ${CMAKE_CURRENT_SOURCE_DIR}
-        ${PXR_INCLUDE_DIRS}
     PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_SOURCE_DIR}/src
 )
 
@@ -31,15 +29,11 @@ target_link_libraries(${PROJECT_NAME}
         hd
         hdsi
         usd
-        glm
-    PRIVATE
 )
 
 # Set preprocessor definitions
 target_compile_definitions(${PROJECT_NAME}
     PRIVATE
-        # USD/Hydra definitions
-        PXR_PYTHON_SUPPORT_ENABLED=0
         NOMINMAX
         _USE_MATH_DEFINES
         # Windows specific
