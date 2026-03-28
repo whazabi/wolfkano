@@ -87,6 +87,31 @@ function Find-VcpkgInstallation {
     return $null
 }
 
+function Initialize-GitEnvironment {
+    $gitCandidates = @(
+        (Get-Command git -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+        "C:\Program Files\Git\cmd\git.exe",
+        "C:\Program Files\Git\bin\git.exe",
+        "C:\Program Files (x86)\Git\cmd\git.exe",
+        "C:\Program Files (x86)\Git\bin\git.exe"
+    ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
+
+    if ($gitCandidates.Count -gt 0) {
+        $gitPath = $gitCandidates[0]
+        $gitDir = Split-Path $gitPath -Parent
+        if (-not ($env:PATH -split ';' | Where-Object { $_ -eq $gitDir })) {
+            $env:PATH = "$gitDir;$env:PATH"
+        }
+        $env:GIT = $gitPath
+        $env:VCPKG_FORCE_SYSTEM_BINARIES = "1"
+        Write-Host "✓ Using Git from: $gitPath" -ForegroundColor Green
+        return $true
+    }
+
+    Write-Host "⚠ Git not found in common locations. vcpkg may try to download its own tools." -ForegroundColor Yellow
+    return $false
+}
+
 function Initialize-BuildEnvironment {
     Write-Host "Initializing build environment..." -ForegroundColor Cyan
     
@@ -116,6 +141,8 @@ function Initialize-BuildEnvironment {
     } elseif (-not $env:VCPKG_ROOT) {
         Write-Host "⚠ vcpkg not found. Package management may not work." -ForegroundColor Yellow
     }
+
+    Initialize-GitEnvironment | Out-Null
     
     Write-Host "" # Empty line for better readability
 }
@@ -133,6 +160,9 @@ function Show-Help {
     Write-Host "  debug         - Build with Debug configuration"
     Write-Host "  release       - Build with Release configuration"
     Write-Host "  vcpkg-config  - Configure project with vcpkg (clean configure)"
+    Write-Host "  test          - Build and run all CTest tests"
+    Write-Host "  test-hydra    - Build and run the Hydra rendered-image regression test"
+    Write-Host "  update-hydra-golden - Build and refresh the Hydra golden image"
     Write-Host "  install       - Install the project"
     Write-Host "  run-triangle  - Run the Triangle example"
     Write-Host "  run-mesh      - Run the Mesh example"
@@ -317,6 +347,7 @@ function Get-CMakeGenerator {
 
 function Invoke-Configure {
     Write-Host "Configuring build system with vcpkg..." -ForegroundColor Green
+    Initialize-GitEnvironment | Out-Null
     
     # Check for vcpkg
     if (-not $env:VCPKG_ROOT) {
@@ -410,8 +441,45 @@ function Invoke-Configure {
     }
 }
 
-function Invoke-Build {
+function Test-BuildIsConfiguredForCurrentSettings {
+    return Test-Path "$BUILD_DIR/CMakeCache.txt"
+}
+
+function Invoke-EnsureConfigured {
+    Initialize-VSEnvironment | Out-Null
+
+    if (Test-BuildIsConfiguredForCurrentSettings) {
+        Write-Host "Using existing CMake configuration in '$BUILD_DIR'." -ForegroundColor Green
+        return
+    }
+
     Invoke-Configure
+}
+
+function Invoke-BuildTarget {
+    param(
+        [string]$TargetName
+    )
+
+    Invoke-EnsureConfigured
+    Write-Host "Building target '$TargetName' with $Config configuration..." -ForegroundColor Yellow
+    $cores = [Environment]::ProcessorCount
+    $genInfo = Get-CMakeGenerator $Generator
+
+    if ($genInfo.UsesConfig) {
+        cmake --build $BUILD_DIR --target $TargetName -j $cores
+    } else {
+        cmake --build $BUILD_DIR --target $TargetName --config $Config -j $cores
+    }
+
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Build failed"
+        exit 1
+    }
+}
+
+function Invoke-Build {
+    Invoke-EnsureConfigured
     Write-Host "Building project with $Config configuration..." -ForegroundColor Yellow
     $cores = [Environment]::ProcessorCount
     
@@ -490,6 +558,98 @@ function Invoke-Install {
     cmake --install $BUILD_DIR --config $Config
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Installation failed"
+        exit 1
+    }
+}
+
+function Invoke-Test {
+    Invoke-Build
+    Write-Host "Running CTest suite..." -ForegroundColor Yellow
+    $genInfo = Get-CMakeGenerator $Generator
+
+    if ($genInfo.UsesConfig) {
+        ctest --test-dir $BUILD_DIR --output-on-failure
+    } else {
+        ctest --test-dir $BUILD_DIR --output-on-failure -C $Config
+    }
+
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "CTest failed"
+        exit 1
+    }
+}
+
+function Get-HydraTestExecutablePath {
+    $candidatePaths = @(
+        (Join-Path $BUILD_DIR "tests\hydra\HdWolfiRenderedImageTest.exe"),
+        (Join-Path $BUILD_DIR "tests\hydra\$Config\HdWolfiRenderedImageTest.exe")
+    )
+
+    foreach ($candidate in $candidatePaths) {
+        if (Test-Path $candidate) {
+            return $candidate
+        }
+    }
+
+    return $null
+}
+
+function Sync-HydraTestRuntime {
+    param(
+        [string]$ExePath
+    )
+
+    if (-not $ExePath) {
+        return
+    }
+
+    $exeDir = Split-Path -Path $ExePath -Parent
+    $hdWolfiCandidates = @(
+        (Join-Path $BUILD_DIR "bin\\hdWolfi.dll"),
+        (Join-Path $BUILD_DIR "src\\hydra\\$Config\\hdWolfi.dll"),
+        (Join-Path $BUILD_DIR "src\\hydra\\hdWolfi.dll")
+    )
+
+    foreach ($candidate in $hdWolfiCandidates) {
+        if (Test-Path $candidate) {
+            Copy-Item -Path $candidate -Destination (Join-Path $exeDir "hdWolfi.dll") -Force
+            return
+        }
+    }
+
+    Write-Warning "Could not find a freshly built hdWolfi.dll to copy next to the Hydra test executable."
+}
+
+function Invoke-HydraTest {
+    param(
+        [switch]$UpdateGolden
+    )
+
+    Invoke-Build
+
+    $exePath = Get-HydraTestExecutablePath
+    if (-not $exePath) {
+        Write-Error "HdWolfiRenderedImageTest executable not found after build"
+        exit 1
+    }
+
+    Sync-HydraTestRuntime -ExePath $exePath
+
+    if ($UpdateGolden) {
+        Write-Host "Updating Hydra golden image..." -ForegroundColor Yellow
+        $env:WOLFI_UPDATE_GOLDEN = "1"
+    }
+
+    try {
+        & $exePath
+    } finally {
+        if ($UpdateGolden) {
+            Remove-Item Env:\WOLFI_UPDATE_GOLDEN -ErrorAction SilentlyContinue
+        }
+    }
+
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Hydra rendered-image test failed"
         exit 1
     }
 }
@@ -596,6 +756,15 @@ switch ($Target.ToLower()) {
     }
     "install" { 
         Invoke-Install 
+    }
+    "test" {
+        Invoke-Test
+    }
+    "test-hydra" {
+        Invoke-HydraTest
+    }
+    "update-hydra-golden" {
+        Invoke-HydraTest -UpdateGolden
     }
     "run-triangle" { 
         Invoke-RunTriangle 

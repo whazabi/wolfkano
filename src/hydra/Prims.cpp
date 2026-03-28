@@ -13,7 +13,7 @@ glm::mat4 _ToGlm(const GfMatrix4d& matrix) {
   glm::mat4 result(1.0f);
   for (int row = 0; row < 4; ++row) {
     for (int col = 0; col < 4; ++col) {
-      result[col][row] = static_cast<float>(matrix[row][col]);
+      result[row][col] = static_cast<float>(matrix[row][col]);
     }
   }
   return result;

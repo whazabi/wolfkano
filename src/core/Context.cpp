@@ -469,6 +469,27 @@ std::shared_ptr<Buffer> Context::createPersistentBuffer(size_t size,
                                   name);
 }
 
+std::shared_ptr<Buffer> Context::createReadbackBuffer(size_t size,
+                                                      VkBufferUsageFlags flags,
+                                                      const std::string& name) const {
+  const VkMemoryPropertyFlags cpuReadableMemoryFlags =
+      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+
+  return std::make_shared<Buffer>(this, memoryAllocator(),
+                                  VkBufferCreateInfo{
+                                      .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                                      .size = size,
+                                      .usage = flags,
+                                      .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                                  },
+                                  VmaAllocationCreateInfo{
+                                      .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT,
+                                      .usage = VMA_MEMORY_USAGE_GPU_TO_CPU,
+                                      .requiredFlags = cpuReadableMemoryFlags,
+                                  },
+                                  name);
+}
+
 std::shared_ptr<Buffer> Context::createStagingBuffer(VkDeviceSize size,
                                                      VkBufferUsageFlags flags,
                                                      const std::string& name) const {
@@ -610,10 +631,15 @@ void Context::createMemoryAllocator() {
 #endif
   };
 
-  const VmaAllocatorCreateInfo allocatorInfo = {
+  VmaAllocatorCreateFlags allocatorFlags = 0;
 #if defined(VK_KHR_buffer_device_address)
-      .flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT,
+  if (_enable12Features.bufferDeviceAddress == VK_TRUE) {
+    allocatorFlags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
+  }
 #endif
+
+  const VmaAllocatorCreateInfo allocatorInfo = {
+      .flags = allocatorFlags,
       .physicalDevice = _physicalDevice.vkPhysicalDevice(),
       .device = _device,
       .pVulkanFunctions = &vulkanFunctions,

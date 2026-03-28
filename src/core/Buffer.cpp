@@ -81,10 +81,25 @@ void Buffer::uploadStagingBufferToGPU(const VkCommandBuffer& cmdBuffer,
 }
 
 void Buffer::copyDataToBuffer(const void* data, size_t size) const {
+  memcpy(map(), data, size);
+}
+
+void* Buffer::map() const {
   if (!_mappedMemory) {
     VK_CHECK(vmaMapMemory(_allocator, _allocation, &_mappedMemory));
   }
-  memcpy(_mappedMemory, data, size);
+  return _mappedMemory;
+}
+
+void Buffer::invalidate(VkDeviceSize offset, VkDeviceSize size) const {
+  VK_CHECK(vmaInvalidateAllocation(_allocator, _allocation, offset, size));
+}
+
+void Buffer::unmap() const {
+  if (_mappedMemory) {
+    vmaUnmapMemory(_allocator, _allocation);
+    _mappedMemory = nullptr;
+  }
 }
 
 VkDeviceAddress Buffer::vkDeviceAddress() const {

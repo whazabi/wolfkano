@@ -1,18 +1,35 @@
 #pragma once
 
+#include <memory>
+
 #include <pxr/imaging/hd/legacyRenderControlInterface.h>
 #include <pxr/imaging/hd/renderer.h>
 
 #include "SceneIndex.h"
 #include "Session.h"
 
+namespace whzcore {
+class Buffer;
+class CommandQueueManager;
+class Context;
+class FrameBuffer;
+class Pipeline;
+class RenderPass;
+class ShaderModule;
+class Texture;
+}  // namespace whzcore
+
 PXR_NAMESPACE_OPEN_SCOPE
 
-class HdWolfiRenderer final : public HdRenderer {
+class HdWolfiRenderBuffer;
+
+class HD_WOLFI_API HdWolfiRenderer final : public HdRenderer {
  public:
   HdWolfiRenderer(const HdSceneIndexBaseRefPtr& sceneIndex,
                   HdContainerDataSourceHandle const& rendererCreateArgs);
   ~HdWolfiRenderer() override;
+
+  static const SdfPath& GetColorAovPath();
 
   HdLegacyRenderControlInterface* GetLegacyRenderControl() override;
 
@@ -78,13 +95,26 @@ class HdWolfiRenderer final : public HdRenderer {
   };
 
   void _InitializeSettings();
+  void _EnsureOffscreenResources();
+  void _RenderSnapshot(const HdWolfiSceneSnapshot& snapshot);
   HdAovDescriptor _GetDefaultAovDescriptor(const TfToken& name) const;
+  HdWolfiRenderBuffer* _GetColorRenderBuffer() const;
 
   HdContainerDataSourceHandle _rendererCreateArgs;
   std::shared_ptr<HdWolfiSession> _session;
   std::unique_ptr<HdWolfiSceneIndex> _sceneIndexObserver;
   HdRenderSettingsMap _settingsMap;
   HdRenderSettingDescriptorList _settingDescriptors;
+  std::unique_ptr<HdWolfiRenderBuffer> _colorRenderBuffer;
+  std::unique_ptr<whzcore::Context> _context;
+  std::unique_ptr<whzcore::CommandQueueManager> _graphicsQueue;
+  std::shared_ptr<whzcore::Texture> _colorTexture;
+  std::shared_ptr<whzcore::Buffer> _readbackBuffer;
+  std::shared_ptr<whzcore::RenderPass> _renderPass;
+  std::unique_ptr<whzcore::FrameBuffer> _frameBuffer;
+  std::shared_ptr<whzcore::ShaderModule> _vertexShader;
+  std::shared_ptr<whzcore::ShaderModule> _fragmentShader;
+  std::shared_ptr<whzcore::Pipeline> _pipeline;
   LegacyRenderControl _legacyRenderControl;
 };
 

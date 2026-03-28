@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.24)
 
 project("WHAZABI-Renderer" VERSION 0.0.1 LANGUAGES C CXX)
 
+include(CTest)
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -63,3 +65,7 @@ add_subdirectory(src/core)
 add_subdirectory(src/engine)
 add_subdirectory(src/examples)
 add_subdirectory(src/hydra)
+
+if(BUILD_TESTING)
+  add_subdirectory(tests)
+endif()

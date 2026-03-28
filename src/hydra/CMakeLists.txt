@@ -18,7 +18,7 @@ set_property(TARGET ${PROJECT_NAME} PROPERTY CXX_STANDARD_REQUIRED ON)
 
 # Include directories
 target_include_directories(${PROJECT_NAME} 
-    PRIVATE
+    PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_SOURCE_DIR}/src
 )
@@ -29,6 +29,8 @@ target_link_libraries(${PROJECT_NAME}
         hd
         hdsi
         usd
+    PRIVATE
+        whazabi_core
 )
 
 # Set preprocessor definitions
@@ -36,6 +38,7 @@ target_compile_definitions(${PROJECT_NAME}
     PRIVATE
         NOMINMAX
         _USE_MATH_DEFINES
+        HD_WOLFI_SHADER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/resources/shaders"
         # Windows specific
         $<$<PLATFORM_ID:Windows>:WIN32_LEAN_AND_MEAN>
         $<$<PLATFORM_ID:Windows>:UNICODE>

@@ -36,6 +36,9 @@ class Buffer final {
                                 uint64_t dstOffset = 0) const;
 
   void copyDataToBuffer(const void* data, size_t size) const;
+  void* map() const;
+  void invalidate(VkDeviceSize offset = 0, VkDeviceSize size = VK_WHOLE_SIZE) const;
+  void unmap() const;
 
   VkBuffer vkBuffer() const { return _buffer; }
 
