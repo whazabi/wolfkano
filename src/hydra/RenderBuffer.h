@@ -4,6 +4,7 @@
 #include <pxr/imaging/hd/renderBuffer.h>
 #include <pxr/imaging/hd/types.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -43,7 +44,7 @@ class HdWolfiRenderBuffer final : public HdRenderBuffer {
   HdFormat _format = HdFormatInvalid;
   bool _multiSampled = false;
   bool _converged = false;
-  uint32_t _mapCount = 0;
+  std::atomic<uint32_t> _mapCount{0};
   std::vector<uint8_t> _data;
 };
 

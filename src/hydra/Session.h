@@ -1,13 +1,16 @@
 #pragma once
 
 #include <glm/glm.hpp>
+#include <pxr/base/gf/vec2i.h>
 #include <pxr/base/tf/staticTokens.h>
 #include <pxr/base/vt/dictionary.h>
+#include <pxr/base/vt/array.h>
 #include <pxr/imaging/hd/renderDelegate.h>
 #include <pxr/usd/sdf/path.h>
 
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -42,6 +45,7 @@ struct HdWolfiMeshData {
   glm::vec3 maxAabb{0.0f};
   SdfPath materialId;
   bool doubleSided = false;
+  int primId = 0;
 };
 
 struct HdWolfiMaterialData {
@@ -69,12 +73,30 @@ struct HdWolfiLightData {
   bool specular = true;
 };
 
+struct HdWolfiRenderSettingsData {
+  GfVec2i resolution{0, 0};
+  SdfPath cameraPath;
+  bool active = false;
+  VtDictionary namespacedSettings;
+  TfTokenVector includedPurposes;
+  TfTokenVector materialBindingPurposes;
+};
+
+struct HdWolfiInstancerData {
+  std::vector<SdfPath> prototypes;
+  std::vector<std::vector<int>> instanceIndices;
+  std::vector<glm::mat4> instanceTransforms;
+  VtArray<bool> mask;
+  glm::mat4 transform{1.0f};
+};
+
 struct HdWolfiSceneSnapshot {
   std::map<SdfPath, HdWolfiMeshData> meshes;
   std::map<SdfPath, HdWolfiMaterialData> materials;
   std::map<SdfPath, HdWolfiCameraData> cameras;
   std::map<SdfPath, HdWolfiLightData> lights;
   SdfPath activeCamera;
+  std::optional<HdWolfiRenderSettingsData> activeRenderSettings;
   uint64_t sceneVersion = 0;
 };
 
@@ -95,7 +117,15 @@ class HdWolfiSession final : public HdRenderParam {
   void UpsertLight(const SdfPath& id, HdWolfiLightData light);
   void RemoveLight(const SdfPath& id);
 
+  void UpsertRenderSettings(const SdfPath& id, HdWolfiRenderSettingsData renderSettings);
+  void RemoveRenderSettings(const SdfPath& id);
+  std::optional<HdWolfiRenderSettingsData> GetActiveRenderSettings() const;
+
+  void UpsertInstancer(const SdfPath& id, HdWolfiInstancerData instancer);
+  void RemoveInstancer(const SdfPath& id);
+
   void SetActiveCamera(const SdfPath& id);
+  SdfPath GetRprimPathFromPrimId(int primId) const;
 
   HdWolfiSceneSnapshot GetSceneSnapshot() const;
   void UpdateRenderStats(VtDictionary& stats) const;
@@ -113,6 +143,8 @@ class HdWolfiSession final : public HdRenderParam {
  private:
   void _BumpSceneVersionLocked();
   void _ChooseFallbackActiveCameraLocked();
+  std::optional<HdWolfiRenderSettingsData> _GetActiveRenderSettingsLocked() const;
+  void _AppendInstancedMeshesLocked(std::map<SdfPath, HdWolfiMeshData>* meshes) const;
 
   mutable std::mutex _mutex;
   HdRenderSettingsMap _settingsMap;
@@ -120,6 +152,10 @@ class HdWolfiSession final : public HdRenderParam {
   std::map<SdfPath, HdWolfiMaterialData> _materials;
   std::map<SdfPath, HdWolfiCameraData> _cameras;
   std::map<SdfPath, HdWolfiLightData> _lights;
+  std::map<SdfPath, HdWolfiRenderSettingsData> _renderSettings;
+  std::map<SdfPath, HdWolfiInstancerData> _instancers;
+  std::map<SdfPath, int> _meshPrimIds;
+  std::vector<SdfPath> _primIdToPath{SdfPath()};
   SdfPath _activeCamera;
   uint64_t _sceneVersion = 0;
   uint64_t _lastRendererSyncVersion = 0;

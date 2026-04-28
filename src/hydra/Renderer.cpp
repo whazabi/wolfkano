@@ -2,19 +2,28 @@
 
 #include <glm/ext/matrix_clip_space.hpp>
 #include <glm/gtc/matrix_transform.hpp>
+#include <pxr/base/gf/matrix4d.h>
+#include <pxr/base/gf/rect2i.h>
 #include <pxr/base/gf/vec4f.h>
 #include <pxr/imaging/hd/aov.h>
+#include <pxr/imaging/hd/camera.h>
 #include <pxr/imaging/hd/cameraSchema.h>
 #include <pxr/imaging/hd/materialSchema.h>
 #include <pxr/imaging/hd/renderBuffer.h>
+#include <pxr/imaging/hd/renderPassState.h>
 #include <pxr/imaging/hd/tokens.h>
+#include <pxr/imaging/hdx/tokens.h>
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstddef>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <memory>
+#include <optional>
+#include <string>
 #include <vector>
 
 #include "RenderBuffer.h"
@@ -31,11 +40,14 @@ PXR_NAMESPACE_OPEN_SCOPE
 
 namespace {
 
-constexpr uint32_t kRenderWidth = 256;
-constexpr uint32_t kRenderHeight = 256;
+constexpr uint32_t kDefaultRenderWidth = 256;
+constexpr uint32_t kDefaultRenderHeight = 256;
 constexpr VkFormat kColorFormat = VK_FORMAT_R8G8B8A8_UNORM;
+constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
 constexpr size_t kColorBytesPerPixel = 4;
+constexpr size_t kDepthBytesPerPixel = 4;
 const SdfPath kColorAovPath("/wolfiAov/color");
+const SdfPath kDepthAovPath("/wolfiAov/depth");
 
 struct Vertex {
   glm::vec3 position;
@@ -43,7 +55,25 @@ struct Vertex {
 
 struct PushConstants {
   glm::mat4 mvp{1.0f};
+  int primId = 0;
 };
+
+struct _TaskRenderState {
+  HdRenderPassAovBindingVector aovBindings;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  std::optional<GfMatrix4d> viewProjectionOverride;
+};
+
+glm::mat4 _ToGlm(const GfMatrix4d& matrix) {
+  glm::mat4 result(1.0f);
+  for (int row = 0; row < 4; ++row) {
+    for (int col = 0; col < 4; ++col) {
+      result[row][col] = static_cast<float>(matrix[row][col]);
+    }
+  }
+  return result;
+}
 
 glm::mat4 _ComputeProjection(const HdWolfiCameraData& camera, float aspect) {
   const float nearPlane = std::max(camera.clippingRange.x, 0.001f);
@@ -62,7 +92,8 @@ glm::mat4 _ComputeProjection(const HdWolfiCameraData& camera, float aspect) {
   return glm::perspectiveRH_ZO(fovY, aspect, nearPlane, farPlane);
 }
 
-glm::mat4 _ComputeViewProjection(const HdWolfiSceneSnapshot& snapshot) {
+glm::mat4 _ComputeViewProjection(const HdWolfiSceneSnapshot& snapshot, uint32_t width,
+                                 uint32_t height) {
   if (snapshot.cameras.empty()) {
     return glm::mat4(1.0f);
   }
@@ -74,8 +105,63 @@ glm::mat4 _ComputeViewProjection(const HdWolfiSceneSnapshot& snapshot) {
 
   const HdWolfiCameraData& camera = cameraIt->second;
   const glm::mat4 view = glm::inverse(camera.transform);
-  const float aspect = static_cast<float>(kRenderWidth) / static_cast<float>(kRenderHeight);
+  const float aspect = height > 0 ? static_cast<float>(width) / static_cast<float>(height)
+                                  : 1.0f;
   return _ComputeProjection(camera, aspect) * view;
+}
+
+std::string _MakeAovChildName(const TfToken& aovName) {
+  std::string childName = aovName.GetString();
+  for (char& c : childName) {
+    if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_') {
+      c = '_';
+    }
+  }
+  if (childName.empty() ||
+      std::isdigit(static_cast<unsigned char>(childName.front()))) {
+    childName = "aov_" + childName;
+  }
+  return childName;
+}
+
+SdfPath _DefaultAovPath(const TfToken& aovName) {
+  if (aovName == HdAovTokens->color) {
+    return kColorAovPath;
+  }
+  if (HdAovHasDepthSemantic(aovName)) {
+    return kDepthAovPath;
+  }
+  return SdfPath("/wolfiAov").AppendChild(TfToken(_MakeAovChildName(aovName)));
+}
+
+bool _IsColorAov(const TfToken& aovName) { return aovName == HdAovTokens->color; }
+
+std::optional<std::pair<uint32_t, uint32_t>> _GetResolutionFromRenderPassState(
+    const HdRenderPassState& renderPassState) {
+  const CameraUtilFraming& framing = renderPassState.GetFraming();
+  if (framing.IsValid()) {
+    const GfRect2i& dataWindow = framing.dataWindow;
+    if (dataWindow.GetWidth() > 0 && dataWindow.GetHeight() > 0) {
+      return std::make_pair(static_cast<uint32_t>(dataWindow.GetWidth()),
+                            static_cast<uint32_t>(dataWindow.GetHeight()));
+    }
+  }
+
+  const GfVec4f& viewport = renderPassState.GetViewport();
+  if (viewport[2] > 0.0f && viewport[3] > 0.0f) {
+    return std::make_pair(static_cast<uint32_t>(std::round(viewport[2])),
+                          static_cast<uint32_t>(std::round(viewport[3])));
+  }
+
+  return std::nullopt;
+}
+
+std::optional<GfMatrix4d> _GetViewProjectionOverride(
+    const HdRenderPassState& renderPassState) {
+  if (!renderPassState.GetCamera()) {
+    return std::nullopt;
+  }
+  return renderPassState.GetProjectionMatrix() * renderPassState.GetWorldToViewMatrix();
 }
 
 }  // namespace
@@ -163,7 +249,10 @@ void HdWolfiRenderer::_InitializeSettings() {
   }
 }
 
-void HdWolfiRenderer::_EnsureOffscreenResources() {
+void HdWolfiRenderer::_EnsureOffscreenResources(uint32_t width, uint32_t height) {
+  width = width == 0 ? kDefaultRenderWidth : width;
+  height = height == 0 ? kDefaultRenderHeight : height;
+
   if (!_context) {
     whzcore::Context::enableDefaultFeatures();
 
@@ -189,47 +278,69 @@ void HdWolfiRenderer::_EnsureOffscreenResources() {
         VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, "HdWolfi Offscreen");
   }
 
-  if (!_colorRenderBuffer) {
-    _colorRenderBuffer = std::make_unique<HdWolfiRenderBuffer>(GetColorAovPath());
-  }
-
-  if (_colorRenderBuffer->GetWidth() != kRenderWidth ||
-      _colorRenderBuffer->GetHeight() != kRenderHeight ||
-      _colorRenderBuffer->GetDepth() != 1 ||
-      _colorRenderBuffer->GetFormat() != HdFormatUNorm8Vec4) {
-    _colorRenderBuffer->Allocate(GfVec3i(kRenderWidth, kRenderHeight, 1), HdFormatUNorm8Vec4,
-                                 false);
+  if (_renderWidth != width || _renderHeight != height) {
+    _frameBuffer.reset();
+    _pipeline.reset();
+    _colorTexture.reset();
+    _depthTexture.reset();
+    _readbackBuffer.reset();
+    _depthReadbackBuffer.reset();
+    _renderWidth = width;
+    _renderHeight = height;
   }
 
   if (!_colorTexture) {
     _colorTexture = _context->createTexture(
         VK_IMAGE_TYPE_2D, kColorFormat, 0,
         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-        VkExtent3D{kRenderWidth, kRenderHeight, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+        VkExtent3D{_renderWidth, _renderHeight, 1}, 1, 1,
+        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
         false, VK_SAMPLE_COUNT_1_BIT, "HdWolfi Color Target");
+  }
+
+  if (!_depthTexture) {
+    _depthTexture = _context->createTexture(
+        VK_IMAGE_TYPE_2D, kDepthFormat, 0,
+        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+        VkExtent3D{_renderWidth, _renderHeight, 1}, 1, 1,
+        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false, VK_SAMPLE_COUNT_1_BIT,
+        "HdWolfi Depth Target");
   }
 
   if (!_readbackBuffer) {
     _readbackBuffer = _context->createReadbackBuffer(
-        kRenderWidth * kRenderHeight * kColorBytesPerPixel, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        static_cast<size_t>(_renderWidth) * static_cast<size_t>(_renderHeight) *
+            kColorBytesPerPixel,
+        VK_BUFFER_USAGE_TRANSFER_DST_BIT,
         "HdWolfi Readback Buffer");
+  }
+
+  if (!_depthReadbackBuffer) {
+    _depthReadbackBuffer = _context->createReadbackBuffer(
+        static_cast<size_t>(_renderWidth) * static_cast<size_t>(_renderHeight) *
+            kDepthBytesPerPixel,
+        VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+        "HdWolfi Depth Readback Buffer");
   }
 
   if (!_renderPass) {
     _renderPass = std::make_shared<whzcore::RenderPass>(
-        *_context, std::vector<VkFormat>{kColorFormat},
-        std::vector<VkImageLayout>{VK_IMAGE_LAYOUT_UNDEFINED},
-        std::vector<VkImageLayout>{VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL},
-        std::vector<VkAttachmentLoadOp>{VK_ATTACHMENT_LOAD_OP_CLEAR},
-        std::vector<VkAttachmentStoreOp>{VK_ATTACHMENT_STORE_OP_STORE},
-        VK_PIPELINE_BIND_POINT_GRAPHICS, std::vector<uint32_t>{}, UINT32_MAX, UINT32_MAX,
+        *_context, std::vector<VkFormat>{kColorFormat, kDepthFormat},
+        std::vector<VkImageLayout>{VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_UNDEFINED},
+        std::vector<VkImageLayout>{VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL},
+        std::vector<VkAttachmentLoadOp>{VK_ATTACHMENT_LOAD_OP_CLEAR,
+                                        VK_ATTACHMENT_LOAD_OP_CLEAR},
+        std::vector<VkAttachmentStoreOp>{VK_ATTACHMENT_STORE_OP_STORE,
+                                         VK_ATTACHMENT_STORE_OP_STORE},
+        VK_PIPELINE_BIND_POINT_GRAPHICS, std::vector<uint32_t>{}, 1, UINT32_MAX,
         VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE, false,
         "HdWolfi Offscreen");
   }
 
   if (!_frameBuffer) {
     _frameBuffer = _context->createFramebuffer(_renderPass->vkRenderPass(), {_colorTexture},
-                                               nullptr, nullptr,
+                                               _depthTexture, nullptr,
                                                "HdWolfi Offscreen Framebuffer");
   }
 
@@ -266,11 +377,12 @@ void HdWolfiRenderer::_EnsureOffscreenResources() {
     descriptor.fragmentShader = _fragmentShader;
     descriptor.pushConstants = {pushConstantRange};
     descriptor.colorTextureFormats = {kColorFormat};
-    descriptor.viewport = VkExtent2D{kRenderWidth, kRenderHeight};
+    descriptor.depthTextureFormat = kDepthFormat;
+    descriptor.viewport = VkExtent2D{_renderWidth, _renderHeight};
     descriptor.cullMode = VK_CULL_MODE_NONE;
     descriptor.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-    descriptor.depthTestEnabled = false;
-    descriptor.depthWriteEnabled = false;
+    descriptor.depthTestEnabled = true;
+    descriptor.depthWriteEnabled = true;
     descriptor.vertexInputInfo = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
         .vertexBindingDescriptionCount = 1,
@@ -284,26 +396,79 @@ void HdWolfiRenderer::_EnsureOffscreenResources() {
   }
 }
 
-void HdWolfiRenderer::_RenderSnapshot(const HdWolfiSceneSnapshot& snapshot) {
-  _EnsureOffscreenResources();
+void HdWolfiRenderer::_ConfigureRenderBuffers(
+    const HdRenderPassAovBindingVector& aovBindings, uint32_t width, uint32_t height) {
+  width = width == 0 ? kDefaultRenderWidth : width;
+  height = height == 0 ? kDefaultRenderHeight : height;
 
-  HdWolfiRenderBuffer* colorRenderBuffer = _GetColorRenderBuffer();
-  if (!colorRenderBuffer) {
+  _colorRenderBufferPath = SdfPath();
+  _depthRenderBufferPath = SdfPath();
+
+  HdRenderPassAovBindingVector bindings = aovBindings;
+  if (bindings.empty()) {
+    HdRenderPassAovBinding colorBinding;
+    colorBinding.aovName = HdAovTokens->color;
+    colorBinding.renderBufferId = GetColorAovPath();
+    bindings.push_back(colorBinding);
+  }
+
+  for (const HdRenderPassAovBinding& binding : bindings) {
+    const TfToken aovName = binding.aovName.IsEmpty() ? HdAovTokens->color : binding.aovName;
+    SdfPath renderBufferId = binding.renderBufferId;
+    if (renderBufferId.IsEmpty() && binding.renderBuffer) {
+      renderBufferId = binding.renderBuffer->GetId();
+    }
+    if (renderBufferId.IsEmpty()) {
+      renderBufferId = _DefaultAovPath(aovName);
+    }
+
+    auto& renderBuffer = _renderBuffers[renderBufferId];
+    if (!renderBuffer) {
+      renderBuffer = std::make_unique<HdWolfiRenderBuffer>(renderBufferId);
+    }
+
+    const HdAovDescriptor descriptor = _GetDefaultAovDescriptor(aovName);
+    if (renderBuffer->GetWidth() != width || renderBuffer->GetHeight() != height ||
+        renderBuffer->GetDepth() != 1 || renderBuffer->GetFormat() != descriptor.format ||
+        renderBuffer->IsMultiSampled() != descriptor.multiSampled) {
+      renderBuffer->Allocate(GfVec3i(width, height, 1), descriptor.format,
+                             descriptor.multiSampled);
+    }
+
+    if (_IsColorAov(aovName) && _colorRenderBufferPath.IsEmpty()) {
+      _colorRenderBufferPath = renderBufferId;
+    }
+    if (HdAovHasDepthSemantic(aovName) && _depthRenderBufferPath.IsEmpty()) {
+      _depthRenderBufferPath = renderBufferId;
+    }
+  }
+}
+
+void HdWolfiRenderer::_RenderSnapshot(const HdWolfiSceneSnapshot& snapshot,
+                                      const GfMatrix4d* viewProjectionOverride) {
+  if (_renderBuffers.empty()) {
     return;
   }
 
+  HdWolfiRenderBuffer* colorRenderBuffer = _GetColorRenderBuffer();
+  HdWolfiRenderBuffer* depthRenderBuffer = _GetDepthRenderBuffer();
+
   _colorTexture->setImageLayout(VK_IMAGE_LAYOUT_UNDEFINED);
-  colorRenderBuffer->SetConverged(false);
+  _depthTexture->setImageLayout(VK_IMAGE_LAYOUT_UNDEFINED);
+  for (auto& [path, renderBuffer] : _renderBuffers) {
+    renderBuffer->SetConverged(false);
+  }
 
   std::vector<std::shared_ptr<whzcore::Buffer>> meshBuffers;
-  const glm::mat4 viewProjection = _ComputeViewProjection(snapshot);
+  const glm::mat4 viewProjection =
+      viewProjectionOverride ? _ToGlm(*viewProjectionOverride)
+                             : _ComputeViewProjection(snapshot, _renderWidth, _renderHeight);
 
   VkCommandBuffer cmdBuffer = _graphicsQueue->getCmdBufferToBegin();
 
-  constexpr VkClearValue clearValue = {
-      .color = {
-          {0.0f, 0.0f, 0.0f, 1.0f}
-      }
+  constexpr std::array<VkClearValue, 2> clearValues = {
+      VkClearValue{.color = {{0.0f, 0.0f, 0.0f, 1.0f}}},
+      VkClearValue{.depthStencil = {.depth = 1.0f, .stencil = 0}},
   };
   const VkRenderPassBeginInfo renderPassInfo = {
       .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
@@ -312,10 +477,10 @@ void HdWolfiRenderer::_RenderSnapshot(const HdWolfiSceneSnapshot& snapshot) {
       .renderArea =
           {
               .offset = {0, 0},
-              .extent = {kRenderWidth, kRenderHeight},
+              .extent = {_renderWidth, _renderHeight},
           },
-      .clearValueCount = 1,
-      .pClearValues = &clearValue,
+      .clearValueCount = static_cast<uint32_t>(clearValues.size()),
+      .pClearValues = clearValues.data(),
   };
 
   vkCmdBeginRenderPass(cmdBuffer, &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
@@ -351,7 +516,7 @@ void HdWolfiRenderer::_RenderSnapshot(const HdWolfiSceneSnapshot& snapshot) {
     _pipeline->bindVertexBuffer(cmdBuffer, vertexBuffer->vkBuffer());
     _pipeline->bindIndexBuffer(cmdBuffer, indexBuffer->vkBuffer());
 
-    const PushConstants pushConstants{viewProjection * mesh.transform};
+    const PushConstants pushConstants{viewProjection * mesh.transform, mesh.primId};
     _pipeline->updatePushConstants(cmdBuffer, VK_SHADER_STAGE_VERTEX_BIT,
                                    sizeof(pushConstants), &pushConstants);
     vkCmdDrawIndexed(cmdBuffer, static_cast<uint32_t>(mesh.indices.size()), 1, 0, 0, 0);
@@ -371,11 +536,29 @@ void HdWolfiRenderer::_RenderSnapshot(const HdWolfiSceneSnapshot& snapshot) {
               .layerCount = 1,
           },
       .imageOffset = {0, 0, 0},
-      .imageExtent = {kRenderWidth, kRenderHeight, 1},
+      .imageExtent = {_renderWidth, _renderHeight, 1},
   };
   vkCmdCopyImageToBuffer(cmdBuffer, _colorTexture->vkImage(),
                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, _readbackBuffer->vkBuffer(),
                          1, &copyRegion);
+
+  const VkBufferImageCopy depthCopyRegion = {
+      .bufferOffset = 0,
+      .bufferRowLength = 0,
+      .bufferImageHeight = 0,
+      .imageSubresource =
+          {
+              .aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT,
+              .mipLevel = 0,
+              .baseArrayLayer = 0,
+              .layerCount = 1,
+          },
+      .imageOffset = {0, 0, 0},
+      .imageExtent = {_renderWidth, _renderHeight, 1},
+  };
+  vkCmdCopyImageToBuffer(cmdBuffer, _depthTexture->vkImage(),
+                         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                         _depthReadbackBuffer->vkBuffer(), 1, &depthCopyRegion);
 
   _graphicsQueue->endCmdBuffer(cmdBuffer);
 
@@ -387,25 +570,54 @@ void HdWolfiRenderer::_RenderSnapshot(const HdWolfiSceneSnapshot& snapshot) {
   _graphicsQueue->submit(&submitInfo);
   _graphicsQueue->waitForAllCompletions();
 
-  _readbackBuffer->invalidate();
-  colorRenderBuffer->SetData(_readbackBuffer->map(),
-                             kRenderWidth * kRenderHeight * kColorBytesPerPixel);
-  _readbackBuffer->unmap();
-  colorRenderBuffer->SetConverged(true);
+  if (colorRenderBuffer) {
+    _readbackBuffer->invalidate();
+    colorRenderBuffer->SetData(_readbackBuffer->map(),
+                               static_cast<size_t>(_renderWidth) *
+                                   static_cast<size_t>(_renderHeight) *
+                                   kColorBytesPerPixel);
+    _readbackBuffer->unmap();
+  }
+
+  if (depthRenderBuffer) {
+    _depthReadbackBuffer->invalidate();
+    depthRenderBuffer->SetData(_depthReadbackBuffer->map(),
+                               static_cast<size_t>(_renderWidth) *
+                                   static_cast<size_t>(_renderHeight) *
+                                   kDepthBytesPerPixel);
+    _depthReadbackBuffer->unmap();
+  }
+
+  for (auto& [path, renderBuffer] : _renderBuffers) {
+    renderBuffer->SetConverged(true);
+  }
 }
 
 HdAovDescriptor HdWolfiRenderer::_GetDefaultAovDescriptor(const TfToken& name) const {
   if (name == HdAovTokens->color) {
     return HdAovDescriptor(HdFormatUNorm8Vec4, false, VtValue(GfVec4f(0.0f, 0.0f, 0.0f, 1.0f)));
   }
-  if (name == HdAovTokens->depth) {
+  if (HdAovHasDepthSemantic(name) || HdAovHasDepthStencilSemantic(name)) {
     return HdAovDescriptor(HdFormatFloat32, false, VtValue(1.0f));
+  }
+  if (name == HdAovTokens->primId) {
+    return HdAovDescriptor(HdFormatInt32, false, VtValue(-1));
   }
   return HdAovDescriptor(HdFormatUNorm8Vec4, false, VtValue(GfVec4f(0.0f)));
 }
 
 HdWolfiRenderBuffer* HdWolfiRenderer::_GetColorRenderBuffer() const {
-  return _colorRenderBuffer.get();
+  const SdfPath path =
+      !_colorRenderBufferPath.IsEmpty() ? _colorRenderBufferPath : GetColorAovPath();
+  const auto it = _renderBuffers.find(path);
+  return it != _renderBuffers.end() ? it->second.get() : nullptr;
+}
+
+HdWolfiRenderBuffer* HdWolfiRenderer::_GetDepthRenderBuffer() const {
+  const SdfPath path = !_depthRenderBufferPath.IsEmpty() ? _depthRenderBufferPath
+                                                        : kDepthAovPath;
+  const auto it = _renderBuffers.find(path);
+  return it != _renderBuffers.end() ? it->second.get() : nullptr;
 }
 
 HdWolfiRenderer::LegacyRenderControl::LegacyRenderControl(HdWolfiRenderer* renderer)
@@ -413,18 +625,63 @@ HdWolfiRenderer::LegacyRenderControl::LegacyRenderControl(HdWolfiRenderer* rende
 
 void HdWolfiRenderer::LegacyRenderControl::Execute(const SdfPathVector&) {
   _renderer->UpdateScene();
-  _renderer->_EnsureOffscreenResources();
 
-  const HdWolfiSceneSnapshot snapshot = _renderer->_session->GetSceneSnapshot();
+  _TaskRenderState taskRenderState;
+  const auto renderPassStateIt = _taskContext.find(HdxTokens->renderPassState);
+  if (renderPassStateIt != _taskContext.end() &&
+      renderPassStateIt->second.IsHolding<std::shared_ptr<HdRenderPassState>>()) {
+    const std::shared_ptr<HdRenderPassState> renderPassState =
+        renderPassStateIt->second.UncheckedGet<std::shared_ptr<HdRenderPassState>>();
+    if (renderPassState) {
+      taskRenderState.aovBindings = renderPassState->GetAovBindings();
+      if (const auto resolution = _GetResolutionFromRenderPassState(*renderPassState)) {
+        taskRenderState.width = resolution->first;
+        taskRenderState.height = resolution->second;
+      }
+      taskRenderState.viewProjectionOverride = _GetViewProjectionOverride(*renderPassState);
+    }
+  }
+
+  HdWolfiSceneSnapshot snapshot = _renderer->_session->GetSceneSnapshot();
+  if (!snapshot.activeRenderSettings.has_value()) {
+    snapshot.activeRenderSettings = _renderer->_session->GetActiveRenderSettings();
+  }
+  if (snapshot.activeRenderSettings && !snapshot.activeRenderSettings->cameraPath.IsEmpty()) {
+    snapshot.activeCamera = snapshot.activeRenderSettings->cameraPath;
+  }
+
+  uint32_t width = taskRenderState.width;
+  uint32_t height = taskRenderState.height;
+  if ((width == 0 || height == 0) && snapshot.activeRenderSettings) {
+    const GfVec2i& resolution = snapshot.activeRenderSettings->resolution;
+    if (resolution[0] > 0 && resolution[1] > 0) {
+      width = static_cast<uint32_t>(resolution[0]);
+      height = static_cast<uint32_t>(resolution[1]);
+    }
+  }
+  if (width == 0 || height == 0) {
+    width = kDefaultRenderWidth;
+    height = kDefaultRenderHeight;
+  }
+
+  _renderer->_ConfigureRenderBuffers(taskRenderState.aovBindings, width, height);
+  _renderer->_EnsureOffscreenResources(width, height);
+
   _renderer->_session->BeginRender();
-  _renderer->_RenderSnapshot(snapshot);
+  _renderer->_RenderSnapshot(
+      snapshot, taskRenderState.viewProjectionOverride
+                    ? &taskRenderState.viewProjectionOverride.value()
+                    : nullptr);
   _renderer->_session->MarkRendererSynced(snapshot.sceneVersion);
   _renderer->_session->EndRender();
 }
 
 bool HdWolfiRenderer::LegacyRenderControl::AreTasksConverged(const SdfPathVector&) const {
-  const HdWolfiRenderBuffer* const renderBuffer = _renderer->_GetColorRenderBuffer();
-  return renderBuffer ? renderBuffer->IsConverged() : false;
+  if (_renderer->_renderBuffers.empty()) {
+    return false;
+  }
+  return std::all_of(_renderer->_renderBuffers.begin(), _renderer->_renderBuffers.end(),
+                     [](const auto& entry) { return entry.second->IsConverged(); });
 }
 
 bool HdWolfiRenderer::LegacyRenderControl::GetTaskContextData(const TfToken& name,
@@ -452,10 +709,8 @@ HdAovDescriptor HdWolfiRenderer::LegacyRenderControl::GetDefaultAovDescriptor(
 
 HdRenderBuffer* HdWolfiRenderer::LegacyRenderControl::GetRenderBuffer(
     const SdfPath& path) const {
-  if (path == HdWolfiRenderer::GetColorAovPath()) {
-    return _renderer->_GetColorRenderBuffer();
-  }
-  return nullptr;
+  const auto it = _renderer->_renderBuffers.find(path);
+  return it != _renderer->_renderBuffers.end() ? it->second.get() : nullptr;
 }
 
 HdRenderSettingDescriptorList
@@ -521,8 +776,8 @@ VtDictionary HdWolfiRenderer::LegacyRenderControl::GetRenderStats() {
   return _renderer->GetRenderStats();
 }
 
-SdfPath HdWolfiRenderer::LegacyRenderControl::GetRprimPathFromPrimId(int) {
-  return SdfPath();
+SdfPath HdWolfiRenderer::LegacyRenderControl::GetRprimPathFromPrimId(int primIdx) {
+  return _renderer->_session->GetRprimPathFromPrimId(primIdx);
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

@@ -58,4 +58,19 @@ class HdWolfiLight final : public HdWolfiPrimBase {
   TfToken _primType;
 };
 
+class HdWolfiInstancer final : public HdWolfiPrimBase {
+ public:
+  HdWolfiInstancer(HdContainerDataSourceHandle source, const SdfPath& primPath,
+                   const HdsiPrimManagingSceneIndexObserver* observer,
+                   HdWolfiSession* renderParam);
+  ~HdWolfiInstancer() override;
+
+ protected:
+  void _Dirty(const HdSceneIndexObserver::DirtiedPrimEntry& entry,
+              const HdsiPrimManagingSceneIndexObserver* observer) override;
+
+ private:
+  void _Sync(const HdsiPrimManagingSceneIndexObserver* observer);
+};
+
 PXR_NAMESPACE_CLOSE_SCOPE

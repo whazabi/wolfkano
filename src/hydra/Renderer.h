@@ -1,7 +1,11 @@
 #pragma once
 
+#include <cstdint>
+#include <map>
 #include <memory>
 
+#include <pxr/base/gf/matrix4d.h>
+#include <pxr/imaging/hd/aov.h>
 #include <pxr/imaging/hd/legacyRenderControlInterface.h>
 #include <pxr/imaging/hd/renderer.h>
 
@@ -95,21 +99,31 @@ class HD_WOLFI_API HdWolfiRenderer final : public HdRenderer {
   };
 
   void _InitializeSettings();
-  void _EnsureOffscreenResources();
-  void _RenderSnapshot(const HdWolfiSceneSnapshot& snapshot);
+  void _EnsureOffscreenResources(uint32_t width, uint32_t height);
+  void _ConfigureRenderBuffers(const HdRenderPassAovBindingVector& aovBindings,
+                               uint32_t width, uint32_t height);
+  void _RenderSnapshot(const HdWolfiSceneSnapshot& snapshot,
+                       const GfMatrix4d* viewProjectionOverride = nullptr);
   HdAovDescriptor _GetDefaultAovDescriptor(const TfToken& name) const;
   HdWolfiRenderBuffer* _GetColorRenderBuffer() const;
+  HdWolfiRenderBuffer* _GetDepthRenderBuffer() const;
 
   HdContainerDataSourceHandle _rendererCreateArgs;
   std::shared_ptr<HdWolfiSession> _session;
   std::unique_ptr<HdWolfiSceneIndex> _sceneIndexObserver;
   HdRenderSettingsMap _settingsMap;
   HdRenderSettingDescriptorList _settingDescriptors;
-  std::unique_ptr<HdWolfiRenderBuffer> _colorRenderBuffer;
+  std::map<SdfPath, std::unique_ptr<HdWolfiRenderBuffer>> _renderBuffers;
+  SdfPath _colorRenderBufferPath;
+  SdfPath _depthRenderBufferPath;
+  uint32_t _renderWidth = 0;
+  uint32_t _renderHeight = 0;
   std::unique_ptr<whzcore::Context> _context;
   std::unique_ptr<whzcore::CommandQueueManager> _graphicsQueue;
   std::shared_ptr<whzcore::Texture> _colorTexture;
+  std::shared_ptr<whzcore::Texture> _depthTexture;
   std::shared_ptr<whzcore::Buffer> _readbackBuffer;
+  std::shared_ptr<whzcore::Buffer> _depthReadbackBuffer;
   std::shared_ptr<whzcore::RenderPass> _renderPass;
   std::unique_ptr<whzcore::FrameBuffer> _frameBuffer;
   std::shared_ptr<whzcore::ShaderModule> _vertexShader;

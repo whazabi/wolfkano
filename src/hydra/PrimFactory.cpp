@@ -2,6 +2,7 @@
 
 #include "Mesh.h"
 #include "Prims.h"
+#include "RenderSettings.h"
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -20,8 +21,16 @@ HdsiPrimManagingSceneIndexObserver::PrimBaseHandle HdWolfiPrimFactory::CreatePri
   if (entry.primType == HdPrimTypeTokens->material) {
     return std::make_shared<HdWolfiMaterial>(source, entry.primPath, observer, _renderParam);
   }
+  if (entry.primType == HdPrimTypeTokens->renderSettings) {
+    return std::make_shared<HdWolfiRenderSettings>(source, entry.primPath, observer,
+                                                   _renderParam);
+  }
   if (entry.primType == HdPrimTypeTokens->camera) {
     return std::make_shared<HdWolfiCamera>(source, entry.primPath, observer, _renderParam);
+  }
+  if (entry.primType == HdPrimTypeTokens->instancer) {
+    return std::make_shared<HdWolfiInstancer>(source, entry.primPath, observer,
+                                              _renderParam);
   }
   if (entry.primType == HdPrimTypeTokens->light ||
       entry.primType == HdPrimTypeTokens->sphereLight ||
@@ -42,7 +51,8 @@ class _WolfiPrimTypePriorityFunctor final
     : public HdsiPrimTypeNoticeBatchingSceneIndex::PrimTypePriorityFunctor {
  public:
   size_t GetPriorityForPrimType(const TfToken& primType) const override {
-    if (primType == HdPrimTypeTokens->material) {
+    if (primType == HdPrimTypeTokens->material ||
+        primType == HdPrimTypeTokens->renderSettings) {
       return 0;
     }
     if (primType == HdPrimTypeTokens->camera) {
@@ -55,6 +65,9 @@ class _WolfiPrimTypePriorityFunctor final
       return 2;
     }
     if (primType == HdPrimTypeTokens->mesh) {
+      return 3;
+    }
+    if (primType == HdPrimTypeTokens->instancer) {
       return 3;
     }
     return 4;

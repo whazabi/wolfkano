@@ -24,7 +24,7 @@ bool HdWolfiRenderBuffer::Allocate(GfVec3i const& dimensions, HdFormat format,
   _format = format;
   _multiSampled = multiSampled;
   _converged = false;
-  _mapCount = 0;
+  _mapCount.store(0);
   _data.assign(static_cast<size_t>(dimensions[0]) * static_cast<size_t>(dimensions[1]) *
                    static_cast<size_t>(dimensions[2]) * bytesPerPixel,
                0);
@@ -42,17 +42,20 @@ HdFormat HdWolfiRenderBuffer::GetFormat() const { return _format; }
 bool HdWolfiRenderBuffer::IsMultiSampled() const { return _multiSampled; }
 
 void* HdWolfiRenderBuffer::Map() {
-  ++_mapCount;
+  _mapCount.fetch_add(1);
   return _data.empty() ? nullptr : _data.data();
 }
 
 void HdWolfiRenderBuffer::Unmap() {
-  if (_mapCount > 0) {
-    --_mapCount;
+  uint32_t count = _mapCount.load();
+  while (count > 0) {
+    if (_mapCount.compare_exchange_weak(count, count - 1)) {
+      return;
+    }
   }
 }
 
-bool HdWolfiRenderBuffer::IsMapped() const { return _mapCount > 0; }
+bool HdWolfiRenderBuffer::IsMapped() const { return _mapCount.load() > 0; }
 
 void HdWolfiRenderBuffer::Resolve() {}
 
@@ -72,18 +75,28 @@ void HdWolfiRenderBuffer::_Deallocate() {
   _format = HdFormatInvalid;
   _multiSampled = false;
   _converged = false;
-  _mapCount = 0;
+  _mapCount.store(0);
   _data.clear();
 }
 
 size_t HdWolfiRenderBuffer::_BytesPerPixel(HdFormat format) {
   switch (format) {
+    case HdFormatInt32:
+      return 4;
     case HdFormatUNorm8Vec4:
       return 4;
+    case HdFormatUNorm8Vec3:
+      return 3;
     case HdFormatFloat32:
       return sizeof(float);
+    case HdFormatFloat32Vec3:
+      return sizeof(float) * 3;
     case HdFormatFloat32Vec4:
       return sizeof(float) * 4;
+    case HdFormatInt32Vec4:
+      return sizeof(int32_t) * 4;
+    case HdFormatFloat16Vec4:
+      return sizeof(uint16_t) * 4;
     default:
       return 0;
   }
