@@ -1,6 +1,6 @@
 #pragma once
 
-#include <pxr/imaging/hd/rendererCreateArgs.h>
+#include <pxr/imaging/hd/rendererCreateArgsSchema.h>
 #include <pxr/imaging/hd/rendererPlugin.h>
 
 PXR_NAMESPACE_OPEN_SCOPE
@@ -10,20 +10,21 @@ class HdWolfiPlugin final : public HdRendererPlugin {
   HdWolfiPlugin() = default;
   ~HdWolfiPlugin() override = default;
 
-  bool IsSupported(HdContainerDataSourceHandle const& rendererCreateArgs,
+  bool IsSupported(const HdRendererCreateArgsSchema& rendererCreateArgs,
                    std::string* reasonWhyNot = nullptr) const override;
-  bool IsSupported(HdRendererCreateArgs const& rendererCreateArgs,
-                   std::string* reasonWhyNot = nullptr) const override;
-  bool IsSupported(bool gpuEnabled) const override;
+
+  HdContainerDataSourceHandle GetSceneIndexCreateArgs() const override;
 
  protected:
   std::unique_ptr<HdRenderer> _CreateRenderer(
       HdSceneIndexBaseRefPtr const& sceneIndex,
-      HdContainerDataSourceHandle const& rendererCreateArgs) override;
+      const HdRendererCreateArgsSchema& rendererCreateArgs) override;
 
  public:
+  // OpenUSD 26.08 keeps these Hydra 1.0 factories pure virtual even for
+  // plugins that implement _CreateRenderer. They intentionally never create
+  // a render delegate.
   HdRenderDelegate* CreateRenderDelegate() override;
-  HdRenderDelegate* CreateRenderDelegate(HdRenderSettingsMap const& settingsMap) override;
   void DeleteRenderDelegate(HdRenderDelegate* renderDelegate) override;
 
  private:

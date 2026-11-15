@@ -22,6 +22,11 @@ find_package(slang REQUIRED)
 find_package(imgui REQUIRED)
 find_package(pxr REQUIRED)
 
+if(NOT PXR_VERSION EQUAL 2608)
+  message(FATAL_ERROR
+    "The Hydra plugin requires OpenUSD 26.08 (PXR_VERSION=2608), but found ${PXR_VERSION}")
+endif()
+
 # bshoshany-thread-pool is header-only
 find_path(BSHOSHANY_THREAD_POOL_INCLUDE_DIRS "BS_thread_pool.hpp")
 

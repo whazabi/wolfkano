@@ -10,7 +10,7 @@
                     }
                 }
             },
-            "LibraryPath": "@CMAKE_SHARED_LIBRARY_PREFIX@hdWolfi@CMAKE_SHARED_LIBRARY_SUFFIX@",
+            "LibraryPath": "$<TARGET_FILE_NAME:hdWolfi>",
             "Name": "hdWolfi",
             "ResourcePath": "resources",
             "Root": "..",

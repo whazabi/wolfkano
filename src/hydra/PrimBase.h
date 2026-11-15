@@ -11,8 +11,8 @@ PXR_NAMESPACE_OPEN_SCOPE
 class HdWolfiPrimBase : public HdsiPrimManagingSceneIndexObserver::PrimBase {
  public:
   HdWolfiPrimBase(HdContainerDataSourceHandle source, const SdfPath& primPath,
-                  HdWolfiSession* renderParam)
-      : _source(std::move(source)), _primPath(primPath), _renderParam(renderParam) {}
+                  HdWolfiSession* session)
+      : _source(std::move(source)), _primPath(primPath), _session(session) {}
   ~HdWolfiPrimBase() override = default;
 
  protected:
@@ -23,7 +23,7 @@ class HdWolfiPrimBase : public HdsiPrimManagingSceneIndexObserver::PrimBase {
 
   HdContainerDataSourceHandle _source;
   SdfPath _primPath;
-  HdWolfiSession* const _renderParam;
+  HdWolfiSession* const _session;
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE

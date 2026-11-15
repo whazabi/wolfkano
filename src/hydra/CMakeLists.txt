@@ -1,93 +1,106 @@
-# Hydra Render Delegate CMakeLists.txt
-project(hdWolfi)
-# Find all source files in the hydra directory
-file(GLOB_RECURSE HYDRA_SOURCES
-    "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp"
+project(hdWolfi LANGUAGES CXX)
+
+set(HYDRA_SOURCES
+    Mesh.cpp
+    Plugin.cpp
+    PrimFactory.cpp
+    Prims.cpp
+    RenderBuffer.cpp
+    RenderSettings.cpp
+    Renderer.cpp
+    SceneIndex.cpp
+    Session.cpp
+    SurfacePrims.cpp
+    SurfaceRenderer.cpp
 )
 
-file(GLOB_RECURSE HYDRA_HEADERS
-    "${CMAKE_CURRENT_SOURCE_DIR}/*.h"
+set(HYDRA_HEADERS
+    Mesh.h
+    Plugin.h
+    PrimBase.h
+    PrimFactory.h
+    Prims.h
+    RenderBuffer.h
+    RenderSettings.h
+    Renderer.h
+    SceneIndex.h
+    Session.h
+    SurfacePrims.h
+    SurfaceRenderer.h
 )
 
-# Create the hydra render delegate library
 add_library(${PROJECT_NAME} SHARED ${HYDRA_SOURCES} ${HYDRA_HEADERS})
+target_compile_features(${PROJECT_NAME} PRIVATE cxx_std_20)
 
-# Set C++ standard
-set_property(TARGET ${PROJECT_NAME} PROPERTY CXX_STANDARD 20)
-set_property(TARGET ${PROJECT_NAME} PROPERTY CXX_STANDARD_REQUIRED ON)
-
-# Include directories
-target_include_directories(${PROJECT_NAME} 
-    PUBLIC
+target_include_directories(${PROJECT_NAME}
+    PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_SOURCE_DIR}/src
 )
 
-# Link USD/Hydra libraries
 target_link_libraries(${PROJECT_NAME}
-    PUBLIC
+    PRIVATE
         hd
         hdx
         hdsi
+        hgi
+        hgiInterop
+        hio
+        glm::glm
         usd
-    PRIVATE
-        whazabi_core
+        usdLux
 )
 
-# Set preprocessor definitions
 target_compile_definitions(${PROJECT_NAME}
     PRIVATE
         NOMINMAX
         _USE_MATH_DEFINES
-        HD_WOLFI_SHADER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/resources/shaders"
-        # Windows specific
         $<$<PLATFORM_ID:Windows>:WIN32_LEAN_AND_MEAN>
         $<$<PLATFORM_ID:Windows>:UNICODE>
         $<$<PLATFORM_ID:Windows>:_UNICODE>
 )
 
-# Set compiler-specific options
 if(MSVC)
-    target_compile_options(${PROJECT_NAME} PRIVATE
-        /W3
-        /wd4996  # Disable deprecated function warnings
-        /wd4244  # Disable conversion warnings
-        /wd4267  # Disable size_t conversion warnings
-        /permissive-  # Enable standards conformance
-    )
-    
-    # Set runtime library
+    target_compile_options(${PROJECT_NAME} PRIVATE /W3 /permissive-)
     set_property(TARGET ${PROJECT_NAME} PROPERTY
         MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
 endif()
 
-# Set output directories
+# Keep the build-tree plugin self-contained.  A per-configuration bundle keeps
+# multi-config generators from overwriting another configuration's plugin.
+set(_HD_WOLFI_BUILD_BUNDLE "${CMAKE_BINARY_DIR}/plugin/usd/$<CONFIG>/hdWolfi")
 set_target_properties(${PROJECT_NAME} PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
-    LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib
-    ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib
+    RUNTIME_OUTPUT_DIRECTORY "${_HD_WOLFI_BUILD_BUNDLE}"
+    LIBRARY_OUTPUT_DIRECTORY "${_HD_WOLFI_BUILD_BUNDLE}"
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib/$<CONFIG>"
 )
 
-# Install targets
+file(GENERATE
+    OUTPUT "${_HD_WOLFI_BUILD_BUNDLE}/resources/plugInfo.json"
+    INPUT "${CMAKE_CURRENT_SOURCE_DIR}/plugInfo.json.in"
+)
+
+# Renderer plugins live under plugin/usd, matching OpenUSD's hdStorm layout.
 install(TARGETS ${PROJECT_NAME}
-    RUNTIME DESTINATION bin
-    LIBRARY DESTINATION lib
-    ARCHIVE DESTINATION lib
+    RUNTIME DESTINATION plugin/usd/hdWolfi COMPONENT HdWolfiPlugin
+    LIBRARY DESTINATION plugin/usd/hdWolfi COMPONENT HdWolfiPlugin
+    ARCHIVE DESTINATION lib COMPONENT HdWolfiPlugin
 )
 
-install(FILES ${HYDRA_HEADERS}
-    DESTINATION include/hydra
-)
-
-# Create a plugin info file for USD plugin discovery
-set(PLUGIN_INFO_FILE "${CMAKE_CURRENT_BINARY_DIR}/plugInfo.json")
+set(HD_WOLFI_PLUGIN_LIBRARY "${CMAKE_SHARED_LIBRARY_PREFIX}hdWolfi${CMAKE_SHARED_LIBRARY_SUFFIX}")
 configure_file(
-    "${CMAKE_CURRENT_SOURCE_DIR}/plugInfo.json.in"
-    "${PLUGIN_INFO_FILE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/plugInfo.install.json.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/plugInfo.install.json"
     @ONLY
 )
-
-# Install the plugin info file
-install(FILES "${PLUGIN_INFO_FILE}"
-    DESTINATION lib/usd/${PROJECT_NAME}/resources
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/plugInfo.install.json"
+    DESTINATION plugin/usd/hdWolfi/resources
+    RENAME plugInfo.json
+    COMPONENT HdWolfiPlugin
 )
+
+if(UNIX AND NOT APPLE)
+    set_target_properties(${PROJECT_NAME} PROPERTIES
+        INSTALL_RPATH "$ORIGIN/../../../lib"
+    )
+endif()

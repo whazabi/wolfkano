@@ -348,7 +348,7 @@ void GLTFLoader::loadMeshes(const fastgltf::Asset& asset, Model& model) {
                   asset, accessor,
                   [&](std::uint32_t index) { currentMesh.indices.push_back(index); });
             }
-            if (const auto* posIt = prim.findAttribute("POSITION");
+            if (const auto posIt = prim.findAttribute("POSITION");
                 posIt != prim.attributes.end()) {
               const fastgltf::Accessor& accessor = asset.accessors[posIt->accessorIndex];
               vertices.resize(accessor.count);
@@ -359,7 +359,7 @@ void GLTFLoader::loadMeshes(const fastgltf::Asset& asset, Model& model) {
                   });
             }
 
-            if (const auto* normIt = prim.findAttribute("NORMAL");
+            if (const auto normIt = prim.findAttribute("NORMAL");
                 normIt != prim.attributes.end()) {
               const fastgltf::Accessor& accessor = asset.accessors[normIt->accessorIndex];
 
@@ -369,7 +369,7 @@ void GLTFLoader::loadMeshes(const fastgltf::Asset& asset, Model& model) {
                   });
             }
 
-            if (const auto* texIt = prim.findAttribute("TEXCOORD_0");
+            if (const auto texIt = prim.findAttribute("TEXCOORD_0");
                 texIt != prim.attributes.end()) {
               const fastgltf::Accessor& accessor = asset.accessors[texIt->accessorIndex];
 
@@ -379,7 +379,7 @@ void GLTFLoader::loadMeshes(const fastgltf::Asset& asset, Model& model) {
                   });
             }
 
-            if (const auto* texIt = prim.findAttribute("TEXCOORD_1");
+            if (const auto texIt = prim.findAttribute("TEXCOORD_1");
                 texIt != prim.attributes.end()) {
               const fastgltf::Accessor& accessor = asset.accessors[texIt->accessorIndex];
 
@@ -389,7 +389,7 @@ void GLTFLoader::loadMeshes(const fastgltf::Asset& asset, Model& model) {
                   });
             }
 
-            if (const auto* tanIt = prim.findAttribute("TANGENT");
+            if (const auto tanIt = prim.findAttribute("TANGENT");
                 tanIt != prim.attributes.end()) {
               const fastgltf::Accessor& accessor = asset.accessors[tanIt->accessorIndex];
 
@@ -533,7 +533,7 @@ std::shared_ptr<Model> GLTFLoader::load(const std::string& filePath) {
     return nullptr;
   }
 
-  constexpr auto loadOptions = fastgltf::Options::DontRequireValidAssetMember;
+  constexpr fastgltf::Options loadOptions{};
   auto asset = parser.loadGltf(gltfFile.get(), modelPath.parent_path(), loadOptions);
   if (!asset) {
     std::cerr << "Failed to load GLTF asset: " << fastgltf::getErrorName(asset.error())
@@ -568,7 +568,7 @@ std::shared_ptr<Model> GLTFLoader::load(const std::string& filePath,
     return nullptr;
   }
 
-  constexpr auto loadOptions = fastgltf::Options::DontRequireValidAssetMember;
+  constexpr fastgltf::Options loadOptions{};
   auto asset_result =
       parser->loadGltf(gltfFile.get(), modelPath.parent_path(), loadOptions);
   if (!asset_result) {

@@ -46,10 +46,10 @@ int main(int argc, char** argv) {
   whzcore::Context::enableSwapchainMaintenance1Feature();
 
   whzcore::Context context(windowHandle, validationLayers, instExtension, deviceExtension,
-                           0);
+                           0, "", getWindowDisplay());
 
   const VkExtent2D extents =
-      context.physicalDevice().surfaceCapabilities().minImageExtent;
+      getSwapchainExtent(window, context.physicalDevice().surfaceCapabilities());
   const VkFormat swapchainFormat = VK_FORMAT_B8G8R8A8_UNORM;
 
   context.createSwapchain(swapchainFormat, VK_COLORSPACE_SRGB_NONLINEAR_KHR,

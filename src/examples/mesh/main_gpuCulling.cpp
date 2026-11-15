@@ -51,10 +51,10 @@ int main(int argc, char** argv) {
 
   whzcore::Context context(
       windowHandle, validationLayers, instExtension, deviceExtension,
-      VkQueueFlags(VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT));
+      VkQueueFlags(VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT), "", getWindowDisplay());
 
   const VkExtent2D extents =
-      context.physicalDevice().surfaceCapabilities().minImageExtent;
+      getSwapchainExtent(window, context.physicalDevice().surfaceCapabilities());
   const VkFormat swapchainFormat = VK_FORMAT_B8G8R8A8_UNORM;
 
   context.createSwapchain(swapchainFormat, VK_COLORSPACE_SRGB_NONLINEAR_KHR,

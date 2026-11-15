@@ -1,105 +1,108 @@
 #include "RenderBuffer.h"
 
+#include <pxr/imaging/hd/aov.h>
+#include <pxr/imaging/hdx/hgiConversions.h>
+#include <pxr/imaging/hgi/blitCmds.h>
+#include <pxr/imaging/hgi/blitCmdsOps.h>
+#include <pxr/imaging/hgi/hgi.h>
+#include <pxr/imaging/hgi/types.h>
+
 #include <algorithm>
-#include <cstring>
 
 PXR_NAMESPACE_OPEN_SCOPE
 
-HdWolfiRenderBuffer::HdWolfiRenderBuffer(const SdfPath& id) : HdRenderBuffer(id) {}
+HdWolfiRenderBuffer::HdWolfiRenderBuffer(Hgi* const hgi, const SdfPath& id,
+                                         const TfToken& aovName)
+    : HdRenderBuffer(id), _hgi(hgi), _aovName(aovName) {}
 
-bool HdWolfiRenderBuffer::Allocate(GfVec3i const& dimensions, HdFormat format,
+HdWolfiRenderBuffer::~HdWolfiRenderBuffer() { _Deallocate(); }
+
+bool HdWolfiRenderBuffer::Allocate(const GfVec3i& dimensions, HdFormat format,
                                    bool multiSampled) {
-  if (dimensions[0] <= 0 || dimensions[1] <= 0 || dimensions[2] <= 0) {
+  if (!_hgi || dimensions[0] <= 0 || dimensions[1] <= 0 ||
+      dimensions[2] <= 0 || multiSampled) {
     _Deallocate();
     return false;
   }
 
-  const size_t bytesPerPixel = _BytesPerPixel(format);
-  if (bytesPerPixel == 0) {
+  const HgiFormat hgiFormat = HdxHgiConversions::GetHgiFormat(format);
+  if (hgiFormat == HgiFormatInvalid) {
     _Deallocate();
     return false;
   }
+  if (_texture && dimensions == _dimensions && format == _format) {
+    _converged = false;
+    return true;
+  }
 
+  _Deallocate();
+  HgiTextureDesc desc;
+  desc.debugName = "HdWolfi " + _aovName.GetString() + " AOV";
+  desc.dimensions = dimensions;
+  desc.type = dimensions[2] > 1 ? HgiTextureType3D : HgiTextureType2D;
+  desc.format = hgiFormat;
+  desc.sampleCount = HgiSampleCount1;
+  desc.usage = HdAovHasDepthSemantic(_aovName)
+                   ? HgiTextureUsageBitsDepthTarget | HgiTextureUsageBitsShaderRead
+                   : HgiTextureUsageBitsColorTarget | HgiTextureUsageBitsShaderRead;
+  _texture = _hgi->CreateTexture(desc);
+  if (!_texture) {
+    return false;
+  }
   _dimensions = dimensions;
   _format = format;
-  _multiSampled = multiSampled;
-  _converged = false;
-  _mapCount.store(0);
-  _data.assign(static_cast<size_t>(dimensions[0]) * static_cast<size_t>(dimensions[1]) *
-                   static_cast<size_t>(dimensions[2]) * bytesPerPixel,
-               0);
   return true;
 }
 
-unsigned int HdWolfiRenderBuffer::GetWidth() const { return std::max(_dimensions[0], 0); }
-
-unsigned int HdWolfiRenderBuffer::GetHeight() const { return std::max(_dimensions[1], 0); }
-
-unsigned int HdWolfiRenderBuffer::GetDepth() const { return std::max(_dimensions[2], 0); }
-
+unsigned int HdWolfiRenderBuffer::GetWidth() const {
+  return std::max(_dimensions[0], 0);
+}
+unsigned int HdWolfiRenderBuffer::GetHeight() const {
+  return std::max(_dimensions[1], 0);
+}
+unsigned int HdWolfiRenderBuffer::GetDepth() const {
+  return std::max(_dimensions[2], 0);
+}
 HdFormat HdWolfiRenderBuffer::GetFormat() const { return _format; }
-
-bool HdWolfiRenderBuffer::IsMultiSampled() const { return _multiSampled; }
+bool HdWolfiRenderBuffer::IsMultiSampled() const { return false; }
 
 void* HdWolfiRenderBuffer::Map() {
+  if (!_texture || !_hgi) {
+    return nullptr;
+  }
+  const size_t byteSize = HgiGetDataSize(_texture->GetDescriptor().format,
+                                         _dimensions);
+  _readback.resize(byteSize);
+  HgiTextureGpuToCpuOp op;
+  op.gpuSourceTexture = _texture;
+  op.cpuDestinationBuffer = _readback.data();
+  op.destinationBufferByteSize = byteSize;
+  HgiBlitCmdsUniquePtr cmds = _hgi->CreateBlitCmds();
+  cmds->CopyTextureGpuToCpu(op);
+  _hgi->SubmitCmds(cmds.get(), HgiSubmitWaitTypeWaitUntilCompleted);
   _mapCount.fetch_add(1);
-  return _data.empty() ? nullptr : _data.data();
+  return _readback.data();
 }
 
 void HdWolfiRenderBuffer::Unmap() {
   uint32_t count = _mapCount.load();
-  while (count > 0) {
-    if (_mapCount.compare_exchange_weak(count, count - 1)) {
-      return;
-    }
+  while (count > 0 && !_mapCount.compare_exchange_weak(count, count - 1)) {
   }
 }
-
 bool HdWolfiRenderBuffer::IsMapped() const { return _mapCount.load() > 0; }
-
 void HdWolfiRenderBuffer::Resolve() {}
-
 bool HdWolfiRenderBuffer::IsConverged() const { return _converged; }
-
-void HdWolfiRenderBuffer::SetData(const void* data, size_t size) {
-  if (!data || size != _data.size()) {
-    return;
-  }
-  std::memcpy(_data.data(), data, size);
-}
-
-void HdWolfiRenderBuffer::SetConverged(bool converged) { _converged = converged; }
+VtValue HdWolfiRenderBuffer::GetResource(bool) const { return VtValue(_texture); }
 
 void HdWolfiRenderBuffer::_Deallocate() {
+  if (_texture && _hgi) {
+    _hgi->DestroyTexture(&_texture);
+  }
   _dimensions = GfVec3i(0);
   _format = HdFormatInvalid;
-  _multiSampled = false;
   _converged = false;
   _mapCount.store(0);
-  _data.clear();
-}
-
-size_t HdWolfiRenderBuffer::_BytesPerPixel(HdFormat format) {
-  switch (format) {
-    case HdFormatInt32:
-      return 4;
-    case HdFormatUNorm8Vec4:
-      return 4;
-    case HdFormatUNorm8Vec3:
-      return 3;
-    case HdFormatFloat32:
-      return sizeof(float);
-    case HdFormatFloat32Vec3:
-      return sizeof(float) * 3;
-    case HdFormatFloat32Vec4:
-      return sizeof(float) * 4;
-    case HdFormatInt32Vec4:
-      return sizeof(int32_t) * 4;
-    case HdFormatFloat16Vec4:
-      return sizeof(uint16_t) * 4;
-    default:
-      return 0;
-  }
+  _readback.clear();
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

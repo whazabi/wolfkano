@@ -48,13 +48,13 @@ VtDictionary _ToDictionary(const HdContainerDataSourceHandle& container) {
 
 HdWolfiRenderSettings::HdWolfiRenderSettings(
     HdContainerDataSourceHandle source, const SdfPath& primPath,
-    const HdsiPrimManagingSceneIndexObserver* observer, HdWolfiSession* renderParam)
-    : HdWolfiPrimBase(std::move(source), primPath, renderParam) {
+    const HdsiPrimManagingSceneIndexObserver* observer, HdWolfiSession* session)
+    : HdWolfiPrimBase(std::move(source), primPath, session) {
   _Sync(observer);
 }
 
 HdWolfiRenderSettings::~HdWolfiRenderSettings() {
-  _renderParam->RemoveRenderSettings(_primPath);
+  _session->RemoveRenderSettings(_primPath);
 }
 
 void HdWolfiRenderSettings::_Dirty(const HdSceneIndexObserver::DirtiedPrimEntry&,
@@ -73,11 +73,6 @@ void HdWolfiRenderSettings::_Sync(
   renderSettingsData.active = _GetValue(renderSettingsSchema.GetActive(), true);
   renderSettingsData.namespacedSettings =
       _ToDictionary(renderSettingsSchema.GetNamespacedSettings().GetContainer());
-  renderSettingsData.includedPurposes =
-      _ToTokenVector(renderSettingsSchema.GetIncludedPurposes());
-  renderSettingsData.materialBindingPurposes =
-      _ToTokenVector(renderSettingsSchema.GetMaterialBindingPurposes());
-
   const HdRenderProductVectorSchema renderProducts =
       renderSettingsSchema.GetRenderProducts();
   for (size_t i = 0; i < renderProducts.GetNumElements(); ++i) {
@@ -126,7 +121,7 @@ void HdWolfiRenderSettings::_Sync(
     }
   }
 
-  _renderParam->UpsertRenderSettings(_primPath, std::move(renderSettingsData));
+  _session->UpsertRenderSettings(_primPath, std::move(renderSettingsData));
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

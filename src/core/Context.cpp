@@ -15,6 +15,7 @@
 #include <iostream>
 #include <iterator>
 #include <string>
+#include <stdexcept>
 #include <vector>
 
 #include "CommandQueueManager.h"
@@ -79,7 +80,8 @@ bool Context::_enableMultiViewFlag = false;
 Context::Context(void* window, const std::vector<std::string>& requestedLayers,
                  const std::vector<std::string>& requestedInstanceExts,
                  const std::vector<std::string>& requestedDeviceExts,
-                 VkQueueFlags requestedQueueTypes, const std::string& name) {
+                 VkQueueFlags requestedQueueTypes, const std::string& name,
+                 void* nativeDisplay) {
   VK_CHECK(volkInitialize());
 
   _enabledLayers = utils::filterExtensions(enumerateInstanceLayers(), requestedLayers);
@@ -199,9 +201,13 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
 #elif defined(VK_USE_PLATFORM_WAYLAND_KHR) && defined(VK_KHR_wayland_surface)
   if (_enabledInstanceExtensions.contains(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME)) {
     if (window != nullptr) {
+      if (!nativeDisplay) {
+        throw std::invalid_argument("Wayland surface requires the window owner display");
+      }
+      // The display and surface must belong to the same Wayland connection.
       const VkWaylandSurfaceCreateInfoKHR surfaceCreateInfo = {
           .sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR,
-          .display = wl_display_connect(nullptr),
+          .display = static_cast<wl_display*>(nativeDisplay),
           .surface = reinterpret_cast<struct wl_surface*>(window),
       };
       VK_CHECK(

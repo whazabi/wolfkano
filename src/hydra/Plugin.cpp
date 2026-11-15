@@ -1,9 +1,15 @@
 #include "Plugin.h"
 
+#include <pxr/imaging/hd/renderDelegateInfo.h>
+#include <pxr/imaging/hd/rendererCreateArgsSchema.h>
 #include <pxr/imaging/hd/rendererPluginRegistry.h>
+#include <pxr/imaging/hd/retainedDataSource.h>
+#include <pxr/imaging/hd/sceneIndexCreateArgsSchema.h>
+#include <pxr/imaging/hd/tokens.h>
+#include <pxr/imaging/hgi/hgi.h>
+#include <pxr/imaging/hgi/tokens.h>
 
 #include "Renderer.h"
-#include "core/Utils.h"
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -11,87 +17,73 @@ TF_REGISTRY_FUNCTION(TfType) { HdRendererPluginRegistry::Define<HdWolfiPlugin>()
 
 namespace {
 
-struct _VulkanSupport {
-  bool supported = false;
-  std::string reason;
-};
-
-const _VulkanSupport& _CheckVulkanSupport() {
-  static const _VulkanSupport support = [] {
-    if (volkInitialize() != VK_SUCCESS) {
-      return _VulkanSupport{false, "Failed to initialize Vulkan loader"};
+bool _CheckSupport(bool gpuEnabled, Hgi* hgi, std::string* reasonWhyNot) {
+  auto reject = [reasonWhyNot](const char* reason) {
+    if (reasonWhyNot) {
+      *reasonWhyNot = reason;
     }
+    return false;
+  };
 
-    const VkApplicationInfo appInfo = {
-        .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        .pApplicationName = "HdWolfi Support Check",
-        .applicationVersion = VK_MAKE_VERSION(0, 0, 1),
-        .apiVersion = VK_API_VERSION_1_1,
-    };
-    const VkInstanceCreateInfo instanceInfo = {
-        .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
-        .pApplicationInfo = &appInfo,
-    };
-
-    VkInstance instance = VK_NULL_HANDLE;
-    const VkResult instanceResult = vkCreateInstance(&instanceInfo, nullptr, &instance);
-    if (instanceResult != VK_SUCCESS) {
-      return _VulkanSupport{false, "Failed to create Vulkan instance"};
-    }
-
-    volkLoadInstance(instance);
-
-    uint32_t physicalDeviceCount = 0;
-    const VkResult enumerateResult =
-        vkEnumeratePhysicalDevices(instance, &physicalDeviceCount, nullptr);
-    vkDestroyInstance(instance, nullptr);
-
-    if (enumerateResult != VK_SUCCESS) {
-      return _VulkanSupport{false, "Failed to enumerate Vulkan physical devices"};
-    }
-    if (physicalDeviceCount == 0) {
-      return _VulkanSupport{false, "No Vulkan-capable GPU found"};
-    }
-    return _VulkanSupport{true, ""};
-  }();
-  return support;
+  if (!gpuEnabled) {
+    return reject("WOLFI requires GPU rendering");
+  }
+  if (!hgi) {
+    return reject("WOLFI requires an application-owned Hgi driver");
+  }
+  if (hgi->GetAPIName() != HgiTokens->Vulkan) {
+    return reject("WOLFI requires the Vulkan Hgi backend");
+  }
+  if (!hgi->IsBackendSupported()) {
+    return reject("The Vulkan Hgi backend is not supported");
+  }
+  return true;
 }
 
-bool _ReportSupport(std::string* reasonWhyNot) {
-  const _VulkanSupport& support = _CheckVulkanSupport();
-  if (!support.supported && reasonWhyNot) {
-    *reasonWhyNot = support.reason;
-  }
-  return support.supported;
+Hgi* _GetHgi(const HdRendererCreateArgsSchema& schema) {
+  const HdSampledDataSourceHandle source =
+      schema.GetDrivers().Get(HdRendererCreateArgsSchemaTokens->hgi);
+  const auto typed = HdTypedSampledDataSource<Hgi*>::Cast(source);
+  return typed ? typed->GetTypedValue(0.0f) : nullptr;
 }
 
 }  // namespace
 
-bool HdWolfiPlugin::IsSupported(HdContainerDataSourceHandle const&,
+bool HdWolfiPlugin::IsSupported(const HdRendererCreateArgsSchema& schema,
                                 std::string* reasonWhyNot) const {
-  return _ReportSupport(reasonWhyNot);
+  const HdBoolDataSourceHandle gpuSource = schema.GetGpuEnabled();
+  const bool gpuEnabled = gpuSource && gpuSource->GetTypedValue(0.0f);
+  return _CheckSupport(gpuEnabled, _GetHgi(schema), reasonWhyNot);
 }
 
-bool HdWolfiPlugin::IsSupported(HdRendererCreateArgs const&,
-                                std::string* reasonWhyNot) const {
-  return _ReportSupport(reasonWhyNot);
-}
+HdContainerDataSourceHandle HdWolfiPlugin::GetSceneIndexCreateArgs() const {
+  static const HdRenderDelegateInfo rendererInfo = {
+      .materialBindingPurpose = TfToken(),
+      .materialRenderContexts = {},
+      .renderSettingsNamespaces = {HdWolfiRenderSettingsTokens->wolfi},
+      .isPrimvarFilteringNeeded = false,
+      .shaderSourceTypes = {},
+      .isCoordSysSupported = false,
+  };
 
-bool HdWolfiPlugin::IsSupported(bool gpuEnabled) const {
-  return gpuEnabled && _ReportSupport(nullptr);
+  static const HdContainerDataSourceHandle result =
+      HdSceneIndexCreateArgsSchema::Builder()
+          .SetMotionBlurSupport(HdRetainedTypedSampledDataSource<bool>::New(false))
+          .SetCameraMotionBlurSupport(
+              HdRetainedTypedSampledDataSource<bool>::New(false))
+          .SetLegacyRenderDelegateInfo(
+              HdRetainedTypedSampledDataSource<HdRenderDelegateInfo>::New(rendererInfo))
+          .Build();
+  return result;
 }
 
 std::unique_ptr<HdRenderer> HdWolfiPlugin::_CreateRenderer(
     HdSceneIndexBaseRefPtr const& sceneIndex,
-    HdContainerDataSourceHandle const& rendererCreateArgs) {
-  return std::make_unique<HdWolfiRenderer>(sceneIndex, rendererCreateArgs);
+    const HdRendererCreateArgsSchema& rendererCreateArgs) {
+  return std::make_unique<HdWolfiRenderer>(sceneIndex, rendererCreateArgs.GetContainer());
 }
 
 HdRenderDelegate* HdWolfiPlugin::CreateRenderDelegate() { return nullptr; }
-
-HdRenderDelegate* HdWolfiPlugin::CreateRenderDelegate(HdRenderSettingsMap const&) {
-  return nullptr;
-}
 
 void HdWolfiPlugin::DeleteRenderDelegate(HdRenderDelegate*) {}
 

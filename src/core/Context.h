@@ -64,7 +64,8 @@ class Context final {
   explicit Context(void* window, const std::vector<std::string>& requestedLayers,
                    const std::vector<std::string>& requestedInstanceExts,
                    const std::vector<std::string>& requestedDeviceExts,
-                   VkQueueFlags requestedQueueTypes, const std::string& name = "");
+                   VkQueueFlags requestedQueueTypes, const std::string& name = "",
+                   void* nativeDisplay = nullptr);
 
   ~Context();
 

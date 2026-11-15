@@ -12,16 +12,16 @@ PXR_NAMESPACE_OPEN_SCOPE
 class HdWolfiPrimFactory final
     : public HdsiPrimManagingSceneIndexObserver::PrimFactoryBase {
  public:
-  explicit HdWolfiPrimFactory(HdWolfiSession* renderParam);
+  explicit HdWolfiPrimFactory(HdWolfiSession* session);
 
   HdsiPrimManagingSceneIndexObserver::PrimBaseHandle CreatePrim(
       const HdSceneIndexObserver::AddedPrimEntry& entry,
       const HdsiPrimManagingSceneIndexObserver* observer) override;
 
-  static HdContainerDataSourceHandle GetPrimTypeNoticeBatchingSceneIndexInputArgs();
+  static HdContainerDataSourceHandle GetPrimTypeNoticeBatchingSceneIndexCreateArgs();
 
  private:
-  HdWolfiSession* const _renderParam;
+  HdWolfiSession* const _session;
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE

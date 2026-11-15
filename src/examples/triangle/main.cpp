@@ -33,11 +33,11 @@ int main(int argc, char** argv) {
                                VK_EXT_DEBUG_UTILS_EXTENSION_NAME,
                                VK_KHR_SHADER_NON_SEMANTIC_INFO_EXTENSION_NAME,
                            },
-                           {VK_KHR_SWAPCHAIN_EXTENSION_NAME}, VK_QUEUE_GRAPHICS_BIT);
+                           {VK_KHR_SWAPCHAIN_EXTENSION_NAME}, VK_QUEUE_GRAPHICS_BIT, "", getWindowDisplay());
 
   // Create the swapchain
   const VkExtent2D extents =
-      context.physicalDevice().surfaceCapabilities().minImageExtent;
+      getSwapchainExtent(_window, context.physicalDevice().surfaceCapabilities());
   const VkFormat swapchainFormat = VK_FORMAT_B8G8R8A8_UNORM;
   context.createSwapchain(swapchainFormat, VK_COLORSPACE_SRGB_NONLINEAR_KHR,
                           VK_PRESENT_MODE_FIFO_KHR, extents);

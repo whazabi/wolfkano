@@ -1,0 +1,176 @@
+# OpenUSD 26.08 validation — 2026-11-13
+
+## Dependency set
+
+Registry baseline: `fe8e78fac7df2793f9848ed0d27aa59d9c035998`.
+The manifest's USD minimum resolves to **26.8#2**, features `core;imaging;vulkan`,
+upstream tag `v26.08`, source SHA512
+`82f7bb4f77b295be79cd36f591f242276d36c0d589b0fca383344c27e70daf7e29151bf587528bb2fc2b2a8b974387a253993ace3caf5f79ae70f9ebbc71cf1a`.
+USD package ABI:
+`5461fed663b7a6ba41d917bc7ba7caac664136bae04382aec9f291e84b695a3e`.
+
+Relevant installed versions from the new build's vcpkg status database:
+
+| Package | Version |
+| --- | --- |
+| usd | 26.8#2 |
+| tbb | 2023.2.0 |
+| opensubdiv | 3.5.0#3, OpenGL enabled |
+| shaderc | 2026.2 |
+| vulkan | 2023-12-17 (package wrapper) |
+| vulkan-headers | 1.4.363.0 |
+| vulkan-loader | 1.4.363.0 |
+| vulkan-utility-libraries | 1.4.363.0 |
+| vulkan-memory-allocator | 3.5.0 |
+| zlib | 1.3.2#3 |
+
+All 51 manifest packages were restored from the local binary cache with manifest
+installation enabled. This validates provisioning from the pinned registry and
+cached package ABIs, not a rebuild of OpenUSD from source during this run.
+The USD package ABI metadata records CMake **4.4.4** for its dependency build.
+The renderer was configured and compiled with CMake **4.3.3**, Ninja,
+GCC **15.2.0**, C++20, `x64-linux`, Debug, and `BUILD_TESTING=ON`.
+Python support is **OFF**. No fabricated Python version or package-check bypass
+was used. `pxr_DIR` resolves to
+`build-hydra-2608/vcpkg_installed/x64-linux/share/pxr`.
+The historical `build-hydra-2605` tree was retained.
+
+## Port patch review
+
+Reviewed the baseline's portfile, feature dependencies, and all six patches:
+
+| Patch | Effect relevant to this integration |
+| --- | --- |
+| `003-fix-dep.patch` | Uses vcpkg shaderc/Vulkan/VMA instead of requiring a Vulkan SDK; removes bundled VMA implementation and defines it in HgiVulkan's device source. Uses imported OpenImageIO dependencies and Apple framework preference where applicable. |
+| `004-fix_cmake_package.patch` | Exports dependency lookups and relocates CMake targets/include paths to the vcpkg package layout. |
+| `007-fix_cmake_hgi_interop.patch` | Links the OpenGL Hgi interop backend and rejects an interop build with no GPU backend. |
+| `008-fix_clang8_compiler_error.patch` | Removes explicit `noexcept` from defaulted `PcpPrimIndex` move operations. Host and plugin should use the same patched USD package. |
+| `009-vcpkg_install_folder_conventions.patch` | Adjusts libraries, resource registries, archives, and RPATHs to platform install directories; plugin discovery depends on this layout. |
+| `010-cmake_export_plugin_as_modules.patch` | Builds USD plugins as MODULE targets and exports their install metadata. |
+
+`imaging` enables both Hydra and USD imaging and brings OpenGL/OpenSubdiv;
+`vulkan` enables HgiVulkan and its shaderc/VMA dependencies. Python, tests, tools,
+examples, tutorials, and unselected optional image/material/render integrations
+are disabled by the port. No additional overlay or upstream-source patch was
+introduced here. Linux runtime checks below validate the relevant paths; this
+review does not establish Windows behavior.
+
+## Results
+
+| Check | Result |
+| --- | --- |
+| Fresh configure with vcpkg toolchain and manifest install ON | Passed |
+| Build `HdWolfiRendererIntegrationTest`, `HdWolfiPluginDiscoveryTest` | Passed |
+| `HdWolfiPluginSupportTest`, CPU only | Passed without GPU access |
+| `HdWolfiRendererIntegrationTest`, host Vulkan | Passed, actual rendering assertions executed |
+| `HdWolfiPluginDiscoveryTest`, host Vulkan | Passed, native renderer created |
+| Component install to `/tmp/hdwolfi-stage-2608` | Passed |
+| Discovery of staged plugin with host Vulkan | Passed |
+| Installed ELF RUNPATH | `$ORIGIN/../../../lib` |
+
+GPU tests emit explicit `PASS` messages. No test skipped in the successful GPU
+run. GPU-unavailable returns use CTest's `SKIP_RETURN_CODE=77`; initialization
+crashes remain failures.
+
+Loader diagnostics (`LD_DEBUG=libs`) confirmed initialization of
+`/tmp/hdwolfi-stage-2608/plugin/usd/hdWolfi/libhdWolfi.so`.
+OpenUSD dependencies already linked by the discovery executable resolve from
+`build-hydra-2608/vcpkg_installed/x64-linux/debug/lib`; remaining plugin
+dependencies, including HgiVulkan, resolve through the stage's `lib` symlink to
+that same directory. Standalone `ldd` of the installed plugin resolves OpenUSD
+through its stage-relative RUNPATH. No 26.05 or `/usr/local` USD library appeared.
+The Vulkan loader in this environment resolves from
+`/home/whazabi/vulkan/1.4.321.1/x86_64/lib/libvulkan.so.1`.
+
+CMake warns about the Vulkan loader being available in both host and vcpkg
+locations, and about Slang/Vulkan debug/release path ordering for the unrelated
+example targets. These Hydra targets and the staged plugin passed with the
+loaded libraries recorded above; the example targets were not validated here.
+
+## Separate host upgrade still required
+
+Read-only inspection of `../wolfi_editor` found the older baseline
+`39344dff01c5a5a0134caf2624cdd492f05d30ea` and USD minimum 26.5. Its dependency
+set is **not yet coordinated** with this plugin. No editor files were modified.
+
+In `src/render/hydra/HydraEngine.cpp`, the next host change must:
+
+- Replace the `HdRendererCreateArgs` struct in `SetRendererPlugin` with one
+  `HdRendererCreateArgsSchema`, and use it consistently for default-plugin
+  selection, support checking, and renderer creation.
+- Rename `GetSceneIndexInputArgs()` to `GetSceneIndexCreateArgs()` and update the
+  diagnostic text mentioning the old name. Audit other schema/helper names
+  against the installed headers rather than performing a blanket rename.
+- Wrap the builder's container at the public `CreateRenderer` boundary.
+- Evaluate replacing `_CreateUsdImagingSceneIndices`' deprecated
+  `UsdImagingCreateSceneIndices` ownership with `UsdImagingSceneIndex`, preserving
+  the editor's overrides, filtering chain, pending updates, and selection.
+- Adopt the same USD package/runtime/build configuration before loading this
+  plugin, then verify end-to-end host rendering and picking.
+
+`GetOrCreateRendererPlugin` already uses the plugin lifetime handle. No obsolete
+`HD_ENABLE_SCENE_INDEX_EMULATION` toggle was found in the inspected editor
+source, Makefile, or PowerShell recipe. Broader instancing, real-stage, animated
+settings, camera/framing, Windows, and host regression work remains in `plan.md`;
+the full migration is not yet verified.
+
+## Native presentation validation — 2026-11-15
+
+Rebuilt the plugin and tests in `build-hydra-2608/usdview/wolfi-build`
+against the matching Python-enabled USD 26.08 runtime. All three CTest tests
+passed with host GPU access; none skipped. New integration assertions check
+presentation disabled without a GL context, ordered AOV-input binding, optional
+depth clearing and stale color removal. Sandboxed GPU initialization crashed;
+host-device runs passed.
+
+Ran `tests/hydra/UsdviewPresentationTest.py` through `/opt/openusd/26.08/bin/testusdview`
+with the build-tree plugin selected directly and the retained
+`tests/hydra/resources/viewport-quad.usda` fixture. Blue mesh pixels and resizing
+passed. A captured viewport was visually inspected. The runtime's Python Engine
+binding does not expose SetEnablePresentation; disabled presentation is therefore
+covered in C++, not by this GUI script. Color correction, bounding boxes and
+selection-compositing tasks emit the documented unsupported-task warnings.
+
+Installation to `/opt/openusd/26.08` was attempted but `sudo -n` requires
+interactive authentication; the globally installed plugin remains unchanged.
+The previous installed binary was copied to `/tmp/libhdWolfi-before-presentation.so`.
+To install the validated build from the repository root:
+
+```sh
+sudo cmake --install build-hydra-2608/usdview/wolfi-build \
+  --prefix /opt/openusd/26.08 --config Debug --component HdWolfiPlugin
+```
+
+## Native material/light validation — 2026-11-15
+
+Added native material, light and face-subset observers plus an Hgi Preview
+Surface shading path. Mesh material bindings, interpolated/indexed UVs and
+normals feed textured surface draws. Color, depth and ID draws share the opacity
+cutout evaluation. No HdSceneDelegate/HdRenderDelegate implementation or adapter
+was introduced. The supported subset and limitations are documented in README.md.
+
+Rebuilt against the Python-enabled USD 26.08 runtime in
+`build-hydra-2608/usdview/wolfi-build`. All three native CTest tests passed with
+actual Vulkan assertions and no skips. `UsdviewSurfaceTest.py` passed against
+`resources/surface.usda`, including inherited bindings, indexed face-varying UVs,
+partial face-subset overrides/removal, texture asset edits, shader disconnection,
+light intensity/removal, sphere-light transform attenuation, material removal and
+opacity cutouts.
+
+The real-stage regression caught the Hio native-format read requirement and
+OpenUSD's generic sampled interface for flattened indexed primvars; both were
+corrected. The fixture disables usdview's extra camera light to isolate the
+explicit scene light. Existing unsupported postprocessing-task warnings remain.
+
+An initial full Bistro run was killed during bulk resource loading. Texture
+uploads now submit and collect staging resources incrementally. A subsequent
+Bistro smoke test completed with 132 materials, 1,296 meshes and a test ambient
+light; a captured viewport was inspected. The final indexed-UV build also completed the lean Bistro smoke test with the
+same counts and a visually inspected viewport. A prior repeated-refresh run
+hit a three-minute timeout; the lean smoke check uses one refresh and a
+five-minute timeout. This does not establish interactive Bistro performance. Texture cache budgeting, incremental surface
+resource updates and the performance-plan optimizations remain outstanding.
+
+The rebuilt plugin is in the build-tree bundle; the system installation has not
+been replaced by this change. Use the component-install command above after
+reviewing the supported feature subset.

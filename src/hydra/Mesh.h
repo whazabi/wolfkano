@@ -1,6 +1,5 @@
 #pragma once
 
-#include <pxr/imaging/hd/materialBindingsSchema.h>
 #include <pxr/imaging/hd/meshSchema.h>
 #include <pxr/imaging/hd/meshTopologySchema.h>
 #include <pxr/imaging/hd/primvarSchema.h>
@@ -14,7 +13,8 @@ PXR_NAMESPACE_OPEN_SCOPE
 class HdWolfiMesh final : public HdWolfiPrimBase {
  public:
   HdWolfiMesh(HdContainerDataSourceHandle source, const SdfPath& primPath,
-              const HdsiPrimManagingSceneIndexObserver* observer, HdWolfiSession* renderParam);
+              const HdsiPrimManagingSceneIndexObserver* observer,
+              HdWolfiSession* session);
   ~HdWolfiMesh() override;
 
  protected:

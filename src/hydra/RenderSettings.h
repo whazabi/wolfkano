@@ -10,7 +10,7 @@ class HdWolfiRenderSettings final : public HdWolfiPrimBase {
  public:
   HdWolfiRenderSettings(HdContainerDataSourceHandle source, const SdfPath& primPath,
                         const HdsiPrimManagingSceneIndexObserver* observer,
-                        HdWolfiSession* renderParam);
+                        HdWolfiSession* session);
   ~HdWolfiRenderSettings() override;
 
  protected:

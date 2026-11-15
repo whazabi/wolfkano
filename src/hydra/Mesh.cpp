@@ -2,11 +2,16 @@
 
 #include <algorithm>
 #include <pxr/base/gf/matrix4d.h>
-#include <pxr/base/gf/vec2d.h>
-#include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec3d.h>
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/vt/array.h>
+#include <pxr/imaging/hd/purposeSchema.h>
+#include <pxr/imaging/hd/materialBindingsSchema.h>
+#include <pxr/imaging/hd/materialBindingSchema.h>
+#include <pxr/base/gf/vec2f.h>
+#include <pxr/imaging/hd/selectionsSchema.h>
+#include <pxr/imaging/hd/tokens.h>
+#include <pxr/imaging/hd/visibilitySchema.h>
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -29,8 +34,11 @@ T _GetValue(const std::shared_ptr<HdTypedSampledDataSource<T>>& source, const T&
 
 template <typename T>
 T _GetSampledValue(const HdSampledDataSourceHandle& source, const T& fallback) {
-  if (const auto typed = std::dynamic_pointer_cast<HdTypedSampledDataSource<T>>(source)) {
-    return typed->GetTypedValue(0.0f);
+  if (source) {
+    // Flattened indexed primvars expose the sampled base interface rather than
+    // HdTypedSampledDataSource<T>; inspect their VtValue as well.
+    const VtValue value = source->GetValue(0.0f);
+    if (value.IsHolding<T>()) return value.UncheckedGet<T>();
   }
   return fallback;
 }
@@ -41,39 +49,35 @@ glm::vec3 _ToVec3(const GfVec3d& value) {
           static_cast<float>(value[2])};
 }
 
-glm::vec2 _ToVec2(const GfVec2f& value) { return {value[0], value[1]}; }
-glm::vec2 _ToVec2(const GfVec2d& value) {
-  return {static_cast<float>(value[0]), static_cast<float>(value[1])};
-}
-
-void _ComputeBounds(HdWolfiMeshData& mesh) {
-  if (mesh.points.empty()) {
-    mesh.minAabb = glm::vec3(0.0f);
-    mesh.maxAabb = glm::vec3(0.0f);
-    return;
-  }
-
-  mesh.minAabb = mesh.points.front();
-  mesh.maxAabb = mesh.points.front();
-  for (const glm::vec3& point : mesh.points) {
-    mesh.minAabb = glm::min(mesh.minAabb, point);
-    mesh.maxAabb = glm::max(mesh.maxAabb, point);
-  }
-}
-
-void _Triangulate(const VtIntArray& counts, const VtIntArray& indices, bool leftHanded,
+bool _Triangulate(const VtIntArray& counts, const VtIntArray& indices,
+                  size_t pointCount, bool leftHanded,
                   std::vector<uint32_t>& outIndices) {
   size_t cursor = 0;
   for (const int faceVertexCount : counts) {
+    if (faceVertexCount < 0 || cursor + static_cast<size_t>(faceVertexCount) >
+                                   indices.size()) {
+      outIndices.clear();
+      return false;
+    }
     if (faceVertexCount < 3) {
       cursor += static_cast<size_t>(std::max(faceVertexCount, 0));
       continue;
     }
 
     for (int i = 1; i + 1 < faceVertexCount; ++i) {
-      const uint32_t i0 = static_cast<uint32_t>(indices[cursor]);
-      const uint32_t i1 = static_cast<uint32_t>(indices[cursor + i]);
-      const uint32_t i2 = static_cast<uint32_t>(indices[cursor + i + 1]);
+      const int raw0 = indices[cursor];
+      const int raw1 = indices[cursor + i];
+      const int raw2 = indices[cursor + i + 1];
+      if (raw0 < 0 || raw1 < 0 || raw2 < 0 ||
+          static_cast<size_t>(raw0) >= pointCount ||
+          static_cast<size_t>(raw1) >= pointCount ||
+          static_cast<size_t>(raw2) >= pointCount) {
+        outIndices.clear();
+        return false;
+      }
+      const uint32_t i0 = static_cast<uint32_t>(raw0);
+      const uint32_t i1 = static_cast<uint32_t>(raw1);
+      const uint32_t i2 = static_cast<uint32_t>(raw2);
 
       if (leftHanded) {
         outIndices.push_back(i0);
@@ -88,33 +92,19 @@ void _Triangulate(const VtIntArray& counts, const VtIntArray& indices, bool left
 
     cursor += static_cast<size_t>(faceVertexCount);
   }
-}
-
-SdfPath _GetMaterialBindingPath(HdContainerDataSourceHandle source) {
-  const HdMaterialBindingsSchema bindings = HdMaterialBindingsSchema::GetFromParent(source);
-  const HdMaterialBindingSchema binding = bindings.GetMaterialBinding(HdTokens->full);
-  if (const HdPathDataSourceHandle pathSource = binding.GetPath()) {
-    return pathSource->GetTypedValue(0.0f);
-  }
-
-  const HdMaterialBindingSchema previewBinding = bindings.GetMaterialBinding(HdTokens->preview);
-  if (const HdPathDataSourceHandle pathSource = previewBinding.GetPath()) {
-    return pathSource->GetTypedValue(0.0f);
-  }
-
-  return SdfPath();
+  return cursor == indices.size();
 }
 
 }  // namespace
 
 HdWolfiMesh::HdWolfiMesh(HdContainerDataSourceHandle source, const SdfPath& primPath,
                          const HdsiPrimManagingSceneIndexObserver* observer,
-                         HdWolfiSession* renderParam)
-    : HdWolfiPrimBase(std::move(source), primPath, renderParam) {
+                         HdWolfiSession* session)
+    : HdWolfiPrimBase(std::move(source), primPath, session) {
   _Sync(observer);
 }
 
-HdWolfiMesh::~HdWolfiMesh() { _renderParam->RemoveMesh(_primPath); }
+HdWolfiMesh::~HdWolfiMesh() { _session->RemoveMesh(_primPath); }
 
 void HdWolfiMesh::_Dirty(const HdSceneIndexObserver::DirtiedPrimEntry&,
                          const HdsiPrimManagingSceneIndexObserver* observer) {
@@ -138,6 +128,11 @@ void HdWolfiMesh::_Sync(const HdsiPrimManagingSceneIndexObserver* observer) {
   const TfToken orientation =
       _GetValue(topologySchema.GetOrientation(), HdMeshTopologySchemaTokens->rightHanded);
   meshData.doubleSided = _GetValue(meshSchema.GetDoubleSided(), false);
+  meshData.visible = _GetValue(
+      HdVisibilitySchema::GetFromParent(_source).GetVisibility(), true);
+  meshData.purpose = HdPurposeSchema::GetFromParent(_source).ResolvePurposeValue();
+  meshData.selected =
+      HdSelectionsSchema::GetFromParent(_source).GetNumElements() > 0;
 
   const HdPrimvarsSchema primvarsSchema = HdPrimvarsSchema::GetFromParent(_source);
 
@@ -171,26 +166,72 @@ void HdWolfiMesh::_Sync(const HdsiPrimManagingSceneIndexObserver* observer) {
     meshData.normals.push_back(_ToVec3(normal));
   }
 
-  const HdPrimvarSchema stPrimvar = primvarsSchema.GetPrimvar(TfToken("st"));
-  const VtVec2fArray texcoords2f =
-      _GetSampledValue(stPrimvar.GetPrimvarValue(), VtVec2fArray());
-  const VtVec2dArray texcoords2d =
-      texcoords2f.empty() ? _GetSampledValue(stPrimvar.GetPrimvarValue(), VtVec2dArray())
-                          : VtVec2dArray();
-  meshData.texcoords.reserve(texcoords2f.empty() ? texcoords2d.size() : texcoords2f.size());
-  for (const GfVec2f& uv : texcoords2f) {
-    meshData.texcoords.push_back(_ToVec2(uv));
-  }
-  for (const GfVec2d& uv : texcoords2d) {
-    meshData.texcoords.push_back(_ToVec2(uv));
+  const HdPrimvarSchema displayColorPrimvar =
+      primvarsSchema.GetPrimvar(HdTokens->displayColor);
+  const VtVec3fArray displayColors = _GetSampledValue(
+      displayColorPrimvar.GetPrimvarValue(), VtVec3fArray());
+  if (!displayColors.empty()) {
+    meshData.displayColor = _ToVec3(displayColors.front());
   }
 
-  _Triangulate(faceVertexCounts, faceVertexIndices,
-               orientation == HdMeshTopologySchemaTokens->leftHanded, meshData.indices);
-  meshData.materialId = _GetMaterialBindingPath(_source);
-  _ComputeBounds(meshData);
-
-  _renderParam->UpsertMesh(_primPath, std::move(meshData));
+  _Triangulate(faceVertexCounts, faceVertexIndices, meshData.points.size(),
+               orientation == HdMeshTopologySchemaTokens->leftHanded,
+               meshData.indices);
+  const auto binding =
+      HdMaterialBindingsSchema::GetFromParent(_source).GetMaterialBinding();
+  meshData.materialPath = _GetValue(binding.GetPath(), SdfPath());
+  // Keep corner order aligned with fan triangulation, including handedness.
+  struct Corner {
+    size_t point, face, corner;
+  };
+  std::vector<Corner> corners;
+  size_t cursor = 0;
+  if (!meshData.indices.empty())
+    for (size_t face = 0; face < faceVertexCounts.size(); ++face) {
+      const int count = faceVertexCounts[face];
+      for (int i = 1; i + 1 < count; ++i) {
+        meshData.triangleFaces.push_back(int(face));
+        const bool left = orientation == HdMeshTopologySchemaTokens->leftHanded;
+        for (int k : {0, left ? i + 1 : i, left ? i : i + 1})
+          corners.push_back(
+              {size_t(faceVertexIndices[cursor + k]), face, cursor + size_t(k)});
+      }
+      cursor += size_t(count);
+    }
+  auto index = [](const TfToken& interpolation, const Corner& c) -> size_t {
+    if (interpolation == HdPrimvarSchemaTokens->constant) return 0;
+    if (interpolation == HdPrimvarSchemaTokens->uniform) return c.face;
+    if (interpolation == HdPrimvarSchemaTokens->faceVarying) return c.corner;
+    return c.point;
+  };
+  const auto normalInterp =
+      _GetValue(normalsPrimvar.GetInterpolation(), TfToken("vertex"));
+  for (size_t t = 0; t + 2 < corners.size(); t += 3) {
+    const auto a = meshData.points[corners[t].point];
+    const auto b = meshData.points[corners[t + 1].point];
+    const auto c = meshData.points[corners[t + 2].point];
+    auto n = glm::cross(b - a, c - a);
+    n = glm::dot(n, n) > 1e-12f ? glm::normalize(n) : glm::vec3(0, 0, 1);
+    for (size_t k = 0; k < 3; ++k) {
+      const size_t j = index(normalInterp, corners[t + k]);
+      meshData.cornerNormals.push_back(j < meshData.normals.size() ? meshData.normals[j]
+                                                                   : n);
+    }
+  }
+  if (const auto container = primvarsSchema.GetContainer())
+    for (const auto& name : container->GetNames()) {
+      const auto pv = primvarsSchema.GetPrimvar(name);
+      const auto uv = _GetSampledValue(pv.GetPrimvarValue(), VtVec2fArray());
+      if (uv.empty()) continue;
+      const auto interp = _GetValue(pv.GetInterpolation(), TfToken("vertex"));
+      auto& result = meshData.cornerUvs[name];
+      result.reserve(corners.size());
+      for (const auto& c : corners) {
+        const size_t j = index(interp, c);
+        result.push_back(j < uv.size() ? glm::vec2(uv[j][0], uv[j][1]) : glm::vec2(0));
+      }
+    }
+  _session->UpsertMesh(_primPath, std::move(meshData));
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

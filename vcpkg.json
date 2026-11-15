@@ -9,7 +9,12 @@
     "volk",
     "vulkan-memory-allocator",
     "glm",
-    "glfw3",
+    {
+      "name": "glfw3",
+      "features": [
+        "wayland"
+      ]
+    },
     "stb",
     "fastgltf",
     "meshoptimizer",
@@ -18,11 +23,12 @@
     "bshoshany-thread-pool",
     {
       "name": "usd",
-      "version>=": "26.3",
+      "version>=": "26.8",
       "features": [
-        "imaging"
+        "imaging",
+        "vulkan"
       ]
     }
   ],
-  "builtin-baseline": "b472291f295551b7127359ea38fdd2ca092f6f1b"
+  "builtin-baseline": "fe8e78fac7df2793f9848ed0d27aa59d9c035998"
 }

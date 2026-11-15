@@ -89,12 +89,12 @@ void PhysicalDevice::reserveQueues(VkQueueFlags requestedQueueTypes,
   ASSERT(requestedQueueTypes > 0, "Requested queue types must be greater than 0");
 
   for (uint32_t queueFamIdx = 0;
-       queueFamIdx < _queueFamProperties.size() && requestedQueueTypes != 0;
+       queueFamIdx < _queueFamProperties.size();
        ++queueFamIdx) {
     if (!_presentFamIdx.has_value() && surface != VK_NULL_HANDLE) {
       VkBool32 supportsPresent(VK_FALSE);
-      vkGetPhysicalDeviceSurfaceSupportKHR(_physicalDevice, queueFamIdx, surface,
-                                           &supportsPresent);
+      VK_CHECK(vkGetPhysicalDeviceSurfaceSupportKHR(
+          _physicalDevice, queueFamIdx, surface, &supportsPresent));
       if (supportsPresent) {
         _presentFamIdx = queueFamIdx;
         _presentQueueCount = _queueFamProperties[queueFamIdx].queueCount;
