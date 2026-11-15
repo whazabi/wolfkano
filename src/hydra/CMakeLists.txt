@@ -1,4 +1,5 @@
 project(hdWolfi LANGUAGES CXX)
+find_package(Threads REQUIRED)
 
 set(HYDRA_SOURCES
     Mesh.cpp
@@ -27,6 +28,7 @@ set(HYDRA_HEADERS
     Session.h
     SurfacePrims.h
     SurfaceRenderer.h
+    TextureLoadQueue.h
 )
 
 add_library(${PROJECT_NAME} SHARED ${HYDRA_SOURCES} ${HYDRA_HEADERS})
@@ -46,6 +48,8 @@ target_link_libraries(${PROJECT_NAME}
         hgi
         hgiInterop
         hio
+        work
+        Threads::Threads
         glm::glm
         usd
         usdLux

@@ -32,3 +32,18 @@ add_test(NAME HdWolfiPluginSupportTest
 set_tests_properties(HdWolfiRendererIntegrationTest HdWolfiPluginDiscoveryTest
     PROPERTIES SKIP_RETURN_CODE 77 LABELS "hydra;gpu")
 set_tests_properties(HdWolfiPluginSupportTest PROPERTIES LABELS "hydra;cpu")
+
+find_package(Threads REQUIRED)
+add_executable(HdWolfiSceneSnapshotTest SceneSnapshotTest.cpp)
+target_compile_features(HdWolfiSceneSnapshotTest PRIVATE cxx_std_20)
+target_include_directories(HdWolfiSceneSnapshotTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(HdWolfiSceneSnapshotTest PRIVATE hdWolfi hd usd Threads::Threads)
+add_test(NAME HdWolfiSceneSnapshotTest COMMAND HdWolfiSceneSnapshotTest)
+set_tests_properties(HdWolfiSceneSnapshotTest PROPERTIES LABELS "hydra;cpu")
+
+add_executable(HdWolfiTextureLoadQueueTest TextureLoadQueueTest.cpp)
+target_compile_features(HdWolfiTextureLoadQueueTest PRIVATE cxx_std_20)
+target_include_directories(HdWolfiTextureLoadQueueTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(HdWolfiTextureLoadQueueTest PRIVATE Threads::Threads)
+add_test(NAME HdWolfiTextureLoadQueueTest COMMAND HdWolfiTextureLoadQueueTest)
+set_tests_properties(HdWolfiTextureLoadQueueTest PROPERTIES LABELS "hydra;cpu" TIMEOUT 20)

@@ -50,7 +50,9 @@ class HdWolfiBasisCurves final : public HdWolfiPrimBase {
               const HdsiPrimManagingSceneIndexObserver* observer) override;
 
  private:
-  void _Sync(const HdsiPrimManagingSceneIndexObserver* observer);
+  void _Sync(const HdsiPrimManagingSceneIndexObserver* observer,
+             bool geometryDirty = true);
+  HdWolfiCurveData _data;
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE

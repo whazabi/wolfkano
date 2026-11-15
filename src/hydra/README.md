@@ -45,6 +45,8 @@ custom options need to be supplied again.
 - `HdWolfiPluginDiscoveryTest` (`gpu`): checks support and creates the native
   renderer through the discovered plugin and its lifetime handle. It deliberately
   does not link against `hdWolfi`.
+- `HdWolfiSceneSnapshotTest` (`cpu`): verifies immutable geometry sharing, old
+  snapshot lifetime, concurrent snapshots, instance edits and replacement ownership.
 - `HdWolfiRendererIntegrationTest` (`gpu`): directly constructs the renderer and
   checks actual AOV output, ID/path mapping, dirty resync, basic CPU picking,
   curve ingestion, resizing, mesh removal, and stale-depth clearing.
@@ -149,8 +151,8 @@ scene lights.
 checks visible texture channels, inherited binding, face-subset overrides,
 texture edits, shader disconnection, material/light removal, intensity edits and
 opacity cutouts through a real USD stage. Run using the same matching-runtime
-`testusdview` setup described above. Performance-plan work remains pending; surface
-resources currently rebuild on the shared scene revision, including camera edits.
+`testusdview` setup described above. Surface resources are incremental:
+camera/state/light changes retain local-space vertex buffers. See the performance-plan implementation record for measurements.
 
 `UsdviewBistroMaterialTest.py` is an optional smoke test for the locally converted
 Bistro stage. It adds a test ambient light, checks material/light/mesh counts and
@@ -158,3 +160,104 @@ captures a viewport for visual inspection. Texture creation submits uploads and
 collects completed staging resources incrementally to bound the pending upload
 queue for large texture sets. The cache currently retains loaded textures until
 the renderer is destroyed; an asset budget/eviction policy remains future work.
+
+
+## Performance build and verification
+
+See [the performance plan](../../performance-plan.md) for the implementation and
+raw timing records. Geometry is immutable and shared by snapshots. Mesh state,
+material/subset changes and shared lighting update their own GPU resources;
+local-space vertex buffers survive camera, transform and visibility changes.
+Both integer ID outputs share one MRT depth pass, followed by the color pass and
+optional curves. Color/depth/ID targets are primed explicitly and rendering waits
+for completion once at the end. Opaque/cutout geometry needs no CPU depth sort.
+
+Render stats expose cumulative `wolfiSurfaceVertexUploads`,
+`wolfiSurfaceParameterUploads`, `wolfiLightingUploads`, `wolfiBindingUpdates` and
+`wolfiCurveVertexUploads`, plus the last `wolfiSnapshotMs`, `wolfiResourceSyncMs`
+and `wolfiDrawMs` CPU durations. The draw duration includes submission/waiting;
+it is not a GPU timestamp measurement.
+
+The validated optimized build is `build-hydra-2608/usdview/wolfi-perf`. To recreate
+it against the existing Python-enabled runtime and dependency tree on Linux:
+
+```sh
+cmake -S . -B build-hydra-2608/usdview/wolfi-perf -G Ninja \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo -DBUILD_TESTING=ON \
+  -DCMAKE_TOOLCHAIN_FILE="$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" \
+  -DVCPKG_MANIFEST_MODE=OFF \
+  -DVCPKG_INSTALLED_DIR="$PWD/build-hydra-2608/vcpkg_installed" \
+  -Dpxr_DIR="$PWD/build-hydra-2608/usdview/stage/share/pxr" \
+  -DPython3_EXECUTABLE="$PWD/build-hydra-2608/usdview/stage/python/bin/python3.12" \
+  -DPython3_INCLUDE_DIR="$PWD/build-hydra-2608/usdview/stage/python/include/python3.12" \
+  -DPython3_LIBRARY="$PWD/build-hydra-2608/usdview/stage/python/lib/libpython3.12.so" \
+  '-DCMAKE_MAP_IMPORTED_CONFIG_RELWITHDEBINFO=DEBUG;RELEASE;'
+cmake --build build-hydra-2608/usdview/wolfi-perf \
+  --target HdWolfiRendererIntegrationTest HdWolfiPluginDiscoveryTest HdWolfiSceneSnapshotTest -j4
+ctest --test-dir build-hydra-2608/usdview/wolfi-perf --output-on-failure -V
+```
+
+This optimizes the plugin while retaining the matching existing USD libraries.
+The imported-config fallback also supports Python/loader targets that expose
+only release or configuration-independent locations.
+
+`UsdviewPerformanceTest.py` records startup separately from three stationary and
+three camera-tumble samples and asserts no camera-driven vertex/parameter/binding
+rebuilds. Set `WOLFI_BENCHMARK_OUTPUT` for the JSON result. Use the direct Python
+runtime with matching `PYTHONPATH`/`LD_LIBRARY_PATH`, `HGI_ENABLE_VULKAN=1`, and
+`PXR_PLUGINPATH_NAME` pointing at
+`wolfi-perf/plugin/usd/RelWithDebInfo/hdWolfi/resources`. The installed launchers
+can prepend an older plugin; select the test bundle directly. See the validation
+record for the measured scene/viewport and material/light configuration.
+
+
+## Texture-loading performance
+
+Texture reads/decompression use a bounded producer/consumer queue with up to
+8 CPU workers, capped by the host's OpenUSD Work concurrency limit minus the
+calling thread. A limit of one uses the serial path. Workers bind the host's
+asset resolver context; the Python GIL is released while the pipeline runs.
+Completed images upload immediately on the calling Hgi thread while workers
+continue decoding. This removes the former barrier between each four-image
+batch and its uploads. GPU resource creation, submission and cache mutation stay
+on the calling thread, as required by Hgi. Per-image submissions/collection retain
+the validated staging-memory behavior.
+
+Header inspection estimates decoded output plus native/decompress scratch.
+Reservations cover active decodes and queued results until upload completes,
+with a 512 MiB estimated working budget. A single oversized image runs alone.
+This bounds estimated pipeline working data, not total process RSS or GPU memory;
+image-plugin scratch can vary. Only materials referenced by meshes/face subsets
+are prefetched, and existing texture cache entries are reused. The persistent
+texture cache itself remains unbudgeted.
+
+8-bit RGBA images read directly into upload storage. RGB, gray and gray/alpha
+images expand in byte storage without conversion through float RGBA. HDR images
+retain float storage and the existing 16-bit conversion behavior is preserved.
+No texture resolution or precision budget was reduced to obtain the speedup.
+
+On the local Bistro stage, startup fell from 60.4 s (serial) to 26.3 s
+(four-request batches), then 13.8 s (pipelined); Storm measured 23.6 s with the
+same Vulkan runtime. The final texture pipeline took 5.8 s, overlapping 4.1 s of
+GPU creation/upload with CPU decoding. Eight workers used a peak estimated
+480 MiB of the 512 MiB budget. Every WOLFI run created 409 cache entries and
+uploaded 5,503,109,212 bytes. These single runs include initial rendering and do
+not control OS/driver caches; they do not establish a general renderer ranking.
+Storm's decode-then-commit scheduling can produce a burst of GPU allocations;
+the GPU memory graph alone does not measure time until a scene is ready.
+
+Stats expose `wolfiTextureLoads`, `wolfiTextureBytes`, `wolfiTextureReadMs`,
+`wolfiTextureConvertMs`, `wolfiTextureUploadMs`, `wolfiTextureDecodeWallMs` and
+`wolfiTexturePipelineWallMs`. Read/conversion values sum per-image tasks and
+overlap when parallel. Decode wall time includes budget waits; pipeline wall time
+includes header inspection and main-thread uploads. They overlap and must not be
+added together. Worker count, peak/largest estimated working bytes and the budget
+are exposed as `wolfiTextureDecodeWorkers`, `wolfiTexturePeakWorkingBytes`,
+`wolfiTextureLargestWorkingBytes` and `wolfiTextureWorkingBudgetBytes`.
+`UsdviewLoadingTest.py` writes startup/stats JSON via `LOAD_RESULT` for either
+renderer and checks the estimated memory bound. Raw results are in
+`tests/hydra/resources/loading-results-2026-11-15.json`.
+`HdWolfiTextureLoadQueueTest` checks the memory bound, oversized requests,
+main-thread consumption, serial mode and exception cancellation/join. The
+real-stage surface regression checks RGB/RGBA, gray/gray-alpha expansion and
+HDR values above one, alongside texture edits and the previous rendering checks.

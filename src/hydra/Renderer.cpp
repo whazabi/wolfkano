@@ -1,7 +1,5 @@
 #include "Renderer.h"
 
-#include <glm/ext/matrix_clip_space.hpp>
-#include <glm/gtc/matrix_inverse.hpp>
 #include <pxr/base/gf/vec4d.h>
 #include <pxr/base/gf/vec4f.h>
 #include <pxr/base/tf/diagnostic.h>
@@ -11,18 +9,22 @@
 #include <pxr/imaging/hd/rendererCreateArgsSchema.h>
 #include <pxr/imaging/hd/rprimCollection.h>
 #include <pxr/imaging/hd/tokens.h>
-#include <pxr/imaging/hdx/pickTask.h>
 #include <pxr/imaging/hdx/aovInputTask.h>
+#include <pxr/imaging/hdx/pickTask.h>
 #include <pxr/imaging/hdx/presentTask.h>
 #include <pxr/imaging/hdx/renderSetupTask.h>
 #include <pxr/imaging/hgi/attachmentDesc.h>
+#include <pxr/imaging/hgi/blitCmds.h>
 #include <pxr/imaging/hgi/graphicsCmds.h>
 #include <pxr/imaging/hgi/hgi.h>
 #include <pxr/imaging/hgi/shaderFunctionDesc.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <glm/ext/matrix_clip_space.hpp>
+#include <glm/gtc/matrix_inverse.hpp>
 #include <limits>
 #include <optional>
 #include <set>
@@ -69,14 +71,13 @@ glm::mat4 _Projection(const HdWolfiCameraData& camera, float aspect) {
   if (camera.projection == HdCameraSchemaTokens->orthographic) {
     const float halfHeight = std::max(camera.verticalAperture * 0.5f, 0.001f);
     const float halfWidth = std::max(camera.horizontalAperture * 0.5f, 0.001f);
-    return glm::orthoRH_ZO(-halfWidth, halfWidth, -halfHeight, halfHeight,
-                           nearPlane, farPlane);
+    return glm::orthoRH_ZO(-halfWidth, halfWidth, -halfHeight, halfHeight, nearPlane,
+                           farPlane);
   }
   const float aperture = std::max(camera.verticalAperture, 0.001f);
   const float focalLength = std::max(camera.focalLength, 0.001f);
   const float fov = 2.0f * std::atan(aperture * 0.5f / focalLength);
-  return glm::perspectiveRH_ZO(fov, std::max(aspect, 0.001f), nearPlane,
-                               farPlane);
+  return glm::perspectiveRH_ZO(fov, std::max(aspect, 0.001f), nearPlane, farPlane);
 }
 
 bool _InCollection(const SdfPath& path, const HdRprimCollection& collection) {
@@ -97,8 +98,7 @@ bool _InCollection(const SdfPath& path, const HdRprimCollection& collection) {
 
 bool _InRenderTags(const TfToken& purpose, const TfTokenVector& renderTags) {
   return renderTags.empty() ||
-         std::find(renderTags.begin(), renderTags.end(), purpose) !=
-             renderTags.end();
+         std::find(renderTags.begin(), renderTags.end(), purpose) != renderTags.end();
 }
 
 GfVec4f _ClearValue(const TfToken& aovName,
@@ -136,9 +136,9 @@ T _DataSourceValue(const std::shared_ptr<HdTypedSampledDataSource<T>>& source,
   return source ? source->GetTypedValue(0.0f) : fallback;
 }
 
-bool _RayTriangle(const glm::vec3& origin, const glm::vec3& direction,
-                  const glm::vec3& a, const glm::vec3& b, const glm::vec3& c,
-                  float* distance, glm::vec3* normal) {
+bool _RayTriangle(const glm::vec3& origin, const glm::vec3& direction, const glm::vec3& a,
+                  const glm::vec3& b, const glm::vec3& c, float* distance,
+                  glm::vec3* normal) {
   constexpr float epsilon = 1e-7f;
   const glm::vec3 ab = b - a;
   const glm::vec3 ac = c - a;
@@ -167,8 +167,7 @@ bool _RayTriangle(const glm::vec3& origin, const glm::vec3& direction,
   return true;
 }
 
-HgiAttachmentDesc _Attachment(const HgiTextureHandle& texture,
-                              const GfVec4f& clear) {
+HgiAttachmentDesc _Attachment(const HgiTextureHandle& texture, const GfVec4f& clear) {
   HgiAttachmentDesc result;
   result.format = texture->GetDescriptor().format;
   result.usage = texture->GetDescriptor().usage;
@@ -180,9 +179,8 @@ HgiAttachmentDesc _Attachment(const HgiTextureHandle& texture,
 
 }  // namespace
 
-HdWolfiRenderer::HdWolfiRenderer(
-    const HdSceneIndexBaseRefPtr& sceneIndex,
-    const HdContainerDataSourceHandle& rendererCreateArgs)
+HdWolfiRenderer::HdWolfiRenderer(const HdSceneIndexBaseRefPtr& sceneIndex,
+                                 const HdContainerDataSourceHandle& rendererCreateArgs)
     : _terminalSceneIndex(sceneIndex),
       _session(std::make_shared<HdWolfiSession>()),
       _sceneIndexObserver(
@@ -205,8 +203,7 @@ HdLegacyRenderControlInterface* HdWolfiRenderer::GetLegacyRenderControl() {
   return &_legacyRenderControl;
 }
 
-HdAovDescriptor HdWolfiRenderer::_GetDefaultAovDescriptor(
-    const TfToken& name) const {
+HdAovDescriptor HdWolfiRenderer::_GetDefaultAovDescriptor(const TfToken& name) const {
   if (name == HdAovTokens->color) {
     return {HdFormatUNorm8Vec4, false, VtValue(GfVec4f(0.08f, 0.09f, 0.11f, 1.0f))};
   }
@@ -219,8 +216,7 @@ HdAovDescriptor HdWolfiRenderer::_GetDefaultAovDescriptor(
   return {HdFormatInvalid, false, VtValue()};
 }
 
-HdWolfiRenderBuffer* HdWolfiRenderer::_GetRenderBuffer(
-    const SdfPath& path) const {
+HdWolfiRenderBuffer* HdWolfiRenderer::_GetRenderBuffer(const SdfPath& path) const {
   const auto it = _renderBuffers.find(path);
   return it == _renderBuffers.end() ? nullptr : it->second.get();
 }
@@ -270,7 +266,8 @@ void HdWolfiRenderer::_Execute(const SdfPathVector& taskPaths) {
         VtValue resource;
         _legacyRenderControl.GetTaskContextData(name, &resource);
         return resource.IsHolding<HgiTextureHandle>()
-                   ? resource.UncheckedGet<HgiTextureHandle>() : HgiTextureHandle();
+                   ? resource.UncheckedGet<HgiTextureHandle>()
+                   : HgiTextureHandle();
       };
       const auto color = texture(HdAovTokens->color);
       if (!color) continue;
@@ -278,8 +275,8 @@ void HdWolfiRenderer::_Execute(const SdfPathVector& taskPaths) {
         TF_WARN("HdWolfi cannot present this AOV format without visualization");
         continue;
       }
-      _interop.TransferToApp(_hgi, color, texture(HdAovTokens->depth),
-                            params.dstApi, params.dstFramebuffer, params.dstRegion);
+      _interop.TransferToApp(_hgi, color, texture(HdAovTokens->depth), params.dstApi,
+                             params.dstFramebuffer, params.dstRegion);
     } else if (!value.IsEmpty() && _unsupportedTasks.insert(value.GetTypeName()).second) {
       TF_WARN("HdWolfi does not yet implement task parameters %s",
               value.GetTypeName().c_str());
@@ -288,8 +285,7 @@ void HdWolfiRenderer::_Execute(const SdfPathVector& taskPaths) {
 }
 
 void HdWolfiRenderer::_ConfigureRenderBuffers(
-    const HdRenderPassAovBindingVector& bindings,
-    const HdxRenderTaskParams& params,
+    const HdRenderPassAovBindingVector& bindings, const HdxRenderTaskParams& params,
     const std::optional<HdWolfiRenderSettingsData>& renderSettings) {
   GfVec3i dimensions(kDefaultWidth, kDefaultHeight, 1);
   if (params.framing.IsValid()) {
@@ -300,8 +296,7 @@ void HdWolfiRenderer::_ConfigureRenderBuffers(
                          static_cast<int>(params.viewport[3]), 1);
   } else if (renderSettings && renderSettings->resolution[0] > 0 &&
              renderSettings->resolution[1] > 0) {
-    dimensions = GfVec3i(renderSettings->resolution[0],
-                         renderSettings->resolution[1], 1);
+    dimensions = GfVec3i(renderSettings->resolution[0], renderSettings->resolution[1], 1);
   }
 
   for (const HdRenderPassAovBinding& binding : bindings) {
@@ -320,8 +315,8 @@ void HdWolfiRenderer::_ConfigureRenderBuffers(
     }
     auto& buffer = _renderBuffers[binding.renderBufferId];
     if (!buffer) {
-      buffer = std::make_unique<HdWolfiRenderBuffer>(
-          _hgi, binding.renderBufferId, binding.aovName);
+      buffer = std::make_unique<HdWolfiRenderBuffer>(_hgi, binding.renderBufferId,
+                                                     binding.aovName);
     }
     // Wolfi intentionally exposes single-sampled task textures. The callback
     // descriptors advertise this, so a multisampled request is rejected.
@@ -378,7 +373,7 @@ bool HdWolfiRenderer::_CreatePipelines() {
       "}\n";
   static const char idFragmentCode[] =
       "void main(void) {\n"
-      "  outId = primId;\n"
+      "  outId = primId; outInstanceId = instanceId;\n"
       "}\n";
 
   HgiShaderFunctionDesc vertexDesc;
@@ -405,7 +400,8 @@ bool HdWolfiRenderer::_CreatePipelines() {
   HgiShaderFunctionDesc idFragmentDesc;
   idFragmentDesc.debugName = "HdWolfi ID fragment";
   idFragmentDesc.shaderStage = HgiShaderStageFragment;
-  HgiShaderFunctionAddStageOutput(&idFragmentDesc, "outId", "int", 0);
+  HgiShaderFunctionAddStageOutput(&idFragmentDesc, "outId", "int", uint32_t(0));
+  HgiShaderFunctionAddStageOutput(&idFragmentDesc, "outInstanceId", "int", uint32_t(1));
   addConstants(&idFragmentDesc);
   idFragmentDesc.shaderCode = idFragmentCode;
   _idFragmentShader = _hgi->CreateShaderFunction(idFragmentDesc);
@@ -424,16 +420,15 @@ bool HdWolfiRenderer::_CreatePipelines() {
   }
   if (!_vertexShader || !_vertexShader->IsValid() || !_fragmentShader ||
       !_fragmentShader->IsValid() || !_idFragmentShader ||
-      !_idFragmentShader->IsValid() || !_shaderProgram ||
-      !_shaderProgram->IsValid() || !_idShaderProgram ||
-      !_idShaderProgram->IsValid()) {
-    TF_WARN("HdWolfi Hgi shader creation failed: vertex='%s', fragment='%s', "
-            "id='%s', program='%s'",
-            _vertexShader ? _vertexShader->GetCompileErrors().c_str() : "null",
-            _fragmentShader ? _fragmentShader->GetCompileErrors().c_str() : "null",
-            _idFragmentShader ? _idFragmentShader->GetCompileErrors().c_str()
-                              : "null",
-            _shaderProgram ? _shaderProgram->GetCompileErrors().c_str() : "null");
+      !_idFragmentShader->IsValid() || !_shaderProgram || !_shaderProgram->IsValid() ||
+      !_idShaderProgram || !_idShaderProgram->IsValid()) {
+    TF_WARN(
+        "HdWolfi Hgi shader creation failed: vertex='%s', fragment='%s', "
+        "id='%s', program='%s'",
+        _vertexShader ? _vertexShader->GetCompileErrors().c_str() : "null",
+        _fragmentShader ? _fragmentShader->GetCompileErrors().c_str() : "null",
+        _idFragmentShader ? _idFragmentShader->GetCompileErrors().c_str() : "null",
+        _shaderProgram ? _shaderProgram->GetCompileErrors().c_str() : "null");
     _DestroyPipelines();
     return false;
   }
@@ -447,16 +442,14 @@ bool HdWolfiRenderer::_CreatePipelines() {
   vertexBuffer.vertexStride = sizeof(glm::vec3);
   vertexBuffer.vertexAttributes = {position};
 
-  auto makePipeline = [&](HgiPrimitiveType primitiveType,
-                          const char* name) {
+  auto makePipeline = [&](HgiPrimitiveType primitiveType, const char* name) {
     HgiGraphicsPipelineDesc desc;
     desc.debugName = name;
     desc.primitiveType = primitiveType;
     desc.shaderProgram = _shaderProgram;
     desc.vertexBuffers = {vertexBuffer};
     desc.shaderConstantsDesc.byteSize = sizeof(PushConstants);
-    desc.shaderConstantsDesc.stageUsage =
-        HgiShaderStageVertex | HgiShaderStageFragment;
+    desc.shaderConstantsDesc.stageUsage = HgiShaderStageVertex | HgiShaderStageFragment;
     desc.depthState.depthTestEnabled = true;
     desc.depthState.depthWriteEnabled = false;
     desc.depthState.depthCompareFn = HgiCompareFunctionLEqual;
@@ -465,8 +458,7 @@ bool HdWolfiRenderer::_CreatePipelines() {
     for (const HgiFormat format : {HgiFormatUNorm8Vec4}) {
       HgiAttachmentDesc attachment;
       attachment.format = format;
-      attachment.usage =
-          HgiTextureUsageBitsColorTarget | HgiTextureUsageBitsShaderRead;
+      attachment.usage = HgiTextureUsageBitsColorTarget | HgiTextureUsageBitsShaderRead;
       desc.colorAttachmentDescs.push_back(attachment);
     }
     desc.depthAttachmentDesc.format = HgiFormatFloat32;
@@ -482,8 +474,7 @@ bool HdWolfiRenderer::_CreatePipelines() {
   idDesc.shaderProgram = _idShaderProgram;
   idDesc.vertexBuffers = {vertexBuffer};
   idDesc.shaderConstantsDesc.byteSize = sizeof(PushConstants);
-  idDesc.shaderConstantsDesc.stageUsage =
-      HgiShaderStageVertex | HgiShaderStageFragment;
+  idDesc.shaderConstantsDesc.stageUsage = HgiShaderStageVertex | HgiShaderStageFragment;
   idDesc.depthState.depthTestEnabled = true;
   idDesc.depthState.depthWriteEnabled = true;
   idDesc.depthState.depthCompareFn = HgiCompareFunctionLEqual;
@@ -491,9 +482,8 @@ bool HdWolfiRenderer::_CreatePipelines() {
   idDesc.rasterizationState.winding = HgiWindingCounterClockwise;
   HgiAttachmentDesc idAttachment;
   idAttachment.format = HgiFormatInt32;
-  idAttachment.usage =
-      HgiTextureUsageBitsColorTarget | HgiTextureUsageBitsShaderRead;
-  idDesc.colorAttachmentDescs = {idAttachment};
+  idAttachment.usage = HgiTextureUsageBitsColorTarget | HgiTextureUsageBitsShaderRead;
+  idDesc.colorAttachmentDescs = {idAttachment, idAttachment};
   idDesc.depthAttachmentDesc.format = HgiFormatFloat32;
   idDesc.depthAttachmentDesc.usage =
       HgiTextureUsageBitsDepthTarget | HgiTextureUsageBitsShaderRead;
@@ -516,90 +506,78 @@ void HdWolfiRenderer::_DestroyPipelines() {
 }
 
 void HdWolfiRenderer::_DestroyGeometry() {
-  if (!_hgi) {
-    return;
-  }
-  auto destroy = [this](auto* primitives) {
-    for (auto& [path, primitive] : *primitives) {
-      if (primitive.indices) _hgi->DestroyBuffer(&primitive.indices);
-      if (primitive.vertices) _hgi->DestroyBuffer(&primitive.vertices);
-    }
-    primitives->clear();
-  };
-  destroy(&_gpuMeshes);
-  destroy(&_gpuCurves);
+  if (!_hgi) return;
+  for (auto& [path, curve] : _gpuCurves) _hgi->DestroyBuffer(&curve.vertices);
+  _gpuCurves.clear();
 }
 
 void HdWolfiRenderer::_SyncGeometry(const HdWolfiSceneSnapshot& snapshot) {
-  if (_gpuSceneVersion == snapshot.sceneVersion) {
-    return;
-  }
-  _DestroyGeometry();
-  for (const auto& [path, mesh] : snapshot.meshes) {
-    if (mesh.points.empty() || mesh.indices.empty()) {
-      continue;
-    }
-    HgiBufferDesc vertices;
-    vertices.debugName = "HdWolfi mesh vertices";
-    vertices.usage = HgiBufferUsageVertex;
-    vertices.byteSize = mesh.points.size() * sizeof(glm::vec3);
-    vertices.vertexStride = sizeof(glm::vec3);
-    vertices.initialData = mesh.points.data();
-    HgiBufferDesc indices;
-    indices.debugName = "HdWolfi mesh indices";
-    indices.usage = HgiBufferUsageIndex32;
-    indices.byteSize = mesh.indices.size() * sizeof(uint32_t);
-    indices.initialData = mesh.indices.data();
-    GpuPrimitive gpu;
-    gpu.vertices = _hgi->CreateBuffer(vertices);
-    gpu.indices = _hgi->CreateBuffer(indices);
-    gpu.indexCount = static_cast<uint32_t>(mesh.indices.size());
-    _gpuMeshes[path] = gpu;
+  for (auto it = _gpuCurves.begin(); it != _gpuCurves.end();) {
+    if (!snapshot.curves.contains(it->first)) {
+      _hgi->DestroyBuffer(&it->second.vertices);
+      it = _gpuCurves.erase(it);
+    } else
+      ++it;
   }
   for (const auto& [path, curve] : snapshot.curves) {
-    std::vector<glm::vec3> lineVertices;
+    auto it = _gpuCurves.find(path);
+    if (it != _gpuCurves.end() && it->second.geometry == curve.geometry) continue;
+    if (it != _gpuCurves.end()) {
+      _hgi->DestroyBuffer(&it->second.vertices);
+      _gpuCurves.erase(it);
+    }
+    if (!curve.geometry) continue;
+    const auto& geometry = *curve.geometry;
+    std::vector<glm::vec3> lines;
     size_t offset = 0;
-    for (const int count : curve.curveVertexCounts) {
-      if (count > 1 && offset + static_cast<size_t>(count) <= curve.points.size()) {
+    for (int count : geometry.curveVertexCounts) {
+      if (count > 1 && offset + size_t(count) <= geometry.points.size()) {
         for (int i = 1; i < count; ++i) {
-          lineVertices.push_back(curve.points[offset + i - 1]);
-          lineVertices.push_back(curve.points[offset + i]);
+          lines.push_back(geometry.points[offset + i - 1]);
+          lines.push_back(geometry.points[offset + i]);
         }
       }
-      offset += std::max(count, 0);
+      offset += size_t(std::max(count, 0));
     }
-    if (lineVertices.empty()) {
-      continue;
-    }
-    HgiBufferDesc vertices;
-    vertices.debugName = "HdWolfi curve vertices";
-    vertices.usage = HgiBufferUsageVertex;
-    vertices.byteSize = lineVertices.size() * sizeof(glm::vec3);
-    vertices.vertexStride = sizeof(glm::vec3);
-    vertices.initialData = lineVertices.data();
+    if (lines.empty()) continue;
+    HgiBufferDesc desc;
+    desc.debugName = "HdWolfi curve vertices";
+    desc.usage = HgiBufferUsageVertex;
+    desc.vertexStride = sizeof(glm::vec3);
+    desc.byteSize = lines.size() * sizeof(glm::vec3);
+    desc.initialData = lines.data();
     GpuPrimitive gpu;
-    gpu.vertices = _hgi->CreateBuffer(vertices);
-    gpu.vertexCount = static_cast<uint32_t>(lineVertices.size());
+    gpu.geometry = curve.geometry;
+    gpu.vertices = _hgi->CreateBuffer(desc);
+    gpu.vertexCount = uint32_t(lines.size());
     _gpuCurves[path] = gpu;
+    ++_curveUploads;
   }
-  _gpuSceneVersion = snapshot.sceneVersion;
 }
 
 void HdWolfiRenderer::_Render(const HdxRenderTaskParams& params,
                               const HdRprimCollection& collection,
                               const TfTokenVector& renderTags) {
+  const auto snapshotStart = std::chrono::steady_clock::now();
   const HdWolfiSceneSnapshot snapshot = _session->GetSceneSnapshot();
-  _ConfigureRenderBuffers(params.aovBindings, params,
-                          snapshot.activeRenderSettings);
+  _snapshotMs = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - snapshotStart)
+                    .count();
+  _ConfigureRenderBuffers(params.aovBindings, params, snapshot.activeRenderSettings);
   if (!_CreatePipelines()) {
     return;
   }
+  const auto syncStart = std::chrono::steady_clock::now();
   _SyncGeometry(snapshot);
   if (!_surface) _surface = std::make_unique<HdWolfiSurfaceRenderer>(_hgi);
   if (!_surface->Sync(snapshot)) return;
+  _resourceSyncMs = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - syncStart)
+                        .count();
+  const auto drawStart = std::chrono::steady_clock::now();
   if (std::getenv("HD_WOLFI_DUMP_SHADERS")) {
-    TF_WARN("HdWolfi draw snapshot: %zu meshes, %zu GPU meshes",
-            snapshot.meshes.size(), _gpuMeshes.size());
+    TF_WARN("HdWolfi draw snapshot: %zu meshes, %zu GPU meshes", snapshot.meshes.size(),
+            snapshot.meshes.size());
   }
 
   auto findAov = [&](const TfToken& name) -> HdWolfiRenderBuffer* {
@@ -631,117 +609,89 @@ void HdWolfiRenderer::_Render(const HdxRenderTaskParams& params,
     camera = snapshot.cameras.find(snapshot.activeCamera);
   }
   if (camera != snapshot.cameras.end()) {
-    const float aspect = static_cast<float>(color->GetWidth()) /
-                         std::max(color->GetHeight(), 1u);
+    const float aspect =
+        static_cast<float>(color->GetWidth()) / std::max(color->GetHeight(), 1u);
     view = glm::inverse(camera->second.transform);
     viewProjection = _Projection(camera->second, aspect) * view;
   }
+
+  const glm::vec3 cameraPosition(glm::inverse(view)[3]);
 
   // Establish the application-owned attachment layouts before the separate
   // color and integer-ID passes. HgiVulkan applies these clears when the
   // command object is submitted, even though this pass has no draw calls.
   HgiGraphicsCmdsDesc clearDesc;
-  clearDesc.colorTextures = {color->GetTexture()};
-  clearDesc.colorAttachmentDescs = {_Attachment(
-      color->GetTexture(), _ClearValue(HdAovTokens->color, params.aovBindings))};
+  clearDesc.colorTextures = {color->GetTexture(), primId->GetTexture(),
+                             instanceId->GetTexture()};
+  clearDesc.colorAttachmentDescs = {
+      _Attachment(color->GetTexture(),
+                  _ClearValue(HdAovTokens->color, params.aovBindings)),
+      _Attachment(primId->GetTexture(),
+                  _ClearValue(HdAovTokens->primId, params.aovBindings)),
+      _Attachment(instanceId->GetTexture(),
+                  _ClearValue(HdAovTokens->instanceId, params.aovBindings))};
   clearDesc.depthTexture = depth->GetTexture();
   clearDesc.depthAttachmentDesc = _Attachment(
       depth->GetTexture(), _ClearValue(HdAovTokens->depth, params.aovBindings));
   HgiGraphicsCmdsUniquePtr clearCommands = _hgi->CreateGraphicsCmds(clearDesc);
   clearCommands->PushDebugGroup("HdWolfi clear AOVs");
   clearCommands->PopDebugGroup();
-  _hgi->SubmitCmds(clearCommands.get(), HgiSubmitWaitTypeWaitUntilCompleted);
+  _hgi->SubmitCmds(clearCommands.get(), HgiSubmitWaitTypeNoWait);
 
-  auto renderIds = [&](HdWolfiRenderBuffer* target, bool instances,
-                       bool clearDepth) {
-    HgiGraphicsCmdsDesc idCommandsDesc;
-    idCommandsDesc.colorTextures = {target->GetTexture()};
-    idCommandsDesc.colorAttachmentDescs = {
-        _Attachment(target->GetTexture(), GfVec4f(-1.0f))};
-    idCommandsDesc.depthTexture = depth->GetTexture();
-    idCommandsDesc.depthAttachmentDesc =
-        _Attachment(depth->GetTexture(), GfVec4f(1.0f));
-    idCommandsDesc.depthAttachmentDesc.loadOp =
-        clearDepth ? HgiAttachmentLoadOpClear : HgiAttachmentLoadOpLoad;
-    HgiGraphicsCmdsUniquePtr idCommands =
-        _hgi->CreateGraphicsCmds(idCommandsDesc);
-    idCommands->PushDebugGroup(instances ? "HdWolfi instance IDs"
-                                         : "HdWolfi prim IDs");
-    idCommands->SetViewport(
-        GfVec4i(0, 0, target->GetWidth(), target->GetHeight()));
+  // Build visibility once and share it across the MRT ID and color passes.
+  std::vector<std::pair<const SdfPath*, const HdWolfiMeshData*>> visibleMeshes;
+  visibleMeshes.reserve(snapshot.meshes.size());
+  for (const auto& [path, mesh] : snapshot.meshes) {
+    const SdfPath source = mesh.sourcePath.IsEmpty() ? path : mesh.sourcePath;
+    if (mesh.visible && mesh.geometry && !mesh.geometry->indices.empty() &&
+        _InCollection(source, collection) && _InRenderTags(mesh.purpose, renderTags))
+      visibleMeshes.push_back({&path, &mesh});
+  }
+  // Both ID outputs share a single geometry/depth pass. Color consumes the
+  // depth written here, including material cutout evaluation.
+  HgiGraphicsCmdsDesc idDesc;
+  idDesc.colorTextures = {primId->GetTexture(), instanceId->GetTexture()};
+  idDesc.colorAttachmentDescs = {_Attachment(primId->GetTexture(), GfVec4f(-1)),
+                                 _Attachment(instanceId->GetTexture(), GfVec4f(-1))};
+  idDesc.depthTexture = depth->GetTexture();
+  idDesc.depthAttachmentDesc = _Attachment(depth->GetTexture(), GfVec4f(1));
+  auto idCommands = _hgi->CreateGraphicsCmds(idDesc);
+  idCommands->PushDebugGroup("HdWolfi prim and instance IDs");
+  idCommands->SetViewport(GfVec4i(0, 0, primId->GetWidth(), primId->GetHeight()));
+  if (visibleMeshes.empty()) {
     idCommands->BindPipeline(_idPipeline);
-    bool drewGeometry = false;
-    for (const auto& [path, mesh] : snapshot.meshes) {
-      const SdfPath sourcePath = mesh.sourcePath.IsEmpty() ? path : mesh.sourcePath;
-      if (!mesh.visible || !_InCollection(sourcePath, collection) ||
-          !_InRenderTags(mesh.purpose, renderTags)) {
-        continue;
-      }
-      const auto gpu = _gpuMeshes.find(path);
-      if (gpu == _gpuMeshes.end()) {
-        continue;
-      }
-      _surface->Draw(idCommands.get(), path, viewProjection,
-                     glm::vec3(glm::inverse(view)[3]), false,
-                     instances ? mesh.instanceId : mesh.primId);
-      drewGeometry = true;
-    }
-    if (!drewGeometry) {
-      // Starting the render pass is what applies attachment clear operations.
-      idCommands->Draw(0, 0, 1, 0);
-    }
-    idCommands->PopDebugGroup();
-    _hgi->SubmitCmds(idCommands.get(), HgiSubmitWaitTypeWaitUntilCompleted);
-  };
-  renderIds(primId, false, true);
-  renderIds(instanceId, true, false);
+    idCommands->Draw(0, 0, 1, 0);
+  } else {
+    _surface->BeginPass(idCommands.get(), true);
+    for (const auto& [path, mesh] : visibleMeshes)
+      _surface->Draw(idCommands.get(), *path, viewProjection, cameraPosition, false,
+                     mesh->primId, mesh->instanceId);
+  }
+  idCommands->PopDebugGroup();
+  _hgi->SubmitCmds(idCommands.get(), HgiSubmitWaitTypeNoWait);
 
   HgiGraphicsCmdsDesc colorRetryDesc;
   colorRetryDesc.colorTextures = {color->GetTexture()};
   colorRetryDesc.colorAttachmentDescs = {_Attachment(
       color->GetTexture(), _ClearValue(HdAovTokens->color, params.aovBindings))};
   colorRetryDesc.depthTexture = depth->GetTexture();
-  colorRetryDesc.depthAttachmentDesc =
-      _Attachment(depth->GetTexture(), GfVec4f(1.0f));
+  colorRetryDesc.depthAttachmentDesc = _Attachment(depth->GetTexture(), GfVec4f(1.0f));
   colorRetryDesc.depthAttachmentDesc.loadOp = HgiAttachmentLoadOpLoad;
   HgiGraphicsCmdsUniquePtr colorRetry = _hgi->CreateGraphicsCmds(colorRetryDesc);
   colorRetry->SetViewport(GfVec4i(0, 0, color->GetWidth(), color->GetHeight()));
   colorRetry->BindPipeline(_meshPipeline);
   bool drewMesh = false;
-  std::vector<std::pair<const SdfPath*, const HdWolfiMeshData*>> sortedMeshes;
-  sortedMeshes.reserve(snapshot.meshes.size());
-  for (const auto& [path, mesh] : snapshot.meshes) {
-    sortedMeshes.push_back({&path, &mesh});
-  }
-  std::sort(sortedMeshes.begin(), sortedMeshes.end(), [&](const auto& a,
-                                                           const auto& b) {
-    const auto depth = [&](const HdWolfiMeshData& mesh) {
-      if (mesh.points.empty()) return 0.0f;
-      glm::vec3 center(0.0f);
-      for (const glm::vec3& point : mesh.points) center += point;
-      center /= static_cast<float>(mesh.points.size());
-      return (view * mesh.transform * glm::vec4(center, 1.0f)).z;
-    };
-    return depth(*a.second) < depth(*b.second);
-  });
-  for (const auto& [pathPtr, meshPtr] : sortedMeshes) {
-    const SdfPath& path = *pathPtr;
-    const HdWolfiMeshData& mesh = *meshPtr;
-    const SdfPath sourcePath = mesh.sourcePath.IsEmpty() ? path : mesh.sourcePath;
-    const auto gpu = _gpuMeshes.find(path);
-    if (!mesh.visible || !_InCollection(sourcePath, collection) ||
-        !_InRenderTags(mesh.purpose, renderTags) ||
-        gpu == _gpuMeshes.end()) {
-      continue;
-    }
-    _surface->Draw(colorRetry.get(), path, viewProjection,
-                   glm::vec3(glm::inverse(view)[3]), mesh.selected);
+  // Opaque/cutout surfaces use prepass depth; no per-frame depth sort is needed.
+  if (!visibleMeshes.empty()) _surface->BeginPass(colorRetry.get(), false);
+  for (const auto& [path, mesh] : visibleMeshes) {
+    _surface->Draw(colorRetry.get(), *path, viewProjection, cameraPosition,
+                   mesh->selected);
     drewMesh = true;
   }
   if (!drewMesh) {
     colorRetry->Draw(0, 0, 1, 0);
   }
-  _hgi->SubmitCmds(colorRetry.get(), HgiSubmitWaitTypeWaitUntilCompleted);
+  _hgi->SubmitCmds(colorRetry.get(), HgiSubmitWaitTypeNoWait);
 
   HgiGraphicsCmdsDesc curveDesc = colorRetryDesc;
   curveDesc.colorAttachmentDescs.front().loadOp = HgiAttachmentLoadOpLoad;
@@ -750,27 +700,26 @@ void HdWolfiRenderer::_Render(const HdxRenderTaskParams& params,
   for (const auto& [path, curve] : snapshot.curves) {
     const auto gpu = _gpuCurves.find(path);
     if (!curve.visible || !_InCollection(path, collection) ||
-        !_InRenderTags(curve.purpose, renderTags) ||
-        gpu == _gpuCurves.end()) {
+        !_InRenderTags(curve.purpose, renderTags) || gpu == _gpuCurves.end()) {
       continue;
     }
     if (!curveCommands) {
       curveCommands = _hgi->CreateGraphicsCmds(curveDesc);
-      curveCommands->SetViewport(
-          GfVec4i(0, 0, color->GetWidth(), color->GetHeight()));
+      curveCommands->SetViewport(GfVec4i(0, 0, color->GetWidth(), color->GetHeight()));
       curveCommands->BindPipeline(_curvePipeline);
     }
     PushConstants constants;
     constants.modelViewProjection = viewProjection * curve.transform;
-    const glm::vec3 curveColor =
-        curve.colors.empty() ? glm::vec3(0.35f) : curve.colors.front();
+    const glm::vec3 curveColor = curve.geometry->colors.empty()
+                                     ? glm::vec3(0.35f)
+                                     : curve.geometry->colors.front();
     constants.colorR = curveColor.r;
     constants.colorG = curveColor.g;
     constants.colorB = curveColor.b;
     curveCommands->BindVertexBuffers({{gpu->second.vertices, 0, 0}});
-    curveCommands->SetConstantValues(
-        _curvePipeline, HgiShaderStageVertex | HgiShaderStageFragment, 0,
-        sizeof(constants), &constants);
+    curveCommands->SetConstantValues(_curvePipeline,
+                                     HgiShaderStageVertex | HgiShaderStageFragment, 0,
+                                     sizeof(constants), &constants);
     curveCommands->Draw(gpu->second.vertexCount, 0, 1, 0);
   }
   if (curveCommands) {
@@ -784,6 +733,14 @@ void HdWolfiRenderer::_Render(const HdxRenderTaskParams& params,
           VtValue(buffer->GetTexture());
     }
   }
+  if (!curveCommands) {
+    auto finish = _hgi->CreateBlitCmds();
+    finish->InsertMemoryBarrier(HgiMemoryBarrierAll);
+    _hgi->SubmitCmds(finish.get(), HgiSubmitWaitTypeWaitUntilCompleted);
+  }
+  _drawMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
+                                                      drawStart)
+                .count();
   _session->MarkRendererSynced(snapshot.sceneVersion);
 }
 
@@ -810,10 +767,9 @@ void HdWolfiRenderer::_Pick() {
   far4 /= far4.w;
   const glm::vec3 origin(near4);
   const glm::vec3 direction = glm::normalize(glm::vec3(far4 - near4));
-  const bool regionPick =
-      context.resolveMode == HdxPickTokens->resolveUnique ||
-      context.resolveMode == HdxPickTokens->resolveAll ||
-      context.resolveMode == HdxPickTokens->resolveDeep;
+  const bool regionPick = context.resolveMode == HdxPickTokens->resolveUnique ||
+                          context.resolveMode == HdxPickTokens->resolveAll ||
+                          context.resolveMode == HdxPickTokens->resolveDeep;
 
   struct Candidate {
     HdxPickHit hit;
@@ -823,16 +779,20 @@ void HdWolfiRenderer::_Pick() {
   const HdWolfiSceneSnapshot snapshot = _session->GetSceneSnapshot();
   for (const auto& [path, mesh] : snapshot.meshes) {
     const SdfPath sourcePath = mesh.sourcePath.IsEmpty() ? path : mesh.sourcePath;
-    if (!mesh.visible || !_InCollection(sourcePath, context.collection)) {
+    if (!mesh.geometry || !mesh.visible ||
+        !_InCollection(sourcePath, context.collection)) {
       continue;
     }
-    for (size_t index = 0; index + 2 < mesh.indices.size(); index += 3) {
-      const glm::vec3 a = glm::vec3(mesh.transform *
-                                    glm::vec4(mesh.points[mesh.indices[index]], 1));
-      const glm::vec3 b = glm::vec3(mesh.transform *
-                                    glm::vec4(mesh.points[mesh.indices[index + 1]], 1));
-      const glm::vec3 c = glm::vec3(mesh.transform *
-                                    glm::vec4(mesh.points[mesh.indices[index + 2]], 1));
+    for (size_t index = 0; index + 2 < mesh.geometry->indices.size(); index += 3) {
+      const glm::vec3 a =
+          glm::vec3(mesh.transform *
+                    glm::vec4(mesh.geometry->points[mesh.geometry->indices[index]], 1));
+      const glm::vec3 b = glm::vec3(
+          mesh.transform *
+          glm::vec4(mesh.geometry->points[mesh.geometry->indices[index + 1]], 1));
+      const glm::vec3 c = glm::vec3(
+          mesh.transform *
+          glm::vec4(mesh.geometry->points[mesh.geometry->indices[index + 2]], 1));
       float distance = 0.0f;
       glm::vec3 normal(0.0f);
       glm::vec3 point(0.0f);
@@ -855,9 +815,8 @@ void HdWolfiRenderer::_Pick() {
           ndcMin = glm::min(ndcMin, ndc);
           ndcMax = glm::max(ndcMax, ndc);
         }
-        if (!valid || ndcMax.x < -1.0f || ndcMin.x > 1.0f ||
-            ndcMax.y < -1.0f || ndcMin.y > 1.0f || ndcMax.z < 0.0f ||
-            ndcMin.z > 1.0f) {
+        if (!valid || ndcMax.x < -1.0f || ndcMin.x > 1.0f || ndcMax.y < -1.0f ||
+            ndcMin.y > 1.0f || ndcMax.z < 0.0f || ndcMin.z > 1.0f) {
           continue;
         }
         point = (a + b + c) / 3.0f;
@@ -878,10 +837,9 @@ void HdWolfiRenderer::_Pick() {
       candidates.push_back({hit, distance});
     }
   }
-  std::sort(candidates.begin(), candidates.end(),
-            [](const Candidate& a, const Candidate& b) {
-              return a.distance < b.distance;
-            });
+  std::sort(
+      candidates.begin(), candidates.end(),
+      [](const Candidate& a, const Candidate& b) { return a.distance < b.distance; });
   std::set<std::pair<SdfPath, int>> unique;
   for (const Candidate& candidate : candidates) {
     if (context.resolveMode != HdxPickTokens->resolveAll &&
@@ -905,33 +863,29 @@ void HdWolfiRenderer::_Pick() {
   }
 }
 
-HdWolfiRenderer::LegacyRenderControl::LegacyRenderControl(
-    HdWolfiRenderer* renderer)
+HdWolfiRenderer::LegacyRenderControl::LegacyRenderControl(HdWolfiRenderer* renderer)
     : _renderer(renderer) {}
-void HdWolfiRenderer::LegacyRenderControl::Execute(
-    const SdfPathVector& taskPaths) {
+void HdWolfiRenderer::LegacyRenderControl::Execute(const SdfPathVector& taskPaths) {
   _renderer->_Execute(taskPaths);
 }
-bool HdWolfiRenderer::LegacyRenderControl::AreTasksConverged(
-    const SdfPathVector&) const {
+bool HdWolfiRenderer::LegacyRenderControl::AreTasksConverged(const SdfPathVector&) const {
   for (const auto& [path, buffer] : _renderer->_renderBuffers) {
     if (!buffer->IsConverged()) return false;
   }
   return true;
 }
-bool HdWolfiRenderer::LegacyRenderControl::GetTaskContextData(
-    const TfToken& name, VtValue* data) const {
+bool HdWolfiRenderer::LegacyRenderControl::GetTaskContextData(const TfToken& name,
+                                                              VtValue* data) const {
   const auto it = _taskContext.find(name.GetString());
   if (it == _taskContext.end() || !data) return false;
   *data = it->second;
   return true;
 }
-void HdWolfiRenderer::LegacyRenderControl::SetTaskContextData(
-    const TfToken& name, const VtValue& data) {
+void HdWolfiRenderer::LegacyRenderControl::SetTaskContextData(const TfToken& name,
+                                                              const VtValue& data) {
   _taskContext[name.GetString()] = data;
 }
-HdAovDescriptor
-HdWolfiRenderer::LegacyRenderControl::GetDefaultAovDescriptor(
+HdAovDescriptor HdWolfiRenderer::LegacyRenderControl::GetDefaultAovDescriptor(
     const TfToken& name) const {
   return _renderer->_GetDefaultAovDescriptor(name);
 }
@@ -948,14 +902,17 @@ VtValue HdWolfiRenderer::LegacyRenderControl::GetRenderSetting(
   const auto it = _renderer->_settings.find(name);
   return it == _renderer->_settings.end() ? VtValue() : it->second;
 }
-void HdWolfiRenderer::LegacyRenderControl::SetRenderSetting(
-    const TfToken& name, const VtValue& value) {
+void HdWolfiRenderer::LegacyRenderControl::SetRenderSetting(const TfToken& name,
+                                                            const VtValue& value) {
   _renderer->_settings[name] = value;
 }
-HdCommandDescriptors
-HdWolfiRenderer::LegacyRenderControl::GetCommandDescriptors() { return {}; }
-bool HdWolfiRenderer::LegacyRenderControl::InvokeCommand(
-    const TfToken&, const HdCommandArgs&) { return false; }
+HdCommandDescriptors HdWolfiRenderer::LegacyRenderControl::GetCommandDescriptors() {
+  return {};
+}
+bool HdWolfiRenderer::LegacyRenderControl::InvokeCommand(const TfToken&,
+                                                         const HdCommandArgs&) {
+  return false;
+}
 bool HdWolfiRenderer::LegacyRenderControl::IsPauseSupported() const { return false; }
 bool HdWolfiRenderer::LegacyRenderControl::Pause() { return false; }
 bool HdWolfiRenderer::LegacyRenderControl::Resume() { return false; }
@@ -965,12 +922,10 @@ bool HdWolfiRenderer::LegacyRenderControl::Restart() { return true; }
 TfToken HdWolfiRenderer::LegacyRenderControl::GetMaterialBindingPurpose() const {
   return TfToken();
 }
-TfTokenVector
-HdWolfiRenderer::LegacyRenderControl::GetMaterialRenderContexts() const {
+TfTokenVector HdWolfiRenderer::LegacyRenderControl::GetMaterialRenderContexts() const {
   return {};
 }
-TfTokenVector
-HdWolfiRenderer::LegacyRenderControl::GetRenderSettingsNamespaces() const {
+TfTokenVector HdWolfiRenderer::LegacyRenderControl::GetRenderSettingsNamespaces() const {
   return {HdWolfiRenderSettingsTokens->wolfi};
 }
 bool HdWolfiRenderer::LegacyRenderControl::IsPrimvarFilteringNeeded() const {
@@ -984,10 +939,14 @@ bool HdWolfiRenderer::LegacyRenderControl::RequiresStormTasks() const { return f
 VtDictionary HdWolfiRenderer::LegacyRenderControl::GetRenderStats() {
   VtDictionary result;
   _renderer->_session->UpdateRenderStats(&result);
+  if (_renderer->_surface) _renderer->_surface->GetStats(&result);
+  result["wolfiCurveVertexUploads"] = VtValue(int64_t(_renderer->_curveUploads));
+  result["wolfiSnapshotMs"] = VtValue(_renderer->_snapshotMs);
+  result["wolfiResourceSyncMs"] = VtValue(_renderer->_resourceSyncMs);
+  result["wolfiDrawMs"] = VtValue(_renderer->_drawMs);
   return result;
 }
-SdfPath HdWolfiRenderer::LegacyRenderControl::GetRprimPathFromPrimId(
-    int primIdx) {
+SdfPath HdWolfiRenderer::LegacyRenderControl::GetRprimPathFromPrimId(int primIdx) {
   return _renderer->_session->GetRprimPathFromPrimId(primIdx);
 }
 

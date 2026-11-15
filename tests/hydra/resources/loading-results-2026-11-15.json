@@ -1,0 +1,132 @@
+{
+  "date": "2026-11-15",
+  "scene": "Bistro.usdc, 1296 meshes/132 materials",
+  "runtime": "same Python-enabled OpenUSD 26.08 runtime, Vulkan, 597x540 viewport",
+  "notes": [
+    "Single-run startup comparisons with OS/driver caches uncontrolled; not cold-cache measurements.",
+    "All WOLFI runs use the optimized RelWithDebInfo plugin.",
+    "TextureReadMs and TextureConvertMs sum per-image task durations; parallel task sums overlap.",
+    "TextureDecodeWallMs measured elapsed decode batches in wolfi_after; wolfi_pipelined measures the decoder span including working-budget waits. GPU calls remain on the main thread.",
+    "Uploaded texture bytes and cache-entry counts are identical before and after; no resolution reduction.",
+    "Pipelined loading reserves an estimated 512 MiB for active decoding and queued results; this is not total process RSS or GPU staging memory. A single oversized image may run alone."
+  ],
+  "runs": {
+    "wolfi_before": {
+      "startup_ms": 60439.98265999835,
+      "stats": {
+        "wolfiBindingUpdates": 1591,
+        "wolfiCameras": 1,
+        "wolfiCurveVertexUploads": 0,
+        "wolfiCurves": 0,
+        "wolfiDrawMs": 8.99323,
+        "wolfiInstancers": 0,
+        "wolfiLastRendererSyncVersion": 1898,
+        "wolfiLightingUploads": 1,
+        "wolfiLights": 1,
+        "wolfiMaterials": 132,
+        "wolfiMeshes": 1296,
+        "wolfiResourceSyncMs": 0.001008,
+        "wolfiSceneVersion": 1898,
+        "wolfiSnapshotMs": 0.291119,
+        "wolfiSurfaceMeshes": 1296,
+        "wolfiSurfaceParameterUploads": 1591,
+        "wolfiSurfaceVertexUploads": 1591,
+        "wolfiTextureBytes": 5503109212,
+        "wolfiTextureConvertMs": 12106.970384000007,
+        "wolfiTextureLoads": 409,
+        "wolfiTextureReadMs": 35998.401903999984,
+        "wolfiTextureUploadMs": 3535.250568999999
+      }
+    },
+    "storm": {
+      "startup_ms": 23620.981845000642,
+      "stats": {
+        "drawIndirect": 211496,
+        "drawIndirectCull": 211440,
+        "drawingShader": 1077624,
+        "gpuMemoryUsed": 15016206432,
+        "lighting": 3264,
+        "materialParams": 29888,
+        "nonUniformSize": 260826668,
+        "numberOfTextureHandles": 406,
+        "numberOfTextureObjects": 410,
+        "oitCounter": 1289524,
+        "oitData": 41264640,
+        "oitJointBuffer": 20632320,
+        "oitUniforms": 64,
+        "primvar": 204990792,
+        "selection": 384,
+        "singleBufferSize": 42554420,
+        "ssboSize": 20890304,
+        "textureMemory": 7345215512,
+        "topology": 56063972,
+        "uboSize": 7488
+      }
+    },
+    "wolfi_after": {
+      "startup_ms": 26305.06903999776,
+      "stats": {
+        "wolfiBindingUpdates": 1591,
+        "wolfiCameras": 1,
+        "wolfiCurveVertexUploads": 0,
+        "wolfiCurves": 0,
+        "wolfiDrawMs": 9.793636,
+        "wolfiInstancers": 0,
+        "wolfiLastRendererSyncVersion": 1898,
+        "wolfiLightingUploads": 1,
+        "wolfiLights": 1,
+        "wolfiMaterials": 132,
+        "wolfiMeshes": 1296,
+        "wolfiResourceSyncMs": 0.001034,
+        "wolfiSceneVersion": 1898,
+        "wolfiSnapshotMs": 0.279227,
+        "wolfiSurfaceMeshes": 1296,
+        "wolfiSurfaceParameterUploads": 1591,
+        "wolfiSurfaceVertexUploads": 1591,
+        "wolfiTextureBytes": 5503109212,
+        "wolfiTextureConvertMs": 1310.1660869999992,
+        "wolfiTextureDecodeWallMs": 14229.304380999998,
+        "wolfiTextureLoads": 409,
+        "wolfiTextureReadMs": 40708.484537,
+        "wolfiTextureUploadMs": 3576.1596219999983
+      }
+    },
+    "wolfi_pipelined": {
+      "startup_ms": 13811.065013000189,
+      "viewport": [
+        597,
+        540
+      ],
+      "stats": {
+        "wolfiBindingUpdates": 1591,
+        "wolfiCameras": 1,
+        "wolfiCurveVertexUploads": 0,
+        "wolfiCurves": 0,
+        "wolfiDrawMs": 10.405587,
+        "wolfiInstancers": 0,
+        "wolfiLastRendererSyncVersion": 1898,
+        "wolfiLightingUploads": 1,
+        "wolfiLights": 1,
+        "wolfiMaterials": 132,
+        "wolfiMeshes": 1296,
+        "wolfiResourceSyncMs": 0.001348,
+        "wolfiSceneVersion": 1898,
+        "wolfiSnapshotMs": 0.353206,
+        "wolfiSurfaceMeshes": 1296,
+        "wolfiSurfaceParameterUploads": 1591,
+        "wolfiSurfaceVertexUploads": 1591,
+        "wolfiTextureBytes": 5503109212,
+        "wolfiTextureConvertMs": 1229.2924219999995,
+        "wolfiTextureDecodeWallMs": 5786.013748,
+        "wolfiTextureDecodeWorkers": 8,
+        "wolfiTextureLargestWorkingBytes": 50331648,
+        "wolfiTextureLoads": 409,
+        "wolfiTexturePeakWorkingBytes": 503654484,
+        "wolfiTexturePipelineWallMs": 5807.648737,
+        "wolfiTextureReadMs": 42316.859356,
+        "wolfiTextureUploadMs": 4116.060558999996,
+        "wolfiTextureWorkingBudgetBytes": 536870912
+      }
+    }
+  }
+}

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <glm/glm.hpp>
 #include <pxr/base/gf/vec2i.h>
 #include <pxr/base/tf/staticTokens.h>
 #include <pxr/base/vt/array.h>
@@ -8,7 +7,10 @@
 #include <pxr/usd/sdf/path.h>
 
 #include <array>
+#include <cstdint>
+#include <glm/glm.hpp>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -34,13 +36,14 @@ TF_DECLARE_PUBLIC_TOKENS(HdWolfiRenderSettingsTokens, HD_WOLFI_API,
 // Slots: diffuse, roughness, metallic, normal, emissive, opacity.
 struct HdWolfiTextureData {
   std::string file;
-  TfToken uvName{ "st" }, wrapS{ "repeat" }, wrapT{ "repeat" };
+  TfToken uvName{"st"}, wrapS{"repeat"}, wrapT{"repeat"};
   glm::vec4 scale{1.0f}, bias{0.0f}, fallback{1.0f};
   bool connected = false;
   bool srgb = false;
-  int channel = -1; // -1 RGB; 0..3 scalar output
+  int channel = -1;  // -1 RGB; 0..3 scalar output
 };
 struct HdWolfiMaterialData {
+  uint64_t revision = 0;
   glm::vec3 diffuse{0.18f}, emissive{0.0f};
   float roughness = 0.5f, metallic = 0.0f, opacity = 1.0f;
   float opacityThreshold = 0.0f;
@@ -56,9 +59,10 @@ struct HdWolfiLightData {
 };
 struct HdWolfiSubsetData {
   SdfPath materialPath;
-  std::vector<int> faces;
+  std::shared_ptr<const std::vector<int>> faces;
+  uint64_t revision = 0;
 };
-struct HdWolfiMeshData {
+struct HdWolfiMeshGeometry {
   std::vector<glm::vec3> points;
   std::vector<glm::vec3> normals;
   std::vector<uint32_t> indices;
@@ -66,6 +70,11 @@ struct HdWolfiMeshData {
   std::vector<int> triangleFaces;
   std::vector<glm::vec3> cornerNormals;
   std::map<TfToken, std::vector<glm::vec2>> cornerUvs;
+  glm::vec3 localCenter{0.0f};
+};
+struct HdWolfiMeshData {
+  std::shared_ptr<const HdWolfiMeshGeometry> geometry;
+  uint64_t revision = 0;
   SdfPath materialPath;
   glm::mat4 transform{1.0f};
   glm::vec3 displayColor{0.72f, 0.74f, 0.78f};
@@ -79,10 +88,13 @@ struct HdWolfiMeshData {
   int instanceId = -1;
 };
 
-struct HdWolfiCurveData {
+struct HdWolfiCurveGeometry {
   std::vector<glm::vec3> points;
   std::vector<int> curveVertexCounts;
   std::vector<glm::vec3> colors;
+};
+struct HdWolfiCurveData {
+  std::shared_ptr<const HdWolfiCurveGeometry> geometry;
   glm::mat4 transform{1.0f};
   TfToken purpose;
   float width = 1.0f;
@@ -123,30 +135,32 @@ struct HdWolfiSceneSnapshot {
   SdfPath activeCamera;
   std::optional<HdWolfiRenderSettingsData> activeRenderSettings;
   uint64_t sceneVersion = 0;
+  uint64_t lightingVersion = 0;
+  uint64_t meshVersion = 0, materialVersion = 0, subsetVersion = 0;
 };
 
 // Renderer-owned scene state populated solely from Hydra 2.0 data sources.
-class HdWolfiSession final {
+class HD_WOLFI_API HdWolfiSession final {
  public:
   HdWolfiSession() = default;
 
-  void UpsertMesh(const SdfPath& id, HdWolfiMeshData mesh);
-  void RemoveMesh(const SdfPath& id);
-  void UpsertCurve(const SdfPath& id, HdWolfiCurveData curve);
-  void RemoveCurve(const SdfPath& id);
-  void UpsertCamera(const SdfPath& id, HdWolfiCameraData camera);
-  void RemoveCamera(const SdfPath& id);
-  void UpsertRenderSettings(const SdfPath& id, HdWolfiRenderSettingsData settings);
-  void RemoveRenderSettings(const SdfPath& id);
-  void UpsertInstancer(const SdfPath& id, HdWolfiInstancerData instancer);
-  void RemoveInstancer(const SdfPath& id);
+  uint64_t UpsertMesh(const SdfPath& id, HdWolfiMeshData mesh);
+  void RemoveMesh(const SdfPath& id, uint64_t registration = 0);
+  uint64_t UpsertCurve(const SdfPath& id, HdWolfiCurveData curve);
+  void RemoveCurve(const SdfPath& id, uint64_t registration = 0);
+  uint64_t UpsertCamera(const SdfPath& id, HdWolfiCameraData camera);
+  void RemoveCamera(const SdfPath& id, uint64_t registration = 0);
+  uint64_t UpsertRenderSettings(const SdfPath& id, HdWolfiRenderSettingsData settings);
+  void RemoveRenderSettings(const SdfPath& id, uint64_t registration = 0);
+  uint64_t UpsertInstancer(const SdfPath& id, HdWolfiInstancerData instancer);
+  void RemoveInstancer(const SdfPath& id, uint64_t registration = 0);
 
-  void UpsertSubset(const SdfPath&, HdWolfiSubsetData);
-  void RemoveSubset(const SdfPath&);
-  void UpsertMaterial(const SdfPath&, HdWolfiMaterialData);
-  void RemoveMaterial(const SdfPath&);
-  void UpsertLight(const SdfPath&, HdWolfiLightData);
-  void RemoveLight(const SdfPath&);
+  uint64_t UpsertSubset(const SdfPath&, HdWolfiSubsetData);
+  void RemoveSubset(const SdfPath& id, uint64_t registration = 0);
+  uint64_t UpsertMaterial(const SdfPath&, HdWolfiMaterialData);
+  void RemoveMaterial(const SdfPath& id, uint64_t registration = 0);
+  uint64_t UpsertLight(const SdfPath&, HdWolfiLightData);
+  void RemoveLight(const SdfPath& id, uint64_t registration = 0);
 
   HdWolfiSceneSnapshot GetSceneSnapshot() const;
   SdfPath GetRprimPathFromPrimId(int primId) const;
@@ -155,6 +169,19 @@ class HdWolfiSession final {
   uint64_t GetSceneVersion() const;
 
  private:
+  enum class PrimKind {
+    Mesh,
+    Curve,
+    Camera,
+    RenderSettings,
+    Instancer,
+    Subset,
+    Material,
+    Light
+  };
+  bool _UnregisterLocked(PrimKind, const SdfPath&, uint64_t registration);
+  std::map<std::pair<PrimKind, SdfPath>, uint64_t> _registrations;
+  uint64_t _nextRegistration = 0;
   void _BumpSceneVersionLocked();
   void _ChooseFallbackActiveCameraLocked();
   std::optional<HdWolfiRenderSettingsData> _GetActiveRenderSettingsLocked() const;
@@ -173,6 +200,10 @@ class HdWolfiSession final {
   std::vector<SdfPath> _primIdToPath{SdfPath()};
   SdfPath _activeCamera;
   uint64_t _sceneVersion = 0;
+  uint64_t _lightingVersion = 0;
+  uint64_t _meshVersion = 0, _materialVersion = 0, _subsetVersion = 0;
+  mutable uint64_t _expandedMeshVersion = ~uint64_t(0);
+  mutable std::map<SdfPath, HdWolfiMeshData> _expandedMeshes;
   uint64_t _lastRendererSyncVersion = 0;
 };
 

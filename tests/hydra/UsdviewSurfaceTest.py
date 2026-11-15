@@ -17,13 +17,35 @@ def testUsdviewInputFunction(appController):
     dominant(a,0)
     dominant(b,1)
     light=stage.GetPrimAtPath('/World/Sun')
+    vertex_uploads = view._renderer.GetRenderStats()['wolfiSurfaceVertexUploads']
     light.GetAttribute('inputs:intensity').Set(0)
     a,b=shot('dark')
+    assert view._renderer.GetRenderStats()['wolfiSurfaceVertexUploads'] == vertex_uploads
     assert max(a+b)<15, (a,b)
     light.GetAttribute('inputs:intensity').Set(3)
     texture=stage.GetPrimAtPath('/World/Material/Texture')
+    texture.GetAttribute('inputs:file').Set(Sdf.AssetPath('surface-rgb.png'))
+    a,b=shot('rgb');dominant(a,1);dominant(b,1)
+    texture.GetAttribute('inputs:file').Set(Sdf.AssetPath('surface-gray.png'))
+    a,b=shot('gray')
+    assert min(a)>30 and max(a)-min(a)<15, a
+    texture.GetAttribute('inputs:file').Set(Sdf.AssetPath('surface-gray-alpha.png'))
+    texture.CreateAttribute('outputs:a',Sdf.ValueTypeNames.Float)
+    opacity=stage.GetPrimAtPath('/World/Material/Surface').CreateAttribute('inputs:opacity',Sdf.ValueTypeNames.Float)
+    opacity.SetConnections([texture.GetPath().AppendProperty('outputs:a')])
+    a,b=shot('gray-alpha')
+    assert max(a)<40 and min(b)>60, (a,b)
+    opacity.SetConnections([]);opacity.Set(1)
+    texture.GetAttribute('inputs:file').Set(Sdf.AssetPath('surface-hdr.hdr'))
+    texture.GetAttribute('inputs:sourceColorSpace').Set('raw')
+    texture.CreateAttribute('inputs:scale',Sdf.ValueTypeNames.Float4).Set(Gf.Vec4f(.25,.25,.25,1))
+    a,b=shot('hdr')
+    assert a[0]>90 and a[0]>a[1]*2, a
+    texture.GetAttribute('inputs:scale').Set(Gf.Vec4f(1))
+    texture.GetAttribute('inputs:sourceColorSpace').Set('sRGB')
     texture.GetAttribute('inputs:file').Set(Sdf.AssetPath('surface-blue.png'))
     a,b=shot('blue')
+    assert view._renderer.GetRenderStats()['wolfiSurfaceVertexUploads'] == vertex_uploads
     dominant(a,2); dominant(b,2)
     surface=stage.GetPrimAtPath('/World/Material/Surface')
     surface.GetAttribute('inputs:diffuseColor').SetConnections([])
@@ -65,4 +87,4 @@ def testUsdviewInputFunction(appController):
     stage.GetPrimAtPath('/World/Material').SetActive(False)
     a,b=shot('unbound')
     assert min(a)>40, a
-    print('PASS: USD material binding, face-varying UV texture, texture edit, terminal reconnect, light update/removal and attenuation, material removal, face subsets and opacity cutout')
+    print('PASS: RGB/RGBA/gray/gray-alpha/HDR texture reads, USD material binding, face-varying UV texture, texture edit, terminal reconnect, light update/removal and attenuation, material removal, face subsets and opacity cutout')

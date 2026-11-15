@@ -1,0 +1,160 @@
+{
+  "date": "2026-11-15",
+  "scene": "Bistro.usdc (1296 meshes, 132 materials)",
+  "viewport": [
+    597,
+    540
+  ],
+  "lighting": "usdview camera light disabled; constant dome intensity 0.8",
+  "runtime": "same Python-enabled OpenUSD 26.08 installation; plugin-only optimization",
+  "notes": [
+    "Three stationary then three moving frames; one degree tumble per moving frame.",
+    "CPU wall-clock viewport update durations, not GPU timestamps.",
+    "Initial stationary samples include settling/garbage-collection outliers; retain raw samples.",
+    "Original untextured 708\u2013841 ms baseline predates material support and is not the comparator here.",
+    "First optimized Debug sample was recorded before the final ID-clear and registration-lifetime corrections; final RelWithDebInfo run includes those corrections."
+  ],
+  "runs": {
+    "before_textured_debug": {
+      "stationary_ms": [
+        1108.5884959975374,
+        988.6738169989258,
+        955.1068850014417
+      ],
+      "moving_ms": [
+        10668.373925000196,
+        10721.86097499798,
+        10787.966099996993
+      ],
+      "moving_median_ms": 10721.86097499798,
+      "before": {
+        "wolfiCameras": 1,
+        "wolfiCurves": 0,
+        "wolfiInstancers": 0,
+        "wolfiLastRendererSyncVersion": 1900,
+        "wolfiLights": 1,
+        "wolfiMaterials": 132,
+        "wolfiMeshes": 1296,
+        "wolfiSceneVersion": 1900
+      },
+      "after": {
+        "wolfiCameras": 1,
+        "wolfiCurves": 0,
+        "wolfiInstancers": 0,
+        "wolfiLastRendererSyncVersion": 1903,
+        "wolfiLights": 1,
+        "wolfiMaterials": 132,
+        "wolfiMeshes": 1296,
+        "wolfiSceneVersion": 1903
+      }
+    },
+    "after_debug": {
+      "stationary_ms": [
+        163.04020999814384,
+        54.24415600282373,
+        24.8169099977531
+      ],
+      "moving_ms": [
+        21.77700900210766,
+        20.023368997499347,
+        14.98864800305455
+      ],
+      "moving_median_ms": 20.023368997499347,
+      "before": {
+        "wolfiBindingUpdates": 1591,
+        "wolfiCameras": 1,
+        "wolfiCurveVertexUploads": 0,
+        "wolfiCurves": 0,
+        "wolfiDrawMs": 9.894932,
+        "wolfiInstancers": 0,
+        "wolfiLastRendererSyncVersion": 1900,
+        "wolfiLightingUploads": 2,
+        "wolfiLights": 1,
+        "wolfiMaterials": 132,
+        "wolfiMeshes": 1296,
+        "wolfiResourceSyncMs": 10.359298,
+        "wolfiSceneVersion": 1900,
+        "wolfiSnapshotMs": 0.673892,
+        "wolfiSurfaceMeshes": 1296,
+        "wolfiSurfaceParameterUploads": 1591,
+        "wolfiSurfaceVertexUploads": 1591
+      },
+      "after": {
+        "wolfiBindingUpdates": 1591,
+        "wolfiCameras": 1,
+        "wolfiCurveVertexUploads": 0,
+        "wolfiCurves": 0,
+        "wolfiDrawMs": 10.238318,
+        "wolfiInstancers": 0,
+        "wolfiLastRendererSyncVersion": 1903,
+        "wolfiLightingUploads": 2,
+        "wolfiLights": 1,
+        "wolfiMaterials": 132,
+        "wolfiMeshes": 1296,
+        "wolfiResourceSyncMs": 0.001632,
+        "wolfiSceneVersion": 1903,
+        "wolfiSnapshotMs": 0.61804,
+        "wolfiSurfaceMeshes": 1296,
+        "wolfiSurfaceParameterUploads": 1591,
+        "wolfiSurfaceVertexUploads": 1591
+      }
+    },
+    "after_relwithdebinfo": {
+      "startup_to_callback_ms": 60496.32199400003,
+      "warmup_setup_ms": 298.8590149980155,
+      "stationary_ms": [
+        161.65889400144806,
+        52.60765099956188,
+        22.49365600073361
+      ],
+      "moving_ms": [
+        19.156366000970593,
+        17.883013999380637,
+        12.497772000642726
+      ],
+      "moving_median_ms": 17.883013999380637,
+      "before": {
+        "wolfiBindingUpdates": 1591,
+        "wolfiCameras": 1,
+        "wolfiCurveVertexUploads": 0,
+        "wolfiCurves": 0,
+        "wolfiDrawMs": 9.496775,
+        "wolfiInstancers": 0,
+        "wolfiLastRendererSyncVersion": 1900,
+        "wolfiLightingUploads": 2,
+        "wolfiLights": 1,
+        "wolfiMaterials": 132,
+        "wolfiMeshes": 1296,
+        "wolfiResourceSyncMs": 0.100916,
+        "wolfiSceneVersion": 1900,
+        "wolfiSnapshotMs": 0.269649,
+        "wolfiSurfaceMeshes": 1296,
+        "wolfiSurfaceParameterUploads": 1591,
+        "wolfiSurfaceVertexUploads": 1591
+      },
+      "after": {
+        "wolfiBindingUpdates": 1591,
+        "wolfiCameras": 1,
+        "wolfiCurveVertexUploads": 0,
+        "wolfiCurves": 0,
+        "wolfiDrawMs": 8.335851,
+        "wolfiInstancers": 0,
+        "wolfiLastRendererSyncVersion": 1903,
+        "wolfiLightingUploads": 2,
+        "wolfiLights": 1,
+        "wolfiMaterials": 132,
+        "wolfiMeshes": 1296,
+        "wolfiResourceSyncMs": 0.000727,
+        "wolfiSceneVersion": 1903,
+        "wolfiSnapshotMs": 0.232577,
+        "wolfiSurfaceMeshes": 1296,
+        "wolfiSurfaceParameterUploads": 1591,
+        "wolfiSurfaceVertexUploads": 1591
+      },
+      "viewport": [
+        597,
+        540
+      ]
+    }
+  }
+}

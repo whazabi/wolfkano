@@ -2,10 +2,9 @@
 
 PXR_NAMESPACE_OPEN_SCOPE
 
-TF_DEFINE_PUBLIC_TOKENS(HdWolfiRenderSettingsTokens,
-                        HD_WOLFI_RENDER_SETTINGS_TOKENS);
+TF_DEFINE_PUBLIC_TOKENS(HdWolfiRenderSettingsTokens, HD_WOLFI_RENDER_SETTINGS_TOKENS);
 
-void HdWolfiSession::UpsertMesh(const SdfPath& id, HdWolfiMeshData mesh) {
+uint64_t HdWolfiSession::UpsertMesh(const SdfPath& id, HdWolfiMeshData mesh) {
   std::lock_guard lock(_mutex);
   auto it = _meshPrimIds.find(id);
   if (it == _meshPrimIds.end()) {
@@ -15,15 +14,20 @@ void HdWolfiSession::UpsertMesh(const SdfPath& id, HdWolfiMeshData mesh) {
   }
   mesh.primId = it->second;
   mesh.sourcePath = id;
+  mesh.revision = _sceneVersion + 1;
   _meshes[id] = std::move(mesh);
+  ++_meshVersion;
   _BumpSceneVersionLocked();
+  return _registrations[{PrimKind::Mesh, id}] = ++_nextRegistration;
 }
 
-void HdWolfiSession::RemoveMesh(const SdfPath& id) {
+void HdWolfiSession::RemoveMesh(const SdfPath& id, uint64_t registration) {
   std::lock_guard lock(_mutex);
+  if (!_UnregisterLocked(PrimKind::Mesh, id, registration)) return;
   if (_meshes.erase(id) == 0) {
     return;
   }
+  ++_meshVersion;
   if (const auto it = _meshPrimIds.find(id); it != _meshPrimIds.end()) {
     if (it->second >= 0 && static_cast<size_t>(it->second) < _primIdToPath.size()) {
       _primIdToPath[it->second] = SdfPath();
@@ -33,30 +37,34 @@ void HdWolfiSession::RemoveMesh(const SdfPath& id) {
   _BumpSceneVersionLocked();
 }
 
-void HdWolfiSession::UpsertCurve(const SdfPath& id, HdWolfiCurveData curve) {
+uint64_t HdWolfiSession::UpsertCurve(const SdfPath& id, HdWolfiCurveData curve) {
   std::lock_guard lock(_mutex);
   _curves[id] = std::move(curve);
   _BumpSceneVersionLocked();
+  return _registrations[{PrimKind::Curve, id}] = ++_nextRegistration;
 }
 
-void HdWolfiSession::RemoveCurve(const SdfPath& id) {
+void HdWolfiSession::RemoveCurve(const SdfPath& id, uint64_t registration) {
   std::lock_guard lock(_mutex);
+  if (!_UnregisterLocked(PrimKind::Curve, id, registration)) return;
   if (_curves.erase(id)) {
     _BumpSceneVersionLocked();
   }
 }
 
-void HdWolfiSession::UpsertCamera(const SdfPath& id, HdWolfiCameraData camera) {
+uint64_t HdWolfiSession::UpsertCamera(const SdfPath& id, HdWolfiCameraData camera) {
   std::lock_guard lock(_mutex);
   _cameras[id] = std::move(camera);
   if (_activeCamera.IsEmpty()) {
     _activeCamera = id;
   }
   _BumpSceneVersionLocked();
+  return _registrations[{PrimKind::Camera, id}] = ++_nextRegistration;
 }
 
-void HdWolfiSession::RemoveCamera(const SdfPath& id) {
+void HdWolfiSession::RemoveCamera(const SdfPath& id, uint64_t registration) {
   std::lock_guard lock(_mutex);
+  if (!_UnregisterLocked(PrimKind::Camera, id, registration)) return;
   if (!_cameras.erase(id)) {
     return;
   }
@@ -67,57 +75,86 @@ void HdWolfiSession::RemoveCamera(const SdfPath& id) {
   _BumpSceneVersionLocked();
 }
 
-void HdWolfiSession::UpsertRenderSettings(const SdfPath& id,
-                                          HdWolfiRenderSettingsData settings) {
+uint64_t HdWolfiSession::UpsertRenderSettings(const SdfPath& id,
+                                              HdWolfiRenderSettingsData settings) {
   std::lock_guard lock(_mutex);
   _renderSettings[id] = std::move(settings);
   _BumpSceneVersionLocked();
+  return _registrations[{PrimKind::RenderSettings, id}] = ++_nextRegistration;
 }
 
-void HdWolfiSession::RemoveRenderSettings(const SdfPath& id) {
+void HdWolfiSession::RemoveRenderSettings(const SdfPath& id, uint64_t registration) {
   std::lock_guard lock(_mutex);
+  if (!_UnregisterLocked(PrimKind::RenderSettings, id, registration)) return;
   if (_renderSettings.erase(id)) {
     _BumpSceneVersionLocked();
   }
 }
 
-void HdWolfiSession::UpsertInstancer(const SdfPath& id,
-                                     HdWolfiInstancerData instancer) {
+uint64_t HdWolfiSession::UpsertInstancer(const SdfPath& id,
+                                         HdWolfiInstancerData instancer) {
   std::lock_guard lock(_mutex);
   _instancers[id] = std::move(instancer);
+  ++_meshVersion;
   _BumpSceneVersionLocked();
+  return _registrations[{PrimKind::Instancer, id}] = ++_nextRegistration;
 }
 
-void HdWolfiSession::RemoveInstancer(const SdfPath& id) {
+void HdWolfiSession::RemoveInstancer(const SdfPath& id, uint64_t registration) {
   std::lock_guard lock(_mutex);
+  if (!_UnregisterLocked(PrimKind::Instancer, id, registration)) return;
   if (_instancers.erase(id)) {
+    ++_meshVersion;
     _BumpSceneVersionLocked();
   }
 }
 
-void HdWolfiSession::UpsertSubset(const SdfPath& id, HdWolfiSubsetData data) {
-  std::lock_guard lock(_mutex); _subsets[id]=std::move(data); _BumpSceneVersionLocked();
-}
-void HdWolfiSession::RemoveSubset(const SdfPath& id) {
-  std::lock_guard lock(_mutex); if(_subsets.erase(id)) _BumpSceneVersionLocked();
-}
-void HdWolfiSession::UpsertMaterial(const SdfPath& id, HdWolfiMaterialData data) {
+uint64_t HdWolfiSession::UpsertSubset(const SdfPath& id, HdWolfiSubsetData data) {
   std::lock_guard lock(_mutex);
-  _materials[id] = std::move(data);
+  ++_subsetVersion;
+  data.revision = _sceneVersion + 1;
+  _subsets[id] = std::move(data);
   _BumpSceneVersionLocked();
+  return _registrations[{PrimKind::Subset, id}] = ++_nextRegistration;
 }
-void HdWolfiSession::RemoveMaterial(const SdfPath& id) {
+void HdWolfiSession::RemoveSubset(const SdfPath& id, uint64_t registration) {
   std::lock_guard lock(_mutex);
-  if (_materials.erase(id)) _BumpSceneVersionLocked();
+  if (!_UnregisterLocked(PrimKind::Subset, id, registration)) return;
+  if (_subsets.erase(id)) {
+    ++_subsetVersion;
+    _BumpSceneVersionLocked();
+  }
 }
-void HdWolfiSession::UpsertLight(const SdfPath& id, HdWolfiLightData data) {
+uint64_t HdWolfiSession::UpsertMaterial(const SdfPath& id, HdWolfiMaterialData data) {
+  std::lock_guard lock(_mutex);
+  data.revision = _sceneVersion + 1;
+  _materials[id] = std::move(data);
+  ++_materialVersion;
+  _BumpSceneVersionLocked();
+  return _registrations[{PrimKind::Material, id}] = ++_nextRegistration;
+}
+void HdWolfiSession::RemoveMaterial(const SdfPath& id, uint64_t registration) {
+  std::lock_guard lock(_mutex);
+  if (!_UnregisterLocked(PrimKind::Material, id, registration)) return;
+  if (_materials.erase(id)) {
+    ++_materialVersion;
+    _BumpSceneVersionLocked();
+  }
+}
+uint64_t HdWolfiSession::UpsertLight(const SdfPath& id, HdWolfiLightData data) {
   std::lock_guard lock(_mutex);
   _lights[id] = std::move(data);
+  ++_lightingVersion;
   _BumpSceneVersionLocked();
+  return _registrations[{PrimKind::Light, id}] = ++_nextRegistration;
 }
-void HdWolfiSession::RemoveLight(const SdfPath& id) {
+void HdWolfiSession::RemoveLight(const SdfPath& id, uint64_t registration) {
   std::lock_guard lock(_mutex);
-  if (_lights.erase(id)) _BumpSceneVersionLocked();
+  if (!_UnregisterLocked(PrimKind::Light, id, registration)) return;
+  if (_lights.erase(id)) {
+    ++_lightingVersion;
+    _BumpSceneVersionLocked();
+  }
 }
 
 HdWolfiSceneSnapshot HdWolfiSession::GetSceneSnapshot() const {
@@ -126,13 +163,26 @@ HdWolfiSceneSnapshot HdWolfiSession::GetSceneSnapshot() const {
   result.subsets = _subsets;
   result.materials = _materials;
   result.lights = _lights;
-  result.meshes = _meshes;
-  _AppendInstancedMeshesLocked(&result.meshes);
+  if (_instancers.empty()) {
+    _expandedMeshes.clear();
+    result.meshes = _meshes;
+  } else {
+    if (_expandedMeshVersion != _meshVersion) {
+      _expandedMeshes = _meshes;
+      _AppendInstancedMeshesLocked(&_expandedMeshes);
+      _expandedMeshVersion = _meshVersion;
+    }
+    result.meshes = _expandedMeshes;
+  }
   result.curves = _curves;
   result.cameras = _cameras;
   result.activeCamera = _activeCamera;
   result.activeRenderSettings = _GetActiveRenderSettingsLocked();
   result.sceneVersion = _sceneVersion;
+  result.lightingVersion = _lightingVersion;
+  result.meshVersion = _meshVersion;
+  result.materialVersion = _materialVersion;
+  result.subsetVersion = _subsetVersion;
   return result;
 }
 
@@ -170,6 +220,15 @@ uint64_t HdWolfiSession::GetSceneVersion() const {
   return _sceneVersion;
 }
 
+bool HdWolfiSession::_UnregisterLocked(PrimKind kind, const SdfPath& id,
+                                       uint64_t registration) {
+  const auto it = _registrations.find({kind, id});
+  if (registration && (it == _registrations.end() || it->second != registration))
+    return false;
+  if (it != _registrations.end()) _registrations.erase(it);
+  return true;
+}
+
 void HdWolfiSession::_BumpSceneVersionLocked() { ++_sceneVersion; }
 
 void HdWolfiSession::_ChooseFallbackActiveCameraLocked() {
@@ -178,8 +237,8 @@ void HdWolfiSession::_ChooseFallbackActiveCameraLocked() {
   }
 }
 
-std::optional<HdWolfiRenderSettingsData>
-HdWolfiSession::_GetActiveRenderSettingsLocked() const {
+std::optional<HdWolfiRenderSettingsData> HdWolfiSession::_GetActiveRenderSettingsLocked()
+    const {
   for (const auto& [path, settings] : _renderSettings) {
     if (settings.active) {
       return settings;
@@ -224,6 +283,7 @@ void HdWolfiSession::_AppendInstancedMeshesLocked(
           }
           HdWolfiMeshData copy = mesh;
           copy.transform = instancer.transform * instanceTransform * mesh.transform;
+          copy.revision = _sceneVersion;
           copy.instancerPath = instancerPath;
           copy.instanceId = instanceIndex;
           const TfToken name("instance_" + std::to_string(prototypeIndex) + "_" +

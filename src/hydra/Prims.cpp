@@ -1,8 +1,5 @@
 #include "Prims.h"
 
-#include <algorithm>
-#include <glm/gtc/matrix_transform.hpp>
-#include <glm/gtc/quaternion.hpp>
 #include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/gf/matrix4f.h>
 #include <pxr/base/gf/vec3d.h>
@@ -16,6 +13,10 @@
 #include <pxr/imaging/hd/purposeSchema.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hd/visibilitySchema.h>
+
+#include <algorithm>
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -62,22 +63,20 @@ T _GetSampled(const HdSampledDataSourceHandle& source, const T& fallback) {
 }
 
 template <typename T>
-T _GetPrimvar(const HdPrimvarsSchema& primvars, const TfToken& name,
-              const T& fallback) {
+T _GetPrimvar(const HdPrimvarsSchema& primvars, const TfToken& name, const T& fallback) {
   return _GetSampled(primvars.GetPrimvar(name).GetPrimvarValue(), fallback);
 }
 
 }  // namespace
 
-HdWolfiCamera::HdWolfiCamera(HdContainerDataSourceHandle source,
-                             const SdfPath& primPath,
+HdWolfiCamera::HdWolfiCamera(HdContainerDataSourceHandle source, const SdfPath& primPath,
                              const HdsiPrimManagingSceneIndexObserver* observer,
                              HdWolfiSession* session)
     : HdWolfiPrimBase(std::move(source), primPath, session) {
   _Sync(observer);
 }
 
-HdWolfiCamera::~HdWolfiCamera() { _session->RemoveCamera(_primPath); }
+HdWolfiCamera::~HdWolfiCamera() { _session->RemoveCamera(_primPath, _registration); }
 
 void HdWolfiCamera::_Dirty(const HdSceneIndexObserver::DirtiedPrimEntry&,
                            const HdsiPrimManagingSceneIndexObserver* observer) {
@@ -87,43 +86,42 @@ void HdWolfiCamera::_Dirty(const HdSceneIndexObserver::DirtiedPrimEntry&,
 void HdWolfiCamera::_Sync(const HdsiPrimManagingSceneIndexObserver* observer) {
   _source = _GetLatestSource(observer);
   HdWolfiCameraData data;
-  data.transform = _ToGlm(_GetValue(
-      HdXformSchema::GetFromParent(_source).GetMatrix(), GfMatrix4d(1.0)));
+  data.transform = _ToGlm(
+      _GetValue(HdXformSchema::GetFromParent(_source).GetMatrix(), GfMatrix4d(1.0)));
   const HdCameraSchema camera = HdCameraSchema::GetFromParent(_source);
-  data.projection =
-      _GetValue(camera.GetProjection(), HdCameraSchemaTokens->perspective);
+  data.projection = _GetValue(camera.GetProjection(), HdCameraSchemaTokens->perspective);
   data.horizontalAperture =
       _GetValue(camera.GetHorizontalAperture(), data.horizontalAperture);
-  data.verticalAperture =
-      _GetValue(camera.GetVerticalAperture(), data.verticalAperture);
+  data.verticalAperture = _GetValue(camera.GetVerticalAperture(), data.verticalAperture);
   data.focalLength = _GetValue(camera.GetFocalLength(), data.focalLength);
   const GfVec2f clipping =
       _GetValue(camera.GetClippingRange(), GfVec2f(0.1f, 1000000.0f));
   data.clippingRange = {clipping[0], clipping[1]};
-  _session->UpsertCamera(_primPath, std::move(data));
+  _registration = _session->UpsertCamera(_primPath, std::move(data));
 }
 
-HdWolfiInstancer::HdWolfiInstancer(
-    HdContainerDataSourceHandle source, const SdfPath& primPath,
-    const HdsiPrimManagingSceneIndexObserver* observer, HdWolfiSession* session)
+HdWolfiInstancer::HdWolfiInstancer(HdContainerDataSourceHandle source,
+                                   const SdfPath& primPath,
+                                   const HdsiPrimManagingSceneIndexObserver* observer,
+                                   HdWolfiSession* session)
     : HdWolfiPrimBase(std::move(source), primPath, session) {
   _Sync(observer);
 }
 
-HdWolfiInstancer::~HdWolfiInstancer() { _session->RemoveInstancer(_primPath); }
+HdWolfiInstancer::~HdWolfiInstancer() {
+  _session->RemoveInstancer(_primPath, _registration);
+}
 
-void HdWolfiInstancer::_Dirty(
-    const HdSceneIndexObserver::DirtiedPrimEntry&,
-    const HdsiPrimManagingSceneIndexObserver* observer) {
+void HdWolfiInstancer::_Dirty(const HdSceneIndexObserver::DirtiedPrimEntry&,
+                              const HdsiPrimManagingSceneIndexObserver* observer) {
   _Sync(observer);
 }
 
-void HdWolfiInstancer::_Sync(
-    const HdsiPrimManagingSceneIndexObserver* observer) {
+void HdWolfiInstancer::_Sync(const HdsiPrimManagingSceneIndexObserver* observer) {
   _source = _GetLatestSource(observer);
   HdWolfiInstancerData data;
-  data.transform = _ToGlm(_GetValue(
-      HdXformSchema::GetFromParent(_source).GetMatrix(), GfMatrix4d(1.0)));
+  data.transform = _ToGlm(
+      _GetValue(HdXformSchema::GetFromParent(_source).GetMatrix(), GfMatrix4d(1.0)));
 
   const HdInstancerTopologySchema topology =
       HdInstancerTopologySchema::GetFromParent(_source);
@@ -132,27 +130,22 @@ void HdWolfiInstancer::_Sync(
   data.prototypes.assign(prototypes.begin(), prototypes.end());
   const HdIntArrayVectorSchema instanceIndices = topology.GetInstanceIndices();
   for (size_t i = 0; i < instanceIndices.GetNumElements(); ++i) {
-    const VtArray<int> values =
-        _GetValue(instanceIndices.GetElement(i), VtArray<int>());
+    const VtArray<int> values = _GetValue(instanceIndices.GetElement(i), VtArray<int>());
     data.instanceIndices.emplace_back(values.begin(), values.end());
   }
   data.mask = _GetValue(topology.GetMask(), VtArray<bool>());
 
   const HdPrimvarsSchema primvars = HdPrimvarsSchema::GetFromParent(_source);
   const VtVec3fArray translations =
-      _GetPrimvar(primvars, HdInstancerTokens->instanceTranslations,
-                  VtVec3fArray());
+      _GetPrimvar(primvars, HdInstancerTokens->instanceTranslations, VtVec3fArray());
   const VtVec3fArray scales =
       _GetPrimvar(primvars, HdInstancerTokens->instanceScales, VtVec3fArray());
   const VtVec4fArray rotations =
-      _GetPrimvar(primvars, HdInstancerTokens->instanceRotations,
-                  VtVec4fArray());
+      _GetPrimvar(primvars, HdInstancerTokens->instanceRotations, VtVec4fArray());
   const VtArray<GfMatrix4d> matrices =
-      _GetPrimvar(primvars, HdInstancerTokens->instanceTransforms,
-                  VtArray<GfMatrix4d>());
-  const size_t count =
-      std::max({translations.size(), rotations.size(), scales.size(),
-                matrices.size(), static_cast<size_t>(1)});
+      _GetPrimvar(primvars, HdInstancerTokens->instanceTransforms, VtArray<GfMatrix4d>());
+  const size_t count = std::max({translations.size(), rotations.size(), scales.size(),
+                                 matrices.size(), static_cast<size_t>(1)});
   data.instanceTransforms.reserve(count);
   for (size_t i = 0; i < count; ++i) {
     glm::mat4 transform(1.0f);
@@ -174,58 +167,67 @@ void HdWolfiInstancer::_Sync(
     }
     data.instanceTransforms.push_back(transform);
   }
-  _session->UpsertInstancer(_primPath, std::move(data));
+  _registration = _session->UpsertInstancer(_primPath, std::move(data));
 }
 
-HdWolfiBasisCurves::HdWolfiBasisCurves(
-    HdContainerDataSourceHandle source, const SdfPath& primPath,
-    const HdsiPrimManagingSceneIndexObserver* observer, HdWolfiSession* session)
+HdWolfiBasisCurves::HdWolfiBasisCurves(HdContainerDataSourceHandle source,
+                                       const SdfPath& primPath,
+                                       const HdsiPrimManagingSceneIndexObserver* observer,
+                                       HdWolfiSession* session)
     : HdWolfiPrimBase(std::move(source), primPath, session) {
   _Sync(observer);
 }
 
-HdWolfiBasisCurves::~HdWolfiBasisCurves() { _session->RemoveCurve(_primPath); }
-
-void HdWolfiBasisCurves::_Dirty(
-    const HdSceneIndexObserver::DirtiedPrimEntry&,
-    const HdsiPrimManagingSceneIndexObserver* observer) {
-  _Sync(observer);
+HdWolfiBasisCurves::~HdWolfiBasisCurves() {
+  _session->RemoveCurve(_primPath, _registration);
 }
 
-void HdWolfiBasisCurves::_Sync(
-    const HdsiPrimManagingSceneIndexObserver* observer) {
+void HdWolfiBasisCurves::_Dirty(const HdSceneIndexObserver::DirtiedPrimEntry& entry,
+                                const HdsiPrimManagingSceneIndexObserver* observer) {
+  _Sync(observer,
+        entry.dirtyLocators.Intersects(HdBasisCurvesSchema::GetDefaultLocator()) ||
+            entry.dirtyLocators.Intersects(HdPrimvarsSchema::GetDefaultLocator()));
+}
+
+void HdWolfiBasisCurves::_Sync(const HdsiPrimManagingSceneIndexObserver* observer,
+                               bool geometryDirty) {
   _source = _GetLatestSource(observer);
   HdWolfiCurveData data;
-  data.transform = _ToGlm(_GetValue(
-      HdXformSchema::GetFromParent(_source).GetMatrix(), GfMatrix4d(1.0)));
-  data.visible = _GetValue(
-      HdVisibilitySchema::GetFromParent(_source).GetVisibility(), true);
+  data.transform = _ToGlm(
+      _GetValue(HdXformSchema::GetFromParent(_source).GetMatrix(), GfMatrix4d(1.0)));
+  data.visible =
+      _GetValue(HdVisibilitySchema::GetFromParent(_source).GetVisibility(), true);
   data.purpose = HdPurposeSchema::GetFromParent(_source).ResolvePurposeValue();
 
-  const HdBasisCurvesTopologySchema topology =
-      HdBasisCurvesSchema::GetFromParent(_source).GetTopology();
-  const VtIntArray counts =
-      _GetValue(topology.GetCurveVertexCounts(), VtIntArray());
-  data.curveVertexCounts.assign(counts.begin(), counts.end());
+  data.geometry = _data.geometry;
+  data.width = _data.width;
+  if (geometryDirty || !data.geometry) {
+    auto geometry = std::make_shared<HdWolfiCurveGeometry>();
+    const HdBasisCurvesTopologySchema topology =
+        HdBasisCurvesSchema::GetFromParent(_source).GetTopology();
+    const VtIntArray counts = _GetValue(topology.GetCurveVertexCounts(), VtIntArray());
+    geometry->curveVertexCounts.assign(counts.begin(), counts.end());
 
-  const HdPrimvarsSchema primvars = HdPrimvarsSchema::GetFromParent(_source);
-  const VtVec3fArray points =
-      _GetPrimvar(primvars, HdPrimvarsSchemaTokens->points, VtVec3fArray());
-  data.points.reserve(points.size());
-  for (const GfVec3f& point : points) {
-    data.points.push_back(_ToVec3(point));
+    const HdPrimvarsSchema primvars = HdPrimvarsSchema::GetFromParent(_source);
+    const VtVec3fArray points =
+        _GetPrimvar(primvars, HdPrimvarsSchemaTokens->points, VtVec3fArray());
+    geometry->points.reserve(points.size());
+    for (const GfVec3f& point : points) {
+      geometry->points.push_back(_ToVec3(point));
+    }
+    const VtVec3fArray colors =
+        _GetPrimvar(primvars, HdTokens->displayColor, VtVec3fArray());
+    for (const GfVec3f& color : colors) {
+      geometry->colors.push_back(_ToVec3(color));
+    }
+    const VtFloatArray widths = _GetPrimvar(primvars, HdTokens->widths, VtFloatArray());
+    if (!widths.empty()) {
+      data.width = widths.front();
+    }
+    data.geometry = std::move(geometry);
   }
-  const VtVec3fArray colors =
-      _GetPrimvar(primvars, HdTokens->displayColor, VtVec3fArray());
-  for (const GfVec3f& color : colors) {
-    data.colors.push_back(_ToVec3(color));
-  }
-  const VtFloatArray widths =
-      _GetPrimvar(primvars, HdTokens->widths, VtFloatArray());
-  if (!widths.empty()) {
-    data.width = widths.front();
-  }
-  _session->UpsertCurve(_primPath, std::move(data));
+  _data = data;
+  _registration = _session->UpsertCurve(_primPath, std::move(data));
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

@@ -12,7 +12,8 @@ PXR_NAMESPACE_OPEN_SCOPE
 namespace {
 
 template <typename T>
-T _GetValue(const std::shared_ptr<HdTypedSampledDataSource<T>>& source, const T& fallback) {
+T _GetValue(const std::shared_ptr<HdTypedSampledDataSource<T>>& source,
+            const T& fallback) {
   return source ? source->GetTypedValue(0.0f) : fallback;
 }
 
@@ -54,7 +55,7 @@ HdWolfiRenderSettings::HdWolfiRenderSettings(
 }
 
 HdWolfiRenderSettings::~HdWolfiRenderSettings() {
-  _session->RemoveRenderSettings(_primPath);
+  _session->RemoveRenderSettings(_primPath, _registration);
 }
 
 void HdWolfiRenderSettings::_Dirty(const HdSceneIndexObserver::DirtiedPrimEntry&,
@@ -62,8 +63,7 @@ void HdWolfiRenderSettings::_Dirty(const HdSceneIndexObserver::DirtiedPrimEntry&
   _Sync(observer);
 }
 
-void HdWolfiRenderSettings::_Sync(
-    const HdsiPrimManagingSceneIndexObserver* observer) {
+void HdWolfiRenderSettings::_Sync(const HdsiPrimManagingSceneIndexObserver* observer) {
   _source = _GetLatestSource(observer);
 
   HdWolfiRenderSettingsData renderSettingsData;
@@ -112,7 +112,8 @@ void HdWolfiRenderSettings::_Sync(
       const std::string key =
           !sourceName.IsEmpty() ? sourceName.GetString() : path.GetString();
       if (!key.empty()) {
-        renderVarSettings[key] = VtValue(_ToDictionary(renderVar.GetNamespacedSettings()));
+        renderVarSettings[key] =
+            VtValue(_ToDictionary(renderVar.GetNamespacedSettings()));
       }
     }
     if (!renderVarSettings.empty()) {
@@ -121,7 +122,8 @@ void HdWolfiRenderSettings::_Sync(
     }
   }
 
-  _session->UpsertRenderSettings(_primPath, std::move(renderSettingsData));
+  _registration =
+      _session->UpsertRenderSettings(_primPath, std::move(renderSettingsData));
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

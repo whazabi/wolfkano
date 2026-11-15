@@ -78,7 +78,9 @@ HdWolfiMaterial::HdWolfiMaterial(HdContainerDataSourceHandle s, const SdfPath& p
     : HdWolfiPrimBase(s, p, session) {
   _Sync(o);
 }
-HdWolfiMaterial::~HdWolfiMaterial() { _session->RemoveMaterial(_primPath); }
+HdWolfiMaterial::~HdWolfiMaterial() {
+  _session->RemoveMaterial(_primPath, _registration);
+}
 void HdWolfiMaterial::_Dirty(const HdSceneIndexObserver::DirtiedPrimEntry&,
                              const HdsiPrimManagingSceneIndexObserver* o) {
   _Sync(o);
@@ -92,7 +94,7 @@ void HdWolfiMaterial::_Sync(const HdsiPrimManagingSceneIndexObserver* o) {
   if (!data.supported) {
     TF_WARN("HdWolfi material %s requires UsdPreviewSurface; using displayColor",
             _primPath.GetText());
-    _session->UpsertMaterial(_primPath, std::move(data));
+    _registration = _session->UpsertMaterial(_primPath, std::move(data));
     return;
   }
   data.diffuse = Vec(P(surface, "diffuseColor", GfVec3f(.18f)));
@@ -147,7 +149,7 @@ void HdWolfiMaterial::_Sync(const HdsiPrimManagingSceneIndexObserver* o) {
     TF_WARN("HdWolfi material %s diffuse=(%g,%g,%g), texture='%s', uv='%s'",
             _primPath.GetText(), data.diffuse.x, data.diffuse.y, data.diffuse.z,
             data.textures[0].file.c_str(), data.textures[0].uvName.GetText());
-  _session->UpsertMaterial(_primPath, std::move(data));
+  _registration = _session->UpsertMaterial(_primPath, std::move(data));
 }
 HdWolfiGeomSubset::HdWolfiGeomSubset(HdContainerDataSourceHandle s, const SdfPath& p,
                                      const HdsiPrimManagingSceneIndexObserver* o,
@@ -155,7 +157,9 @@ HdWolfiGeomSubset::HdWolfiGeomSubset(HdContainerDataSourceHandle s, const SdfPat
     : HdWolfiPrimBase(s, p, session) {
   _Sync(o);
 }
-HdWolfiGeomSubset::~HdWolfiGeomSubset() { _session->RemoveSubset(_primPath); }
+HdWolfiGeomSubset::~HdWolfiGeomSubset() {
+  _session->RemoveSubset(_primPath, _registration);
+}
 void HdWolfiGeomSubset::_Dirty(const HdSceneIndexObserver::DirtiedPrimEntry&,
                                const HdsiPrimManagingSceneIndexObserver* o) {
   _Sync(o);
@@ -166,12 +170,12 @@ void HdWolfiGeomSubset::_Sync(const HdsiPrimManagingSceneIndexObserver* o) {
   HdWolfiSubsetData data;
   if (Value(schema.GetType(), TfToken()) == HdGeomSubsetSchemaTokens->typeFaceSet) {
     const auto faces = Value(schema.GetIndices(), VtIntArray());
-    data.faces.assign(faces.begin(), faces.end());
+    data.faces = std::make_shared<const std::vector<int>>(faces.begin(), faces.end());
     data.materialPath = Value(
         HdMaterialBindingsSchema::GetFromParent(_source).GetMaterialBinding().GetPath(),
         SdfPath());
   }
-  _session->UpsertSubset(_primPath, std::move(data));
+  _registration = _session->UpsertSubset(_primPath, std::move(data));
 }
 HdWolfiLight::HdWolfiLight(HdContainerDataSourceHandle s, const SdfPath& p,
                            const TfToken& type,
@@ -180,7 +184,7 @@ HdWolfiLight::HdWolfiLight(HdContainerDataSourceHandle s, const SdfPath& p,
     : HdWolfiPrimBase(s, p, session), _type(type) {
   _Sync(o);
 }
-HdWolfiLight::~HdWolfiLight() { _session->RemoveLight(_primPath); }
+HdWolfiLight::~HdWolfiLight() { _session->RemoveLight(_primPath, _registration); }
 void HdWolfiLight::_Dirty(const HdSceneIndexObserver::DirtiedPrimEntry&,
                           const HdsiPrimManagingSceneIndexObserver* o) {
   _Sync(o);
@@ -205,6 +209,6 @@ void HdWolfiLight::_Sync(const HdsiPrimManagingSceneIndexObserver* o) {
   if (std::getenv("HD_WOLFI_DUMP_SHADERS"))
     TF_WARN("HdWolfi light %s intensity=%g exposure=%g", _primPath.GetText(),
             data.intensity, data.exposure);
-  _session->UpsertLight(_primPath, std::move(data));
+  _registration = _session->UpsertLight(_primPath, std::move(data));
 }
 PXR_NAMESPACE_CLOSE_SCOPE

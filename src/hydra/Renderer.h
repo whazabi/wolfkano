@@ -8,13 +8,12 @@
 #include <pxr/imaging/hgi/graphicsPipeline.h>
 #include <pxr/imaging/hgi/shaderFunction.h>
 #include <pxr/imaging/hgi/shaderProgram.h>
-
 #include <pxr/imaging/hgiInterop/hgiInterop.h>
 
-#include <set>
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 
 #include "SceneIndex.h"
 #include "Session.h"
@@ -38,9 +37,8 @@ class HD_WOLFI_API HdWolfiRenderer final : public HdRenderer {
  private:
   struct GpuPrimitive {
     HgiBufferHandle vertices;
-    HgiBufferHandle indices;
-    uint32_t indexCount = 0;
     uint32_t vertexCount = 0;
+    std::shared_ptr<const HdWolfiCurveGeometry> geometry;
   };
 
   class LegacyRenderControl final : public HdLegacyRenderControlInterface {
@@ -80,16 +78,14 @@ class HD_WOLFI_API HdWolfiRenderer final : public HdRenderer {
   };
 
   void _Execute(const SdfPathVector& taskPaths);
-  void _Render(const HdxRenderTaskParams& params,
-               const HdRprimCollection& collection,
+  void _Render(const HdxRenderTaskParams& params, const HdRprimCollection& collection,
                const TfTokenVector& renderTags);
   void _Pick();
   HdAovDescriptor _GetDefaultAovDescriptor(const TfToken& name) const;
   HdWolfiRenderBuffer* _GetRenderBuffer(const SdfPath& path) const;
-  void _ConfigureRenderBuffers(const HdRenderPassAovBindingVector& bindings,
-                               const HdxRenderTaskParams& params,
-                               const std::optional<HdWolfiRenderSettingsData>&
-                                   renderSettings);
+  void _ConfigureRenderBuffers(
+      const HdRenderPassAovBindingVector& bindings, const HdxRenderTaskParams& params,
+      const std::optional<HdWolfiRenderSettingsData>& renderSettings);
   bool _CreatePipelines();
   void _DestroyPipelines();
   void _SyncGeometry(const HdWolfiSceneSnapshot& snapshot);
@@ -100,7 +96,6 @@ class HD_WOLFI_API HdWolfiRenderer final : public HdRenderer {
   std::shared_ptr<HdWolfiSession> _session;
   std::unique_ptr<HdWolfiSceneIndex> _sceneIndexObserver;
   std::map<SdfPath, std::unique_ptr<HdWolfiRenderBuffer>> _renderBuffers;
-  std::map<SdfPath, GpuPrimitive> _gpuMeshes;
   std::map<SdfPath, GpuPrimitive> _gpuCurves;
   HgiShaderFunctionHandle _vertexShader;
   HgiShaderFunctionHandle _fragmentShader;
@@ -111,7 +106,8 @@ class HD_WOLFI_API HdWolfiRenderer final : public HdRenderer {
   HgiGraphicsPipelineHandle _curvePipeline;
   HgiGraphicsPipelineHandle _idPipeline;
   HdRenderSettingsMap _settings;
-  uint64_t _gpuSceneVersion = ~uint64_t(0);
+  uint64_t _curveUploads = 0;
+  double _snapshotMs = 0, _resourceSyncMs = 0, _drawMs = 0;
   std::unique_ptr<HdWolfiSurfaceRenderer> _surface;
   HgiInterop _interop;
   std::set<std::string> _unsupportedTasks;

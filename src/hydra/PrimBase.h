@@ -21,6 +21,9 @@ class HdWolfiPrimBase : public HdsiPrimManagingSceneIndexObserver::PrimBase {
     return observer->GetSceneIndex()->GetPrim(_primPath).dataSource;
   }
 
+  // A replacement prim can register before the old RAII object is destroyed.
+  // Its destructor must not erase the replacement's session record.
+  uint64_t _registration = 0;
   HdContainerDataSourceHandle _source;
   SdfPath _primPath;
   HdWolfiSession* const _session;
