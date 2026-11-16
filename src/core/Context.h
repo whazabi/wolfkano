@@ -54,12 +54,22 @@ class VkFeatureChain {
   void* _firstNext = VK_NULL_HANDLE;
 };
 
+struct VulkanDeviceBinding {
+  VkInstance instance = VK_NULL_HANDLE;
+  VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
+  VkDevice device = VK_NULL_HANDLE;
+  VkQueue graphicsQueue = VK_NULL_HANDLE;
+  uint32_t graphicsQueueFamily = 0;
+  uint32_t apiVersion = VK_API_VERSION_1_1;
+  VkPhysicalDeviceFeatures enabledFeatures{};
+};
+
 class Context final {
  public:
   Context(const Context&) = delete;
   Context& operator=(const Context&) = delete;
-  Context(Context&&) noexcept = default;
-  Context& operator=(Context&&) noexcept = default;
+  Context(Context&&) noexcept = delete;
+  Context& operator=(Context&&) noexcept = delete;
 
   explicit Context(void* window, const std::vector<std::string>& requestedLayers,
                    const std::vector<std::string>& requestedInstanceExts,
@@ -67,7 +77,14 @@ class Context final {
                    VkQueueFlags requestedQueueTypes, const std::string& name = "",
                    void* nativeDisplay = nullptr);
 
+  explicit Context(const VulkanDeviceBinding& binding);
   ~Context();
+  const VolkDeviceTable& vk() const { return _deviceDispatch; }
+  const VolkInstanceTable& instanceVk() const { return _instanceDispatch; }
+  VkInstance instance() const { return _instance; }
+  bool ownsDevice() const { return _ownsDevice; }
+  uint32_t graphicsQueueFamily() const { return _graphicsQueueFamily; }
+  const VkPhysicalDeviceFeatures& enabledFeatures() const { return _enabledFeatures; }
 
   static bool _enableMultiViewFlag;
   static void enableDefaultFeatures();
@@ -218,6 +235,12 @@ class Context final {
       .applicationVersion = VK_MAKE_VERSION(0, 0, 1),
       .apiVersion = VK_API_VERSION_1_4,
   };
+  bool _ownsDevice = true;
+  uint32_t _graphicsQueueFamily = 0;
+  uint32_t _apiVersion = VK_API_VERSION_1_1;
+  VolkDeviceTable _deviceDispatch{};
+  VolkInstanceTable _instanceDispatch{};
+  VkPhysicalDeviceFeatures _enabledFeatures{};
   VkInstance _instance = VK_NULL_HANDLE;
   PhysicalDevice _physicalDevice;
   VkDevice _device = VK_NULL_HANDLE;

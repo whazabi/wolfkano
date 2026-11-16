@@ -47,6 +47,7 @@ class CommandQueueManager {
   uint32_t _concurrentCommands = 1;
   uint32_t _queueFamilyIndex = 0;
   VkQueue _queue = VK_NULL_HANDLE;
+  const VolkDeviceTable* _dispatch = nullptr;
   VkDevice _device = VK_NULL_HANDLE;
   VkCommandPool _commandPool = VK_NULL_HANDLE;
   std::vector<VkCommandBuffer> _commandBuffers;

@@ -28,6 +28,7 @@ class FrameBuffer final {
   VkFramebuffer vkFramebuffer() const { return _framebuffer; }
 
  private:
+  const VolkDeviceTable* _dispatch = nullptr;
   VkDevice _device = VK_NULL_HANDLE;
   VkFramebuffer _framebuffer = VK_NULL_HANDLE;
 };

@@ -8,7 +8,8 @@ CommandQueueManager::CommandQueueManager(const Context& ctx, VkDevice device,
                                          uint32_t queueFamIdx, VkQueue queue,
                                          VkCommandPoolCreateFlags flags,
                                          const std::string& name)
-    : _concurrentCommands(concurrentCmdCount),
+    : _dispatch(&ctx.vk()),
+      _concurrentCommands(concurrentCmdCount),
       _queueFamilyIndex(queueFamIdx),
       _queue(queue),
       _device(device) {
@@ -22,7 +23,7 @@ CommandQueueManager::CommandQueueManager(const Context& ctx, VkDevice device,
       .flags = flags,
       .queueFamilyIndex = _queueFamilyIndex,
   };
-  VK_CHECK(vkCreateCommandPool(_device, &poolInfo, nullptr, &_commandPool));
+  VK_CHECK(_dispatch->vkCreateCommandPool(_device, &poolInfo, nullptr, &_commandPool));
   ctx.setVkObjectName(_commandPool, VK_OBJECT_TYPE_COMMAND_POOL, "Command pool: " + name);
 
   const VkCommandBufferAllocateInfo allocInfo = {
@@ -33,7 +34,7 @@ CommandQueueManager::CommandQueueManager(const Context& ctx, VkDevice device,
   };
   for (size_t i = 0; i < count; ++i) {
     VkCommandBuffer cmdBuffer;
-    VK_CHECK(vkAllocateCommandBuffers(_device, &allocInfo, &cmdBuffer));
+    VK_CHECK(_dispatch->vkAllocateCommandBuffers(_device, &allocInfo, &cmdBuffer));
     ctx.setVkObjectName(cmdBuffer, VK_OBJECT_TYPE_COMMAND_BUFFER,
                         "Command buffer: " + name + " [" + std::to_string(i) + "]");
     _commandBuffers.push_back(cmdBuffer);
@@ -45,7 +46,7 @@ CommandQueueManager::CommandQueueManager(const Context& ctx, VkDevice device,
         .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
         .flags = VK_FENCE_CREATE_SIGNALED_BIT,
     };
-    VK_CHECK(vkCreateFence(_device, &fenceInfo, nullptr, &fence));
+    VK_CHECK(_dispatch->vkCreateFence(_device, &fenceInfo, nullptr, &fence));
     _fences.push_back(std::move(fence));
     _isSubmitted.push_back(false);
   }
@@ -55,19 +56,19 @@ CommandQueueManager::~CommandQueueManager() {
   deallocateResources();
 
   for (size_t i = 0; i < _concurrentCommands; ++i) {
-    vkDestroyFence(_device, _fences[i], nullptr);
+    _dispatch->vkDestroyFence(_device, _fences[i], nullptr);
   }
 
   for (size_t i = 0; i < _commandBuffers.size(); ++i) {
-    vkFreeCommandBuffers(_device, _commandPool, 1, &_commandBuffers[i]);
+    _dispatch->vkFreeCommandBuffers(_device, _commandPool, 1, &_commandBuffers[i]);
   }
 
-  vkDestroyCommandPool(_device, _commandPool, nullptr);
+  _dispatch->vkDestroyCommandPool(_device, _commandPool, nullptr);
 }
 
 void CommandQueueManager::submit(const VkSubmitInfo* info) {
-  VK_CHECK(vkResetFences(_device, 1, &_fences[_fenceCurrentIndex]));
-  VK_CHECK(vkQueueSubmit(_queue, 1, info, _fences[_fenceCurrentIndex]));
+  VK_CHECK(_dispatch->vkResetFences(_device, 1, &_fences[_fenceCurrentIndex]));
+  VK_CHECK(_dispatch->vkQueueSubmit(_queue, 1, info, _fences[_fenceCurrentIndex]));
   _isSubmitted[_fenceCurrentIndex] = true;
 }
 
@@ -89,22 +90,25 @@ void CommandQueueManager::deallocateResources() {
 }
 
 VkCommandBuffer CommandQueueManager::startRecordCommands() {
-  VK_CHECK(vkWaitForFences(_device, 1, &_fences[_fenceCurrentIndex], true, UINT32_MAX));
-  VK_CHECK(vkResetCommandBuffer(_commandBuffers[_commandBufferCurrentIndex],
-                                VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT));
+  VK_CHECK(_dispatch->vkWaitForFences(_device, 1, &_fences[_fenceCurrentIndex], true,
+                                      UINT32_MAX));
+  VK_CHECK(
+      _dispatch->vkResetCommandBuffer(_commandBuffers[_commandBufferCurrentIndex],
+                                      VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT));
 
   const VkCommandBufferBeginInfo beginInfo = {
       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
       .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
   };
 
-  VK_CHECK(vkBeginCommandBuffer(_commandBuffers[_commandBufferCurrentIndex], &beginInfo));
+  VK_CHECK(_dispatch->vkBeginCommandBuffer(_commandBuffers[_commandBufferCurrentIndex],
+                                           &beginInfo));
 
   return _commandBuffers[_commandBufferCurrentIndex];
 }
 
 void CommandQueueManager::endRecordCommands(VkCommandBuffer commandBuffer) {
-  VK_CHECK(vkEndCommandBuffer(commandBuffer));
+  VK_CHECK(_dispatch->vkEndCommandBuffer(commandBuffer));
 }
 
 void CommandQueueManager::goToNextCmdBuffer() {
@@ -118,11 +122,11 @@ void CommandQueueManager::waitForCompletion() {
     return;
   }
 
-  const auto result =
-      vkWaitForFences(_device, 1, &_fences[_fenceCurrentIndex], true, UINT32_MAX);
+  const auto result = _dispatch->vkWaitForFences(_device, 1, &_fences[_fenceCurrentIndex],
+                                                 true, UINT32_MAX);
   if (result == VK_TIMEOUT) {
     std::cerr << "Timeout! " << std::endl;
-    vkDeviceWaitIdle(_device);
+    _dispatch->vkDeviceWaitIdle(_device);
   }
 
   _isSubmitted[_fenceCurrentIndex] = false;
@@ -132,8 +136,8 @@ void CommandQueueManager::waitForCompletion() {
 
 void CommandQueueManager::waitForAllCompletions() {
   for (size_t i = 0; auto& fence : _fences) {
-    VK_CHECK(vkWaitForFences(_device, 1, &fence, true, UINT32_MAX));
-    VK_CHECK(vkResetFences(_device, 1, &fence));
+    VK_CHECK(_dispatch->vkWaitForFences(_device, 1, &fence, true, UINT32_MAX));
+    VK_CHECK(_dispatch->vkResetFences(_device, 1, &fence));
     _isSubmitted[i++] = false;
   }
   _bufferToDispose.clear();
@@ -141,21 +145,24 @@ void CommandQueueManager::waitForAllCompletions() {
 }
 
 VkCommandBuffer CommandQueueManager::getCmdBufferToBegin() {
-  VK_CHECK(vkWaitForFences(_device, 1, &_fences[_fenceCurrentIndex], true, UINT32_MAX));
-  VK_CHECK(vkResetCommandBuffer(_commandBuffers[_commandBufferCurrentIndex],
-                                VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT));
+  VK_CHECK(_dispatch->vkWaitForFences(_device, 1, &_fences[_fenceCurrentIndex], true,
+                                      UINT32_MAX));
+  VK_CHECK(
+      _dispatch->vkResetCommandBuffer(_commandBuffers[_commandBufferCurrentIndex],
+                                      VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT));
 
   const VkCommandBufferBeginInfo beginInfo = {
       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
       .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
   };
-  VK_CHECK(vkBeginCommandBuffer(_commandBuffers[_commandBufferCurrentIndex], &beginInfo));
+  VK_CHECK(_dispatch->vkBeginCommandBuffer(_commandBuffers[_commandBufferCurrentIndex],
+                                           &beginInfo));
 
   return _commandBuffers[_commandBufferCurrentIndex];
 }
 
 void CommandQueueManager::endCmdBuffer(VkCommandBuffer cmdBuffer) {
-  VK_CHECK(vkEndCommandBuffer(cmdBuffer));
+  VK_CHECK(_dispatch->vkEndCommandBuffer(cmdBuffer));
 }
 
 VkCommandBuffer CommandQueueManager::getCmdBuffer() {
@@ -166,7 +173,7 @@ VkCommandBuffer CommandQueueManager::getCmdBuffer() {
       .commandBufferCount = 1,
   };
   VkCommandBuffer cmdBuffer = VK_NULL_HANDLE;
-  VK_CHECK(vkAllocateCommandBuffers(_device, &cmdBufferInfo, &cmdBuffer));
+  VK_CHECK(_dispatch->vkAllocateCommandBuffers(_device, &cmdBufferInfo, &cmdBuffer));
   return cmdBuffer;
 }
 

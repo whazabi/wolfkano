@@ -3,8 +3,8 @@
 #include <string>
 #include <unordered_map>
 
+#include "Allocator.h"
 #include "Utils.h"
-#include "vk_mem_alloc.h"
 
 namespace whzcore {
 

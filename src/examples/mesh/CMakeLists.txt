@@ -63,3 +63,11 @@ install(TARGETS ${TARGET_NAMES}
         
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/resources
         DESTINATION bin)
+
+add_custom_target(DeferredShaderResources
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_SOURCE_DIR}/src/engine/shaders"
+        "$<TARGET_FILE_DIR:Deferred>/resources/engine-shaders")
+install(DIRECTORY "${CMAKE_SOURCE_DIR}/src/engine/shaders/" DESTINATION bin/resources/engine-shaders)
+
+add_dependencies(Deferred DeferredShaderResources)

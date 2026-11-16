@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-namespace HdWolfiDetail {
+namespace whzengine::detail {
 struct TextureQueueStats {
   size_t peakWorkingBytes = 0;
   double decodeSpanMs = 0;
@@ -118,4 +118,4 @@ TextureQueueStats RunTextureLoadQueue(size_t count, size_t workerCount, size_t b
       std::chrono::duration<double, std::milli>(lastDecode - start).count();
   return stats;
 }
-}  // namespace HdWolfiDetail
+}  // namespace whzengine::detail

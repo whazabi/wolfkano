@@ -5,11 +5,12 @@ file(GLOB_RECURSE sources CONFIGURE_DEPENDS *.cpp *.h)
 
 add_library(${PROJECT_NAME} ${sources})
 
-target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../)
+target_include_directories(${PROJECT_NAME} PUBLIC ${CMAKE_CURRENT_LIST_DIR}/../)
 target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_20)
 set_target_properties(${PROJECT_NAME} PROPERTIES CXX_STANDARD 20)
-target_link_libraries(${PROJECT_NAME} PRIVATE 
-    whazabi_core 
+target_link_libraries(${PROJECT_NAME} PUBLIC
+    whazabi_core
+    PRIVATE
     fastgltf::fastgltf 
     meshoptimizer::meshoptimizer
     glfw
@@ -26,3 +27,5 @@ elseif(WIN_MANAGER STREQUAL "Wayland")
 elseif(WIN_MANAGER STREQUAL "X11")
   target_compile_definitions(${PROJECT_NAME} PUBLIC USE_X11)
 endif()
+
+set_target_properties(${PROJECT_NAME} PROPERTIES POSITION_INDEPENDENT_CODE ON)

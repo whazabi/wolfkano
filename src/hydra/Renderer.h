@@ -4,10 +4,6 @@
 #include <pxr/imaging/hd/legacyRenderControlInterface.h>
 #include <pxr/imaging/hd/renderDelegate.h>
 #include <pxr/imaging/hd/renderer.h>
-#include <pxr/imaging/hgi/buffer.h>
-#include <pxr/imaging/hgi/graphicsPipeline.h>
-#include <pxr/imaging/hgi/shaderFunction.h>
-#include <pxr/imaging/hgi/shaderProgram.h>
 #include <pxr/imaging/hgiInterop/hgiInterop.h>
 
 #include <map>
@@ -22,7 +18,7 @@ PXR_NAMESPACE_OPEN_SCOPE
 
 class Hgi;
 class HdWolfiRenderBuffer;
-class HdWolfiSurfaceRenderer;
+class HdWolfiEngineAdapter;
 struct HdxRenderTaskParams;
 class HdRprimCollection;
 
@@ -35,12 +31,6 @@ class HD_WOLFI_API HdWolfiRenderer final : public HdRenderer {
   HdLegacyRenderControlInterface* GetLegacyRenderControl() override;
 
  private:
-  struct GpuPrimitive {
-    HgiBufferHandle vertices;
-    uint32_t vertexCount = 0;
-    std::shared_ptr<const HdWolfiCurveGeometry> geometry;
-  };
-
   class LegacyRenderControl final : public HdLegacyRenderControlInterface {
    public:
     explicit LegacyRenderControl(HdWolfiRenderer* renderer);
@@ -86,29 +76,15 @@ class HD_WOLFI_API HdWolfiRenderer final : public HdRenderer {
   void _ConfigureRenderBuffers(
       const HdRenderPassAovBindingVector& bindings, const HdxRenderTaskParams& params,
       const std::optional<HdWolfiRenderSettingsData>& renderSettings);
-  bool _CreatePipelines();
-  void _DestroyPipelines();
-  void _SyncGeometry(const HdWolfiSceneSnapshot& snapshot);
-  void _DestroyGeometry();
 
   HdSceneIndexBaseRefPtr _terminalSceneIndex;
   Hgi* _hgi = nullptr;  // application-owned; must outlive this renderer
   std::shared_ptr<HdWolfiSession> _session;
   std::unique_ptr<HdWolfiSceneIndex> _sceneIndexObserver;
   std::map<SdfPath, std::unique_ptr<HdWolfiRenderBuffer>> _renderBuffers;
-  std::map<SdfPath, GpuPrimitive> _gpuCurves;
-  HgiShaderFunctionHandle _vertexShader;
-  HgiShaderFunctionHandle _fragmentShader;
-  HgiShaderFunctionHandle _idFragmentShader;
-  HgiShaderProgramHandle _shaderProgram;
-  HgiShaderProgramHandle _idShaderProgram;
-  HgiGraphicsPipelineHandle _meshPipeline;
-  HgiGraphicsPipelineHandle _curvePipeline;
-  HgiGraphicsPipelineHandle _idPipeline;
   HdRenderSettingsMap _settings;
-  uint64_t _curveUploads = 0;
   double _snapshotMs = 0, _resourceSyncMs = 0, _drawMs = 0;
-  std::unique_ptr<HdWolfiSurfaceRenderer> _surface;
+  std::unique_ptr<HdWolfiEngineAdapter> _engine;
   HgiInterop _interop;
   std::set<std::string> _unsupportedTasks;
   LegacyRenderControl _legacyRenderControl;

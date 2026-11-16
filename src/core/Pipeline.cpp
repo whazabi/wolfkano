@@ -32,22 +32,22 @@ Pipeline::Pipeline(const Context* ctx, const ComputePipelineDescriptor& desc,
 Pipeline::~Pipeline() {
   const auto device = _context->device();
 
-  vkDestroyPipeline(device, _vkPipeline, nullptr);
-  vkDestroyPipelineLayout(device, _vkPipelineLayout, nullptr);
-  vkDestroyDescriptorPool(device, _vkDescriptorPool, nullptr);
+  _context->vk().vkDestroyPipeline(device, _vkPipeline, nullptr);
+  _context->vk().vkDestroyPipelineLayout(device, _vkPipelineLayout, nullptr);
+  _context->vk().vkDestroyDescriptorPool(device, _vkDescriptorPool, nullptr);
 
   for (const auto& set : _descriptorSets) {
-    vkDestroyDescriptorSetLayout(device, set.second.vkLayout, nullptr);
+    _context->vk().vkDestroyDescriptorSetLayout(device, set.second.vkLayout, nullptr);
   }
 }
 
 void Pipeline::updatePushConstants(VkCommandBuffer cmdBuffer, VkShaderStageFlags flags,
                                    uint32_t size, const void* data) {
-  vkCmdPushConstants(cmdBuffer, _vkPipelineLayout, flags, 0, size, data);
+  _context->vk().vkCmdPushConstants(cmdBuffer, _vkPipelineLayout, flags, 0, size, data);
 }
 
 void Pipeline::bind(VkCommandBuffer cmdBuffer) {
-  vkCmdBindPipeline(cmdBuffer, _bindPoint, _vkPipeline);
+  _context->vk().vkCmdBindPipeline(cmdBuffer, _bindPoint, _vkPipeline);
 
   updateDescriptorSets();
 }
@@ -81,8 +81,9 @@ void Pipeline::allocateDescriptors(const std::vector<SetAndCount>& setAndCount) 
 void Pipeline::bindDescriptorSets(VkCommandBuffer cmdBuffer,
                                   const std::vector<SetAndBindIndex>& sets) {
   for (const auto& set : sets) {
-    vkCmdBindDescriptorSets(cmdBuffer, _bindPoint, _vkPipelineLayout, set.set, 1u,
-                            &_descriptorSets[set.set].vkSets[set.bindIdx], 0, nullptr);
+    _context->vk().vkCmdBindDescriptorSets(
+        cmdBuffer, _bindPoint, _vkPipelineLayout, set.set, 1u,
+        &_descriptorSets[set.set].vkSets[set.bindIdx], 0, nullptr);
   }
 }
 
@@ -443,11 +444,12 @@ void Pipeline::bindResource(uint32_t set, uint32_t binding, uint32_t index,
 void Pipeline::bindVertexBuffer(VkCommandBuffer commandBuffer, VkBuffer vertexBuffer) {
   VkBuffer vertexBuffers[1] = {vertexBuffer};
   VkDeviceSize vertexOffset[1] = {0};
-  vkCmdBindVertexBuffers(commandBuffer, 0, 1, vertexBuffers, vertexOffset);
+  _context->vk().vkCmdBindVertexBuffers(commandBuffer, 0, 1, vertexBuffers, vertexOffset);
 }
 
 void Pipeline::bindIndexBuffer(VkCommandBuffer commandBuffer, VkBuffer indexBuffer) {
-  vkCmdBindIndexBuffer(commandBuffer, indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+  _context->vk().vkCmdBindIndexBuffer(commandBuffer, indexBuffer, 0,
+                                      VK_INDEX_TYPE_UINT32);
 }
 
 void Pipeline::createGraphicsPipeline() {
@@ -657,8 +659,8 @@ void Pipeline::createGraphicsPipeline() {
       .basePipelineIndex = -1,               // Optional
   };
 
-  VK_CHECK(vkCreateGraphicsPipelines(_context->device(), VK_NULL_HANDLE, 1, &pipelineInfo,
-                                     nullptr, &_vkPipeline));
+  VK_CHECK(_context->vk().vkCreateGraphicsPipelines(
+      _context->device(), VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &_vkPipeline));
 
   _context->setVkObjectName(_vkPipeline, VK_OBJECT_TYPE_PIPELINE,
                             "Graphics pipeline: " + _name);
@@ -704,9 +706,9 @@ void Pipeline::createComputePipeline() {
       .stage = shaderStage,
       .layout = _vkPipelineLayout,
   };
-  VK_CHECK(vkCreateComputePipelines(_context->device(), VK_NULL_HANDLE, 1,
-                                    &computePipelineCreateInfo, VK_NULL_HANDLE,
-                                    &_vkPipeline));
+  VK_CHECK(_context->vk().vkCreateComputePipelines(_context->device(), VK_NULL_HANDLE, 1,
+                                                   &computePipelineCreateInfo,
+                                                   VK_NULL_HANDLE, &_vkPipeline));
   _context->setVkObjectName(_vkPipeline, VK_OBJECT_TYPE_PIPELINE,
                             "Compute pipeline: " + _name);
 }
@@ -724,8 +726,8 @@ VkPipelineLayout Pipeline::createPipelineLayout(
   };
 
   VkPipelineLayout pipelineLayout{VK_NULL_HANDLE};
-  VK_CHECK(vkCreatePipelineLayout(_context->device(), &pipelineLayoutInfo, nullptr,
-                                  &pipelineLayout));
+  VK_CHECK(_context->vk().vkCreatePipelineLayout(_context->device(), &pipelineLayoutInfo,
+                                                 nullptr, &pipelineLayout));
   _context->setVkObjectName(pipelineLayout, VK_OBJECT_TYPE_PIPELINE_LAYOUT,
                             "pipeline layout: " + _name);
 
@@ -756,8 +758,8 @@ void Pipeline::initDescriptorPool() {
       .poolSizeCount = static_cast<uint32_t>(poolSizes.size()),
       .pPoolSizes = poolSizes.data(),
   };
-  VK_CHECK(vkCreateDescriptorPool(_context->device(), &descriptorPoolInfo, nullptr,
-                                  &_vkDescriptorPool));
+  VK_CHECK(_context->vk().vkCreateDescriptorPool(_context->device(), &descriptorPoolInfo,
+                                                 nullptr, &_vkDescriptorPool));
   _context->setVkObjectName(_vkDescriptorPool, VK_OBJECT_TYPE_DESCRIPTOR_POOL,
                             "Graphics pipeline descriptor pool: " + _name);
 }
@@ -801,8 +803,8 @@ void Pipeline::initDescriptorLayout() {
     };
 
     VkDescriptorSetLayout descriptorSetLayout = VK_NULL_HANDLE;
-    VK_CHECK(vkCreateDescriptorSetLayout(_context->device(), &dslci, nullptr,
-                                         &descriptorSetLayout));
+    VK_CHECK(_context->vk().vkCreateDescriptorSetLayout(_context->device(), &dslci,
+                                                        nullptr, &descriptorSetLayout));
     _context->setVkObjectName(descriptorSetLayout, VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT,
                               "Graphics pipeline descriptor set " +
                                   std::to_string(setIndex++) + " layout: " + _name);

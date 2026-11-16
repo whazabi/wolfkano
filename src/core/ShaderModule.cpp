@@ -39,6 +39,7 @@ glslang::TShader::Includer::IncludeResult* CustomIncluder::includeLocal(
 
 void CustomIncluder::releaseInclude(IncludeResult* result) {
   if (result) {
+    delete[] result->headerData;
     delete result;
   }
 }
@@ -72,7 +73,7 @@ ShaderModule::ShaderModule(const Context* ctx,
 }
 
 ShaderModule::~ShaderModule() {
-  vkDestroyShaderModule(_context->device(), _vkShaderModule, nullptr);
+  _context->vk().vkDestroyShaderModule(_context->device(), _vkShaderModule, nullptr);
 }
 
 static constexpr uint32_t MAX_RESOURCES_COUNT = 1000;
@@ -120,8 +121,8 @@ std::vector<char> ShaderModule::glslToSpirV(const std::vector<char>& data,
   const char* glslCStr = data.data();
   tshader.setStrings(&glslCStr, 1);
 
-  glslang::EshTargetClientVersion clientVersion = glslang::EShTargetVulkan_1_4;
-  glslang::EShTargetLanguageVersion languageVersion = glslang::EShTargetSpv_1_6;
+  glslang::EshTargetClientVersion clientVersion = glslang::EShTargetVulkan_1_1;
+  glslang::EShTargetLanguageVersion languageVersion = glslang::EShTargetSpv_1_3;
 
   tshader.setEnvInput(glslang::EShSourceGlsl, shaderStage, glslang::EShClientVulkan, 460);
   tshader.setEnvClient(glslang::EShClientVulkan, clientVersion);
@@ -285,8 +286,8 @@ void ShaderModule::createShader(Slang::ComPtr<slang::ISession> slangSession,
       .pCode = static_cast<const uint32_t*>(spirvCode->getBufferPointer()),
   };
 
-  VK_CHECK(
-      vkCreateShaderModule(_context->device(), &createInfo, nullptr, &_vkShaderModule));
+  VK_CHECK(_context->vk().vkCreateShaderModule(_context->device(), &createInfo, nullptr,
+                                               &_vkShaderModule));
   _context->setVkObjectName(_vkShaderModule, VK_OBJECT_TYPE_SHADER_MODULE,
                             "Shader Module: " + name);
 }
@@ -299,8 +300,8 @@ void ShaderModule::createShader(const std::vector<char>& spirv,
       .pCode = reinterpret_cast<const uint32_t*>(spirv.data()),
   };
 
-  VK_CHECK(
-      vkCreateShaderModule(_context->device(), &createInfo, nullptr, &_vkShaderModule));
+  VK_CHECK(_context->vk().vkCreateShaderModule(_context->device(), &createInfo, nullptr,
+                                               &_vkShaderModule));
   _context->setVkObjectName(_vkShaderModule, VK_OBJECT_TYPE_SHADER_MODULE,
                             "Shader Module: " + name);
 }

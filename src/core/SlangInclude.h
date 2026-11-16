@@ -3,7 +3,7 @@
 // This header safely includes slang headers by handling X11 macro conflicts
 
 // We need to include Vulkan/X11 headers first to establish the macros
-#include "vk_mem_alloc.h"
+#include "Allocator.h"
 
 // Then undefine the conflicting X11 macros that interfere with slang
 #ifdef None

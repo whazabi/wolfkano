@@ -12,7 +12,7 @@ set(HYDRA_SOURCES
     SceneIndex.cpp
     Session.cpp
     SurfacePrims.cpp
-    SurfaceRenderer.cpp
+    EngineAdapter.cpp
 )
 
 set(HYDRA_HEADERS
@@ -27,8 +27,7 @@ set(HYDRA_HEADERS
     SceneIndex.h
     Session.h
     SurfacePrims.h
-    SurfaceRenderer.h
-    TextureLoadQueue.h
+    EngineAdapter.h
 )
 
 add_library(${PROJECT_NAME} SHARED ${HYDRA_SOURCES} ${HYDRA_HEADERS})
@@ -47,6 +46,8 @@ target_link_libraries(${PROJECT_NAME}
         hdsi
         hgi
         hgiInterop
+        hgiVulkan
+        whazabi_engine
         hio
         work
         Threads::Threads
@@ -107,4 +108,25 @@ if(UNIX AND NOT APPLE)
     set_target_properties(${PROJECT_NAME} PROPERTIES
         INSTALL_RPATH "$ORIGIN/../../../lib"
     )
+endif()
+
+add_custom_target(hdWolfiShaderResources
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_SOURCE_DIR}/src/engine/shaders"
+        "${_HD_WOLFI_BUILD_BUNDLE}/resources/engine-shaders")
+install(DIRECTORY "${CMAKE_SOURCE_DIR}/src/engine/shaders/"
+    DESTINATION plugin/usd/hdWolfi/resources/engine-shaders COMPONENT HdWolfiPlugin)
+
+# Static engine/core code still references the optional Slang compiler API.
+# Bundle the imported runtime so an installed plugin has no build-tree dependency.
+install(IMPORTED_RUNTIME_ARTIFACTS slang::slang
+    LIBRARY DESTINATION lib COMPONENT HdWolfiPlugin
+    RUNTIME DESTINATION bin COMPONENT HdWolfiPlugin)
+
+add_dependencies(hdWolfi hdWolfiShaderResources)
+
+if(UNIX AND NOT APPLE)
+    # Do not export engine or third-party static-library implementations into a
+    # host's symbol namespace (VMA, image codecs, glslang and Vulkan dispatch).
+    target_link_options(hdWolfi PRIVATE "LINKER:--exclude-libs,ALL")
 endif()

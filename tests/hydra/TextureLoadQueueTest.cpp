@@ -2,13 +2,13 @@
 #include <iostream>
 #include <stdexcept>
 
-#include "hydra/TextureLoadQueue.h"
+#include "engine/TextureLoadQueue.h"
 
 int main() {
   const auto mainThread = std::this_thread::get_id();
   std::atomic<bool> wrongThread = false;
   std::vector<int> seen(24);
-  auto stats = HdWolfiDetail::RunTextureLoadQueue(
+  auto stats = whzengine::detail::RunTextureLoadQueue(
       24, 8, 6, [](size_t) { return size_t(2); },
       [&](size_t i) {
         if (std::this_thread::get_id() == mainThread) wrongThread = true;
@@ -23,12 +23,12 @@ int main() {
   if (wrongThread || stats.peakWorkingBytes > 6) return 1;
   for (int n : seen)
     if (n != 1) return 1;
-  stats = HdWolfiDetail::RunTextureLoadQueue(
+  stats = whzengine::detail::RunTextureLoadQueue(
       10, 4, 6, [](size_t i) { return size_t(i == 0 ? 10 : 2); },
       [](size_t i) { return i; }, [](size_t, size_t) {});
   if (stats.peakWorkingBytes != 10) return 1;
   int serial = 0;
-  HdWolfiDetail::RunTextureLoadQueue(
+  whzengine::detail::RunTextureLoadQueue(
       5, 0, 1, [](size_t) { return size_t(1); },
       [&](size_t i) {
         if (std::this_thread::get_id() != mainThread) wrongThread = true;
@@ -38,7 +38,7 @@ int main() {
   if (serial != 5 || wrongThread) return 1;
   bool workerError = false, consumerError = false;
   try {
-    HdWolfiDetail::RunTextureLoadQueue(
+    whzengine::detail::RunTextureLoadQueue(
         20, 8, 2, [](size_t) { return size_t(1); },
         [](size_t i) {
           if (i == 3) throw std::runtime_error("decode");
@@ -49,7 +49,7 @@ int main() {
     workerError = true;
   }
   try {
-    HdWolfiDetail::RunTextureLoadQueue(
+    whzengine::detail::RunTextureLoadQueue(
         20, 8, 1, [](size_t) { return size_t(1); }, [](size_t i) { return i; },
         [](size_t, size_t) { throw std::runtime_error("upload"); });
   } catch (const std::runtime_error&) {

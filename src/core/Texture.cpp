@@ -1,8 +1,8 @@
 #include "Texture.h"
 
+#include "Allocator.h"
 #include "Context.h"
 #include "Utils.h"
-#include "vk_mem_alloc.h"
 
 namespace whzcore {
 
@@ -53,7 +53,7 @@ Texture::Texture(const Context& ctx, VkImageType type, VkFormat format,
   };
 
   const VmaAllocationCreateInfo allocCreateInfo = {
-      .flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT,
+      .flags = 0,
       .usage = memoryFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
                    ? VMA_MEMORY_USAGE_AUTO_PREFER_HOST
                    : VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
@@ -100,10 +100,10 @@ Texture::Texture(const Context& ctx, VkDevice dev, VkImage img, VkFormat format,
 
 Texture::~Texture() {
   for (const auto& imageView : _imageViewFramebuffers) {
-    vkDestroyImageView(_context.device(), imageView.second, nullptr);
+    _context.vk().vkDestroyImageView(_context.device(), imageView.second, nullptr);
   }
 
-  vkDestroyImageView(_context.device(), _imageView, nullptr);
+  _context.vk().vkDestroyImageView(_context.device(), _imageView, nullptr);
 
   if (_ownVkImage) {
     vmaDestroyImage(_vmaAllocator, _image, _vmaAllocation);
@@ -168,8 +168,8 @@ void Texture::uploadOnly(VkCommandBuffer cmdBuffer, const Buffer* stagingBuffer,
       .imageExtent = _extents,
   };
 
-  vkCmdCopyBufferToImage(cmdBuffer, stagingBuffer->vkBuffer(), _image,
-                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bufCopy);
+  _context.vk().vkCmdCopyBufferToImage(cmdBuffer, stagingBuffer->vkBuffer(), _image,
+                                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bufCopy);
   _context.endDebugUtilsLabel(cmdBuffer);
 }
 
@@ -193,7 +193,7 @@ void Texture::addReleaseBarrier(VkCommandBuffer cmdBuffer, uint32_t srcQueueFamI
       .pImageMemoryBarriers = &releaseBarrier,
   };
 
-  vkCmdPipelineBarrier2(cmdBuffer, &depInfo);
+  _context.vk().vkCmdPipelineBarrier2(cmdBuffer, &depInfo);
 }
 
 void Texture::addAcquireBarrier(VkCommandBuffer cmdBuffer, uint32_t srcQueueFamIdx,
@@ -214,7 +214,7 @@ void Texture::addAcquireBarrier(VkCommandBuffer cmdBuffer, uint32_t srcQueueFamI
       .pImageMemoryBarriers = &acquireBarrier,
   };
 
-  vkCmdPipelineBarrier2(cmdBuffer, &depInfo);
+  _context.vk().vkCmdPipelineBarrier2(cmdBuffer, &depInfo);
 }
 
 void Texture::transitionImageLayout(VkCommandBuffer cmdBuffer, VkImageLayout newLayout) {
@@ -357,8 +357,8 @@ void Texture::transitionImageLayout(VkCommandBuffer cmdBuffer, VkImageLayout new
           },
   };
 
-  vkCmdPipelineBarrier(cmdBuffer, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1,
-                       &barrier);
+  _context.vk().vkCmdPipelineBarrier(cmdBuffer, srcStage, dstStage, 0, 0, nullptr, 0,
+                                     nullptr, 1, &barrier);
 
   _layout = newLayout;
 }
@@ -422,9 +422,9 @@ void Texture::generateMips(VkCommandBuffer cmdBuffer) {
 
   for (uint32_t i = 1; i <= _mipLevels; ++i) {
     barrier.subresourceRange.baseMipLevel = i - 1;
-    vkCmdPipelineBarrier(cmdBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
-                         &barrier);
+    _context.vk().vkCmdPipelineBarrier(cmdBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                       VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                                       nullptr, 1, &barrier);
 
     if (i == _mipLevels) {
       break;
@@ -470,8 +470,9 @@ void Texture::generateMips(VkCommandBuffer cmdBuffer) {
                        }},
     };
 
-    vkCmdBlitImage(cmdBuffer, _image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, _image,
-                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+    _context.vk().vkCmdBlitImage(cmdBuffer, _image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                 _image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit,
+                                 VK_FILTER_LINEAR);
 
     mipWidth = newMipWidth;
     mipHeight = newMipHeight;
@@ -494,9 +495,9 @@ void Texture::generateMips(VkCommandBuffer cmdBuffer) {
           .layerCount = 1,
       }};
 
-  vkCmdPipelineBarrier(cmdBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr,
-                       1, &finalBarrier);
+  _context.vk().vkCmdPipelineBarrier(cmdBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr,
+                                     0, nullptr, 1, &finalBarrier);
 
   _layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   _context.endDebugUtilsLabel(cmdBuffer);
@@ -535,8 +536,8 @@ std::vector<std::shared_ptr<VkImageView>> Texture::generateViewForMips() {
 
     output.push_back(std::make_shared<VkImageView>(VK_NULL_HANDLE));
 
-    VK_CHECK(
-        vkCreateImageView(_context.device(), &viewInfo, nullptr, output.back().get()));
+    VK_CHECK(_context.vk().vkCreateImageView(_context.device(), &viewInfo, nullptr,
+                                             output.back().get()));
     _context.setVkObjectName(_imageView, VK_OBJECT_TYPE_IMAGE_VIEW, "Image view per mip");
   }
 
@@ -573,7 +574,8 @@ VkImageView Texture::createImageView(const Context& ctx, VkImageViewType viewTyp
   };
 
   VkImageView imageView = VK_NULL_HANDLE;
-  VK_CHECK(vkCreateImageView(_context.device(), &viewInfo, nullptr, &imageView));
+  VK_CHECK(
+      _context.vk().vkCreateImageView(_context.device(), &viewInfo, nullptr, &imageView));
   ctx.setVkObjectName(imageView, VK_OBJECT_TYPE_IMAGE_VIEW, "Image view: " + name);
 
   return imageView;

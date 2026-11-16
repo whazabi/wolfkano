@@ -174,3 +174,152 @@ resource updates and the performance-plan optimizations remain outstanding.
 The rebuilt plugin is in the build-tree bundle; the system installation has not
 been replaced by this change. Use the component-install command above after
 reviewing the supported feature subset.
+
+## Performance-plan implementation — 2026-11-15
+
+Implemented immutable shared mesh/curve geometry and subset indices, independent
+mesh/material/subset/light revisions, cached instance expansion, local-space
+surface vertices with model/normal parameters, incremental per-mesh resources,
+and one shared light buffer. Removed redundant untextured mesh uploads and the
+per-frame vertex-scanning sort. Both integer IDs now share one MRT geometry/depth
+pass. Pipeline binding and visibility traversal are shared at pass/frame scope;
+intermediate submissions no longer wait on the CPU. One final wait preserves
+host/readback readiness. Explicit priming clears color, depth and both IDs.
+
+Prim replacement testing exposed a lifetime issue: a new object could register
+before the old object's destructor removed the same path. Session registration
+tokens now prevent the old object from removing its replacement. This applies to
+all renderer-owned primitive classes and retains stable mesh IDs through resync.
+
+Both Debug (`usdview/wolfi-build`) and RelWithDebInfo (`usdview/wolfi-perf`)
+built successfully and passed all four CTest tests with no skips. GPU assertions
+ran on the host Vulkan device. Added/extended coverage includes concurrent
+snapshots and old-snapshot lifetime, camera/transform/selection/visibility/settings
+changes without vertex uploads, a single changed geometry upload, instance
+transform/mask changes and positive instance IDs, nearest-surface color/ID
+ordering, replacement ownership, curve buffer retention, resize/picking and full
+empty-scene depth/ID clears. Real USD material/light/texture edits and viewport
+presentation/resize tests also passed, including upload-count assertions.
+
+The optimized target uses `-O2 -g -DNDEBUG` while retaining the same host USD
+libraries. Linux imported-config mapping is `DEBUG;RELEASE;` (including the empty
+configuration fallback for configuration-independent targets). `ldd` with the
+host runtime environment resolved USD to `/opt/openusd/26.08/lib`.
+
+Controlled textured Bistro benchmark: 1,296 meshes, 132 materials, 597×540,
+camera light disabled, constant dome intensity 0.8, three stationary then three
+one-degree camera-tumble samples. The pre-change material-enabled Debug plugin
+measured 10,721.9 ms moving median. The optimized Debug candidate measured
+20.0 ms; final RelWithDebInfo measured 17.9 ms (19.2 / 17.9 / 12.5 ms samples).
+Camera motion caused no vertex, material parameter or descriptor binding rebuilds
+(counters remained 1,591 each). Final snapshot/sync/draw CPU durations were
+0.233 / 0.0007 / 8.34 ms; draw includes the final wait. Startup to callback took
+60.5 seconds separately. Initial stationary samples include settling outliers;
+these short wall-clock samples are not GPU timestamps or a sustained FPS promise.
+The final captured viewport was visually inspected.
+
+Raw results and caveats are retained in
+`tests/hydra/resources/performance-results-2026-11-15.json`, with a reproducible
+`UsdviewPerformanceTest.py`. Later sections record completed loading work;
+texture budgeting and indirect draw batching remain future opportunities. Existing
+material, lighting and postprocessing feature limits remain unchanged.
+
+The system plugin has not been replaced. To install the validated optimized
+bundle from the repository root:
+
+```sh
+sudo cmake --install build-hydra-2608/usdview/wolfi-perf \
+  --prefix /opt/openusd/26.08 --config RelWithDebInfo --component HdWolfiPlugin
+```
+
+
+## Texture-loading diagnosis and fix — 2026-11-15
+
+Instrumented optimized WOLFI startup and compared Storm through the same USD
+26.08 Vulkan runtime and Bistro stage. Baseline startup was 60,440 ms: image
+read/decode summed 35,998 ms, conversion/preparation 12,107 ms and GPU texture
+creation/upload 3,535 ms. The serial loader also converted every byte image to
+float RGBA and back. Storm's texture registry uses parallel loading and its
+image conversion path avoids this unnecessary round trip.
+
+Added direct byte reads/expansion and bounded four-request parallel CPU decoding
+through OpenUSD Work, with resolver context propagation. Hgi creation/upload and
+cache changes stay on the main thread. Full-resolution/HDR data and the validated
+bounded staging behavior are retained; no legacy delegate implementation was
+introduced. Cache hits and unbound materials do not trigger decode work.
+
+New startup was 26,305 ms versus Storm's 23,621 ms. Elapsed parallel decode batches
+were 14,229 ms, summed conversion 1,310 ms and creation/upload 3,576 ms. Summed
+parallel read tasks were 40,708 ms and overlap; they are not elapsed startup time.
+Both WOLFI runs uploaded exactly 5,503,109,212 bytes in 409 cache entries. These
+are single runs with uncontrolled OS/driver caches, not cold-cache benchmarks.
+Raw results and `UsdviewLoadingTest.py` are retained under tests/hydra.
+
+All four native CTest tests passed in both Debug and RelWithDebInfo without
+skips. The real USD surface
+regression passed with additional RGB, grayscale, gray/alpha and HDR assets,
+including an HDR-above-one assertion and alpha cutouts, as well as live edits,
+material subsets, light attenuation and resource-retention checks. The optimized
+bundle is rebuilt; installing it into the system runtime remains a separate step
+using the component-install command above.
+
+
+## Overlapped texture loading — 2026-11-15
+
+The four-request loader synchronized after each batch and stopped decoding while
+main-thread Hgi uploads ran. Replaced that barrier with a bounded completion
+queue: up to eight CPU decoders, capped by the host Work limit minus the calling
+thread, overlap with main-thread uploads. A host limit of one retains serial
+operation. Header-based reservations estimate output plus native/decompress
+scratch and cover active decodes and completed results until upload finishes.
+The budget is 512 MiB, with a single oversized request allowed to run alone;
+it is not a bound on process RSS, plugin scratch or persistent GPU textures.
+Resolver contexts and Python GIL release are preserved. Worker and consumer
+exceptions cancel waiting workers and join every thread before unwinding.
+
+Final optimized Bistro startup was **13,811 ms**, compared with 26,305 ms for
+the batch loader and the earlier Storm measurement of 23,621 ms. The texture
+pipeline took 5,808 ms, including 4,116 ms of main-thread creation/upload that
+overlapped decoding. Eight workers reached 503,654,484 estimated working bytes
+(480 MiB). All 409 cache entries and 5,503,109,212 uploaded bytes were retained.
+Raw measurements are appended as `wolfi_pipelined` in the loading-results JSON;
+OS/driver caches remain uncontrolled, so these are local single-run comparisons.
+Storm's load-then-commit sequence can show a burst of GPU allocation; that graph
+is not a substitute for measuring startup through the first rendered frame.
+
+All five native CTest tests passed in Debug and RelWithDebInfo without skips.
+The new CPU queue test checks bounded reservations, oversized requests, calling-
+thread commits, serial execution, decode exceptions and consumer exceptions.
+The real usdview surface regression passed in normal and `--numThreads 1` modes,
+including RGB/RGBA/gray/gray-alpha/HDR loading, alpha cutouts, authored material
+and light edits, face subsets and resource retention. Both workspace bundles
+are rebuilt; the system installation has not been replaced.
+
+
+## Shared deferred engine acceptance — 2026-11-16
+
+Completed the shared deferred engine integration.
+Hydra and the standalone deferred example use the same engine renderer and
+passes. The bridge borrows the host Vulkan device/queue and Hgi-owned outputs;
+completion ownership protects descriptors, samplers, query pools and image/buffer
+resources. VMA public and C++ implementation symbols are local to the plugin,
+and static engine/dependency symbols are excluded from its exported namespace.
+The native engine regression requires no USD/Hgi/Hydra APIs and verifies actual
+shadowing, selective material updates, geometry sharing and destruction before
+submission, in addition to render/clear/picking/effect behavior.
+
+All six CTest tests pass in Debug and optimized builds without skips. The engine
+`--validate` run enables GPU-assisted and synchronization validation and reports
+no validation errors or synchronization hazards (the layer emits internal
+feature-adjustment warnings). Real usdview material/HDR/cutout, effect settings,
+presentation/resize and single-thread regressions pass. A component install into
+`/tmp/wolfi-engine-install` passes the effect regression with cwd `/tmp`, loading
+packaged shaders and runtime. `/opt/openusd/26.08` is unchanged.
+
+Three fresh alternating baseline/final Bistro runs use the same runtime, stage,
+viewport and dome lighting. Median startup is 14.39 → 12.15 s; moving viewport
+updates are 18.72 → 13.19 ms. These are UI wall-clock durations, with GPU
+pass timestamps reported separately. Texture bytes/count and full resolution are
+unchanged; cache/power state is uncontrolled. Both acceptance thresholds pass.
+See [raw results](../../tests/hydra/resources/engine-integration-results-2026-11-16.json)
+and [acceptance logs](../../tests/hydra/resources/engine-integration-validation-2026-11-16.txt).

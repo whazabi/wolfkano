@@ -3,8 +3,9 @@
 WOLFI implements OpenUSD 26.08's native Hydra 2.0 `HdRenderer` interface.
 Scene-index notices populate a renderer-owned session through batching and prim
 observers. The renderer uses an application-owned Vulkan Hgi, which must outlive
-it. It does not use the renderer's `core` Vulkan wrappers or render-delegate
-emulation. `HdLegacyRenderControlInterface` supplies the transitional task/AOV,
+it. The plugin adapts scene data and host tasks to `whzengine::Renderer`; the
+engine borrows that device through `whzcore::Context` and owns all scene-rendering
+resources and passes. No render-delegate implementation is involved. `HdLegacyRenderControlInterface` supplies the transitional task/AOV,
 settings, convergence, and picking interface.
 
 Implemented primitives include meshes, cameras, render settings, instancers,
@@ -164,19 +165,26 @@ the renderer is destroyed; an asset budget/eviction policy remains future work.
 
 ## Performance build and verification
 
-See [the performance plan](../../performance-plan.md) for the implementation and
+See [the validation record](VALIDATION-2608.md) for the implementation and
 raw timing records. Geometry is immutable and shared by snapshots. Mesh state,
 material/subset changes and shared lighting update their own GPU resources;
 local-space vertex buffers survive camera, transform and visibility changes.
-Both integer ID outputs share one MRT depth pass, followed by the color pass and
-optional curves. Color/depth/ID targets are primed explicitly and rendering waits
-for completion once at the end. Opaque/cutout geometry needs no CPU depth sort.
+Deferred geometry writes the G-buffer, depth and both integer IDs together,
+including material cutouts. Engine lighting resolves the G-buffer into the host
+color target; engine curves preserve scene depth. GPU frustum culling uses
+fixed-count indirect draws. Two completion-protected frame slots avoid waiting
+at the end of every render. Opaque/cutout geometry needs no CPU depth sort.
 
 Render stats expose cumulative `wolfiSurfaceVertexUploads`,
 `wolfiSurfaceParameterUploads`, `wolfiLightingUploads`, `wolfiBindingUpdates` and
 `wolfiCurveVertexUploads`, plus the last `wolfiSnapshotMs`, `wolfiResourceSyncMs`
-and `wolfiDrawMs` CPU durations. The draw duration includes submission/waiting;
-it is not a GPU timestamp measurement.
+and `wolfiDrawMs` CPU durations. The draw duration includes submission and any frame-slot wait;
+it is not a GPU timestamp measurement. On queues supporting timestamps, the engine
+also exposes `wolfiGeometryGpuMs`, `wolfiLightingGpuMs`, `wolfiCullingGpuMs`,
+`wolfiSsaoGpuMs`, `wolfiShadowGpuMs` and `wolfiCurvesGpuMs`. These are GPU timings
+from a completed frame slot. `wolfiEngineAllocationBytes` covers the engine VMA
+allocator (not host AOVs or driver allocations); `wolfiGbufferBytes` covers the
+internal G-buffer images across both slots.
 
 The validated optimized build is `build-hydra-2608/usdview/wolfi-perf`. To recreate
 it against the existing Python-enabled runtime and dependency tree on Linux:
@@ -217,11 +225,12 @@ Texture reads/decompression use a bounded producer/consumer queue with up to
 8 CPU workers, capped by the host's OpenUSD Work concurrency limit minus the
 calling thread. A limit of one uses the serial path. Workers bind the host's
 asset resolver context; the Python GIL is released while the pipeline runs.
-Completed images upload immediately on the calling Hgi thread while workers
+Completed images upload immediately on the calling host thread while workers
 continue decoding. This removes the former barrier between each four-image
 batch and its uploads. GPU resource creation, submission and cache mutation stay
-on the calling thread, as required by Hgi. Per-image submissions/collection retain
-the validated staging-memory behavior.
+on the calling thread, using the host's tracked command queue. Per-image completed submissions bound
+staging memory. Scheduling/cache/upload ownership lives in the engine; Hydra
+supplies Hio decoding with the asset resolver context.
 
 Header inspection estimates decoded output plus native/decompress scratch.
 Reservations cover active decodes and queued results until upload completes,
@@ -261,3 +270,46 @@ renderer and checks the estimated memory bound. Raw results are in
 main-thread consumption, serial mode and exception cancellation/join. The
 real-stage surface regression checks RGB/RGBA, gray/gray-alpha expansion and
 HDR values above one, alongside texture edits and the previous rendering checks.
+
+
+## Shared deferred engine integration
+
+The completion record is in
+[the shared deferred engine acceptance section](VALIDATION-2608.md#shared-deferred-engine-acceptance--2026-11-16).
+Both WOLFI and the standalone `Deferred` example use the same engine facade,
+material evaluation and deferred passes. WOLFI no longer defines geometry
+shaders, graphics pipelines, lighting formulas or GPU texture caches.
+
+The adapter translates versioned scene snapshots into engine-neutral records.
+Geometry spans retain immutable source owners without copying mesh arrays.
+Camera/light changes retain geometry resources; geometry sharing also survives
+instances. Texture/UV-layout changes rebuild only the affected resources. Picking
+is an engine geometry query; the adapter maps returned identities to Hydra hits.
+
+The graphics bridge borrows the host instance/device/queue, obtains recording
+command buffers from HgiVulkan, hands borrowed output images to the engine, and
+reconciles final layouts before presentation/readback. Completion tokens retain
+passes, descriptors, samplers, buffers, frame targets and timestamp pools even
+if the engine renderer is destroyed before submission. The engine never owns
+or destroys the host device. Its allocator and device dispatch tables are local
+to the borrowed context. GPU operations remain on the host thread.
+
+Settings are exposed through the existing renderer settings interface:
+
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| `wolfi:enableCulling` | true | GPU frustum culling; disabled draws remain zero-instance commands |
+| `wolfi:enableSSAO` | false | Engine screen-space ambient occlusion |
+| `wolfi:enableShadows` | false | One 1024-square shadow map for the first eligible directional/spot light |
+
+Other lights remain unshadowed. Area lights and domes retain their existing basic
+approximations; this migration does not add point-light cube shadows, full area
+integration or transparent blending. OpenGL/Metal Hgi hosts remain unsupported;
+usdview's OpenGL viewport continues to display Vulkan output via HgiInterop.
+
+Engine shaders are installed beside the plugin in `resources/engine-shaders`.
+The install component includes the Slang runtime referenced by the linked core.
+It does not require shader files beside the usdview executable. The native
+`WhazabiEngineRendererTest` uses no USD/Hgi/Hydra APIs and covers rendering,
+shared geometry, visible shadowing, effect toggles, picking and resource lifetime.
+`UsdviewEngineEffectsTest.py` exercises settings through an actual Hydra host.

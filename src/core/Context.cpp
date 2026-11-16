@@ -14,10 +14,12 @@
 #include <glm/glm.hpp>
 #include <iostream>
 #include <iterator>
-#include <string>
+#include <mutex>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
+#include "Allocator.h"
 #include "CommandQueueManager.h"
 #include "FrameBuffer.h"
 #include "Pipeline.h"
@@ -26,11 +28,13 @@
 #include "ShaderModule.h"
 #include "Texture.h"
 #include "Utils.h"
-#include "vk_mem_alloc.h"
 
 constexpr bool DEBUG_SHADER_PRINTF_CALLBACK = false;
 
 namespace whzcore {
+namespace {
+std::mutex loaderMutex;
+}
 
 VkPhysicalDeviceFeatures Context::_physicalDeviceFeatures = {
     .independentBlend = VK_TRUE,
@@ -82,6 +86,7 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
                  const std::vector<std::string>& requestedDeviceExts,
                  VkQueueFlags requestedQueueTypes, const std::string& name,
                  void* nativeDisplay) {
+  std::lock_guard loaderLock(loaderMutex);
   VK_CHECK(volkInitialize());
 
   _enabledLayers = utils::filterExtensions(enumerateInstanceLayers(), requestedLayers);
@@ -150,6 +155,9 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
   };
 #endif
 
+  if (!requestedLayers.empty())
+    validationFeaturesEnabled.push_back(
+        VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT);
   const VkValidationFeaturesEXT features = {
       .sType = VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT,
 #if defined(VK_EXT_layer_settings)
@@ -327,7 +335,11 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
   }
 
   // Initialize device
-  volkLoadDevice(_device);
+  volkLoadInstanceTable(&_instanceDispatch, _instance);
+  volkLoadDeviceTable(&_deviceDispatch, _device);
+  _graphicsQueueFamily = _physicalDevice.graphicsFamilyIndex().value();
+  _apiVersion = _applicationInfo.apiVersion;
+  _enabledFeatures = _physicalDeviceFeatures;
 
   // Create the allocator
   createMemoryAllocator();
@@ -364,15 +376,37 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
   }
 }
 
+Context::Context(const VulkanDeviceBinding& b)
+    : _ownsDevice(false),
+      _graphicsQueueFamily(b.graphicsQueueFamily),
+      _apiVersion(b.apiVersion),
+      _enabledFeatures(b.enabledFeatures),
+      _instance(b.instance),
+      _device(b.device),
+      _gfxQueues{b.graphicsQueue},
+      _compQueues{b.graphicsQueue},
+      _transferQueues{b.graphicsQueue} {
+  if (!b.instance || !b.physicalDevice || !b.device || !b.graphicsQueue)
+    throw std::invalid_argument("Borrowed Vulkan context requires valid host handles");
+  // Volk loads into per-context tables; never replace global device functions.
+  std::lock_guard loaderLock(loaderMutex);
+  VK_CHECK(volkInitialize());
+  volkLoadInstanceTable(&_instanceDispatch, _instance);
+  volkLoadDeviceTable(&_deviceDispatch, _device);
+  _physicalDevice =
+      PhysicalDevice(b.physicalDevice, b.graphicsQueueFamily, _instanceDispatch);
+  createMemoryAllocator();
+}
+
 Context::~Context() {
-  vkDeviceWaitIdle(_device);
+  if (_ownsDevice) _deviceDispatch.vkDeviceWaitIdle(_device);
   _swapchain.reset();
-  vmaDestroyAllocator(_allocator);
-  vkDestroyDevice(_device, nullptr);
-  if (_surface != VK_NULL_HANDLE) {
-    vkDestroySurfaceKHR(_instance, _surface, nullptr);
+  if (_allocator) vmaDestroyAllocator(_allocator);
+  if (_ownsDevice) {
+    _deviceDispatch.vkDestroyDevice(_device, nullptr);
+    if (_surface) _instanceDispatch.vkDestroySurfaceKHR(_instance, _surface, nullptr);
+    _instanceDispatch.vkDestroyInstance(_instance, nullptr);
   }
-  vkDestroyInstance(_instance, nullptr);
 }
 
 void Context::enableDefaultFeatures() {
@@ -481,19 +515,20 @@ std::shared_ptr<Buffer> Context::createReadbackBuffer(size_t size,
   const VkMemoryPropertyFlags cpuReadableMemoryFlags =
       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
 
-  return std::make_shared<Buffer>(this, memoryAllocator(),
-                                  VkBufferCreateInfo{
-                                      .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-                                      .size = size,
-                                      .usage = flags,
-                                      .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-                                  },
-                                  VmaAllocationCreateInfo{
-                                      .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT,
-                                      .usage = VMA_MEMORY_USAGE_GPU_TO_CPU,
-                                      .requiredFlags = cpuReadableMemoryFlags,
-                                  },
-                                  name);
+  return std::make_shared<Buffer>(
+      this, memoryAllocator(),
+      VkBufferCreateInfo{
+          .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+          .size = size,
+          .usage = flags,
+          .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+      },
+      VmaAllocationCreateInfo{
+          .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT,
+          .usage = VMA_MEMORY_USAGE_GPU_TO_CPU,
+          .requiredFlags = cpuReadableMemoryFlags,
+      },
+      name);
 }
 
 std::shared_ptr<Buffer> Context::createStagingBuffer(VkDeviceSize size,
@@ -592,68 +627,68 @@ void Context::beginDebugUtilsLabel(VkCommandBuffer cmdBuffer, const std::string&
       .pLabelName = name.c_str(),
   };
   memcpy(utilsLabelInfo.color, &color[0], sizeof(float) * 4);
-  vkCmdBeginDebugUtilsLabelEXT(cmdBuffer, &utilsLabelInfo);
+  if (_deviceDispatch.vkCmdBeginDebugUtilsLabelEXT)
+    _deviceDispatch.vkCmdBeginDebugUtilsLabelEXT(cmdBuffer, &utilsLabelInfo);
 
 #endif
 }
 
 void Context::endDebugUtilsLabel(VkCommandBuffer cmdBuffer) const {
 #if defined(VK_EXT_debug_utils) && defined(_WIN32)
-  vkCmdEndDebugUtilsLabelEXT(cmdBuffer);
+  if (_deviceDispatch.vkCmdEndDebugUtilsLabelEXT)
+    _deviceDispatch.vkCmdEndDebugUtilsLabelEXT(cmdBuffer);
 #endif
 }
 
 void Context::createMemoryAllocator() {
-  const VmaVulkanFunctions vulkanFunctions = {
-      .vkGetInstanceProcAddr = vkGetInstanceProcAddr,
-      .vkGetDeviceProcAddr = vkGetDeviceProcAddr,
-      .vkGetPhysicalDeviceProperties = vkGetPhysicalDeviceProperties,
-      .vkGetPhysicalDeviceMemoryProperties = vkGetPhysicalDeviceMemoryProperties,
-      .vkAllocateMemory = vkAllocateMemory,
-      .vkFreeMemory = vkFreeMemory,
-      .vkMapMemory = vkMapMemory,
-      .vkUnmapMemory = vkUnmapMemory,
-      .vkFlushMappedMemoryRanges = vkFlushMappedMemoryRanges,
-      .vkInvalidateMappedMemoryRanges = vkInvalidateMappedMemoryRanges,
-      .vkBindBufferMemory = vkBindBufferMemory,
-      .vkBindImageMemory = vkBindImageMemory,
-      .vkGetBufferMemoryRequirements = vkGetBufferMemoryRequirements,
-      .vkGetImageMemoryRequirements = vkGetImageMemoryRequirements,
-      .vkCreateBuffer = vkCreateBuffer,
-      .vkDestroyBuffer = vkDestroyBuffer,
-      .vkCreateImage = vkCreateImage,
-      .vkDestroyImage = vkDestroyImage,
-      .vkCmdCopyBuffer = vkCmdCopyBuffer,
-#if VMA_VULKAN_VERSION >= 1001000
-      .vkGetBufferMemoryRequirements2KHR = vkGetBufferMemoryRequirements2,
-      .vkGetImageMemoryRequirements2KHR = vkGetImageMemoryRequirements2,
-      .vkBindBufferMemory2KHR = vkBindBufferMemory2,
-      .vkBindImageMemory2KHR = vkBindImageMemory2,
-      .vkGetPhysicalDeviceMemoryProperties2KHR = vkGetPhysicalDeviceMemoryProperties2,
-#endif
+  VmaVulkanFunctions functions{};
+  functions.vkGetInstanceProcAddr = vkGetInstanceProcAddr;
+  functions.vkGetDeviceProcAddr = _instanceDispatch.vkGetDeviceProcAddr;
+  functions.vkGetPhysicalDeviceProperties =
+      _instanceDispatch.vkGetPhysicalDeviceProperties;
+  functions.vkGetPhysicalDeviceMemoryProperties =
+      _instanceDispatch.vkGetPhysicalDeviceMemoryProperties;
+#define DEVICE_FUNCTION(name) functions.name = _deviceDispatch.name
+  DEVICE_FUNCTION(vkAllocateMemory);
+  DEVICE_FUNCTION(vkFreeMemory);
+  DEVICE_FUNCTION(vkMapMemory);
+  DEVICE_FUNCTION(vkUnmapMemory);
+  DEVICE_FUNCTION(vkFlushMappedMemoryRanges);
+  DEVICE_FUNCTION(vkInvalidateMappedMemoryRanges);
+  DEVICE_FUNCTION(vkBindBufferMemory);
+  DEVICE_FUNCTION(vkBindImageMemory);
+  DEVICE_FUNCTION(vkGetBufferMemoryRequirements);
+  DEVICE_FUNCTION(vkGetImageMemoryRequirements);
+  DEVICE_FUNCTION(vkCreateBuffer);
+  DEVICE_FUNCTION(vkDestroyBuffer);
+  DEVICE_FUNCTION(vkCreateImage);
+  DEVICE_FUNCTION(vkDestroyImage);
+  DEVICE_FUNCTION(vkCmdCopyBuffer);
+#undef DEVICE_FUNCTION
+  functions.vkGetBufferMemoryRequirements2KHR =
+      _deviceDispatch.vkGetBufferMemoryRequirements2;
+  functions.vkGetImageMemoryRequirements2KHR =
+      _deviceDispatch.vkGetImageMemoryRequirements2;
+  functions.vkBindBufferMemory2KHR = _deviceDispatch.vkBindBufferMemory2;
+  functions.vkBindImageMemory2KHR = _deviceDispatch.vkBindImageMemory2;
+  functions.vkGetPhysicalDeviceMemoryProperties2KHR =
+      _instanceDispatch.vkGetPhysicalDeviceMemoryProperties2;
+  VmaAllocatorCreateInfo info{};
+  info.physicalDevice = _physicalDevice.vkPhysicalDevice();
+  info.device = _device;
+  info.instance = _instance;
+  // Avoid assuming optional maintenance4 features on an application-created device.
+  info.vulkanApiVersion = std::min(_apiVersion, uint32_t(VK_API_VERSION_1_2));
 #if VMA_VULKAN_VERSION >= 1003000
-      .vkGetDeviceBufferMemoryRequirements = vkGetDeviceBufferMemoryRequirements,
-      .vkGetDeviceImageMemoryRequirements = vkGetDeviceImageMemoryRequirements,
+  functions.vkGetDeviceBufferMemoryRequirements =
+      _deviceDispatch.vkGetDeviceBufferMemoryRequirements;
+  functions.vkGetDeviceImageMemoryRequirements =
+      _deviceDispatch.vkGetDeviceImageMemoryRequirements;
 #endif
-  };
-
-  VmaAllocatorCreateFlags allocatorFlags = 0;
-#if defined(VK_KHR_buffer_device_address)
-  if (_enable12Features.bufferDeviceAddress == VK_TRUE) {
-    allocatorFlags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
-  }
-#endif
-
-  const VmaAllocatorCreateInfo allocatorInfo = {
-      .flags = allocatorFlags,
-      .physicalDevice = _physicalDevice.vkPhysicalDevice(),
-      .device = _device,
-      .pVulkanFunctions = &vulkanFunctions,
-      .instance = _instance,
-      .vulkanApiVersion = _applicationInfo.apiVersion,
-  };
-
-  vmaCreateAllocator(&allocatorInfo, &_allocator);
+  if (_ownsDevice && _enable12Features.bufferDeviceAddress)
+    info.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
+  info.pVulkanFunctions = &functions;
+  VK_CHECK(vmaCreateAllocator(&info, &_allocator));
 }
 
 std::vector<std::string> Context::enumerateInstanceLayers(bool print) {

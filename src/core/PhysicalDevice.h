@@ -16,6 +16,18 @@ class PhysicalDevice final {
                           const std::vector<std::string>& requestedExts,
                           bool print = false);
 
+  PhysicalDevice(VkPhysicalDevice device, uint32_t graphicsFamily,
+                 const VolkInstanceTable& dispatch)
+      : _physicalDevice(device),
+        _gfxFamIdx(graphicsFamily),
+        _computeFamIdx(graphicsFamily),
+        _transferFamIdx(graphicsFamily),
+        _gfxQueueCount(1),
+        _computeQueueCount(1),
+        _transferQueueCount(1) {
+    dispatch.vkGetPhysicalDeviceProperties2(device, &_properties);
+    dispatch.vkGetPhysicalDeviceMemoryProperties2(device, &_memProperties);
+  }
   [[nodiscard]] VkPhysicalDevice vkPhysicalDevice() const;
 
   const VkSurfaceCapabilitiesKHR& surfaceCapabilities() const {

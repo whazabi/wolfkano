@@ -11,9 +11,14 @@
 #include "engine/RingBuffer.h"
 
 namespace whzengine {
+class OffscreenPass;
 
 class CullingComputePass {
  public:
+  void initOffscreen(whzcore::Context& context, const std::string& shaderDirectory,
+                     VkFormat output = VK_FORMAT_UNDEFINED,
+                     VkFormat depth = VK_FORMAT_UNDEFINED);
+  std::shared_ptr<OffscreenPass> offscreen() const { return _offscreen; }
   struct MeshBBoxBuffer {
     glm::vec4 center;
     glm::vec4 extents;
@@ -53,6 +58,7 @@ class CullingComputePass {
   }
 
  private:
+  std::shared_ptr<OffscreenPass> _offscreen;
   whzcore::Context* _context = nullptr;
   Camera* _camera = nullptr;
 

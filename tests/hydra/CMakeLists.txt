@@ -47,3 +47,11 @@ target_include_directories(HdWolfiTextureLoadQueueTest PRIVATE ${CMAKE_SOURCE_DI
 target_link_libraries(HdWolfiTextureLoadQueueTest PRIVATE Threads::Threads)
 add_test(NAME HdWolfiTextureLoadQueueTest COMMAND HdWolfiTextureLoadQueueTest)
 set_tests_properties(HdWolfiTextureLoadQueueTest PROPERTIES LABELS "hydra;cpu" TIMEOUT 20)
+
+add_executable(WhazabiEngineRendererTest EngineRendererTest.cpp)
+target_include_directories(WhazabiEngineRendererTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(WhazabiEngineRendererTest PRIVATE whazabi_engine)
+target_compile_definitions(WhazabiEngineRendererTest PRIVATE
+    ENGINE_TEST_SHADERS="${CMAKE_SOURCE_DIR}/src/engine/shaders")
+add_test(NAME WhazabiEngineRendererTest COMMAND WhazabiEngineRendererTest)
+set_tests_properties(WhazabiEngineRendererTest PROPERTIES LABELS "engine;gpu" TIMEOUT 60)

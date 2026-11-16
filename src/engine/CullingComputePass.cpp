@@ -1,5 +1,6 @@
 #include "CullingComputePass.h"
 
+#include "OffscreenPass.h"
 #include "core/Utils.h"
 
 namespace whzengine {
@@ -181,7 +182,7 @@ void CullingComputePass::cull(VkCommandBuffer cmd, int frameId) {
 
   // Calculate work groups with proper ceiling division
   uint32_t workGroups = (pushConst.count + 255) / 256;
-  vkCmdDispatch(cmd, workGroups, 1, 1);
+  _context->vk().vkCmdDispatch(cmd, workGroups, 1, 1);
 
   _camFrustumBuffer->nextBuffer();
 }
@@ -211,9 +212,24 @@ void CullingComputePass::addBarrierForCulledBuffers(VkCommandBuffer cmd,
       },
   };
 
-  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, dstStage, 0, 0, nullptr,
-                       static_cast<uint32_t>(barriers.size()), barriers.data(), 0,
-                       nullptr);
+  _context->vk().vkCmdPipelineBarrier(
+      cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, dstStage, 0, 0, nullptr,
+      static_cast<uint32_t>(barriers.size()), barriers.data(), 0, nullptr);
 }
 
+}  // namespace whzengine
+
+namespace whzengine {
+void CullingComputePass::initOffscreen(whzcore::Context& context,
+                                       const std::string& directory, VkFormat output,
+                                       VkFormat depth) {
+  _offscreen = std::make_shared<OffscreenPass>(context);
+  using B = OffscreenPass::Binding;
+  _offscreen->InitCompute(
+      directory + "/culling.comp",
+      {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT},
+       {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT},
+       {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT},
+       {7, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT}});
+}
 }  // namespace whzengine
