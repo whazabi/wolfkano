@@ -20,8 +20,11 @@ class OffscreenPass {
   void Init(const std::string& vertex, const std::string& fragment,
             const std::vector<VkFormat>& colors, VkFormat depth,
             const std::vector<Binding>& bindings, uint32_t pushBytes = 0,
-            bool vertices = false, bool lines = false, bool load = false);
-  void InitCompute(const std::string& shader, const std::vector<Binding>& bindings);
+            bool vertices = false, bool lines = false, bool load = false,
+            const std::string& vertexEntry = "vertexMain",
+            const std::string& fragmentEntry = "fragmentMain");
+  void InitCompute(const std::string& shader, const std::vector<Binding>& bindings,
+                   uint32_t pushBytes = 0, const std::string& entry = "main");
   VkDescriptorSet Allocate();
   void Free(VkDescriptorSet set);
   void Image(VkDescriptorSet set, uint32_t binding, whzcore::Texture& image,
@@ -39,7 +42,8 @@ class OffscreenPass {
   VkRenderPass renderPass = VK_NULL_HANDLE;
 
  private:
-  void InitLayout(const std::vector<Binding>& bindings, uint32_t pushBytes);
+  void InitLayout(const std::vector<Binding>& bindings, uint32_t pushBytes,
+                  VkShaderStageFlags stages);
   VkDescriptorSetLayout descriptorLayout = VK_NULL_HANDLE;
   std::vector<VkDescriptorPool> pools;
   std::map<VkDescriptorSet, VkDescriptorPool> allocations;

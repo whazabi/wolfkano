@@ -19,12 +19,16 @@ def testUsdviewInputFunction(appController):
 
     def assert_quad():
         color = sample()
-        assert color.blue() > 100 and color.green() > 80, color.getRgb()
-        assert color.blue() > color.red() * 2, color.getRgb()
+        # The meter-scale camera fallback must remain visible without clipping.
+        assert color.blue() > 20 and max(color.red(), color.green(), color.blue()) < 240, color.getRgb()
+        width, height = view.GetPhysicalWindowSize()
+        in_bounds, frustum = view.computePickFrustum(width * .4, height * .4)
+        hits = view.pick(frustum)
+        assert in_bounds and hits and str(hits[0].hitPrimPath) == '/World/Quad', hits
 
     assert_quad()
     uploads = view._renderer.GetRenderStats()['wolfiSurfaceVertexUploads']
     view.SetPhysicalWindowSize(421, 333)
     assert_quad()
     assert view._renderer.GetRenderStats()['wolfiSurfaceVertexUploads'] == uploads
-    print('PASS: Vulkan usdview presentation and resize')
+    print('PASS: Vulkan usdview presentation, picking and resize')

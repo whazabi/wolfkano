@@ -30,6 +30,7 @@ struct SurfaceMaterial {
 struct RenderGeometry {
   std::shared_ptr<const void> owner;
   std::span<const glm::vec3> points, normals, cornerNormals;
+  std::span<const glm::vec4> tangents, cornerTangents;
   std::span<const uint32_t> indices;
   std::span<const int> triangleFaces;
   std::map<std::string, std::span<const glm::vec2>> cornerUvs;
@@ -51,7 +52,7 @@ struct RenderSubset {
 struct RenderLight {
   enum Type { Directional, Point, Dome, Spot } type = Point;
   glm::mat4 transform{1}, shadowViewProjection{1};
-  glm::vec3 color{1};
+  glm::vec3 color{1}, ambientColor{.03f, .12f, .24f};
   float intensity = 1, exposure = 0;
   float innerAngle = .523599f, outerAngle = 1.22173f;
   bool visible = true;
@@ -93,12 +94,20 @@ struct ExternalImageDesc {
 };
 struct FrameRequest {
   std::array<ExternalImageDesc, 4> outputs;  // color, depth, prim ID, instance ID
-  glm::mat4 viewProjection{1};
+  glm::mat4 view{1}, projection{1};
+  // An explicit previous view overrides engine history (e.g. offline frame evaluation).
+  glm::mat4 previousView{1};
+  bool hasPreviousView = false;
+  std::string cameraId, primaryLightId;
   glm::vec3 camera{0};
   glm::vec4 clearColor{0};
   float clearDepth = 1;
   int clearPrimId = -1, clearInstanceId = -1;
   bool enableCulling = true, enableSSAO = false, enableShadows = false;
+  bool enableCameraLight = true;
+  // Convert scene distances to the lighting model's meter convention.
+  // The native example uses millimeter coordinates; Hydra supplies its own scale.
+  float lightDistanceScale = .001f;
   // Host-specific filtering is resolved before recording; no geometry changes.
   std::set<std::string> visibleMeshes, visibleCurves;
 };

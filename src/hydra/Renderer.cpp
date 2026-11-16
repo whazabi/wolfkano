@@ -11,6 +11,7 @@
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hdx/aovInputTask.h>
 #include <pxr/imaging/hdx/pickTask.h>
+#include <pxr/imaging/hdx/pickFromRenderBufferTask.h>
 #include <pxr/imaging/hdx/presentTask.h>
 #include <pxr/imaging/hdx/renderSetupTask.h>
 #include <pxr/imaging/hgi/hgi.h>
@@ -177,7 +178,8 @@ void HdWolfiRenderer::_Execute(const SdfPathVector& taskPaths) {
     if (!task) continue;
     const HdSampledDataSourceHandle source = task.GetParameters();
     const VtValue value = source ? source->GetValue(0.0f) : VtValue();
-    if (value.IsHolding<HdxPickTaskParams>()) {
+    if (value.IsHolding<HdxPickTaskParams>() ||
+        value.IsHolding<HdxPickFromRenderBufferTaskParams>()) {
       _Pick();
     } else if (value.IsHolding<HdxRenderTaskParams>()) {
       HdRprimCollection collection;
@@ -321,10 +323,11 @@ void HdWolfiRenderer::_Render(const HdxRenderTaskParams& params,
       camera = snapshot.cameras.find(snapshot.activeCamera);
     if (camera != snapshot.cameras.end()) {
       auto view = glm::inverse(camera->second.transform);
-      request.viewProjection =
+      request.view = view;
+      request.cameraId = camera->first.GetString();
+      request.projection =
           _Projection(camera->second, float(outputs[0]->GetDescriptor().dimensions[0]) /
-                                          outputs[0]->GetDescriptor().dimensions[1]) *
-          view;
+                                          outputs[0]->GetDescriptor().dimensions[1]);
       request.camera = glm::vec3(camera->second.transform[3]);
     }
     auto clear = _ClearValue(HdAovTokens->color, params.aovBindings);
@@ -343,7 +346,7 @@ void HdWolfiRenderer::_Render(const HdxRenderTaskParams& params,
       if (c.visible && _InCollection(path, collection) &&
           _InRenderTags(c.purpose, renderTags))
         request.visibleCurves.insert(path.GetString());
-    auto setting = [&](const char* name, bool fallback) {
+    auto settingValue = [&](const char* name) {
       VtValue value;
       auto it = _settings.find(TfToken(name));
       if (it != _settings.end()) value = it->second;
@@ -352,11 +355,28 @@ void HdWolfiRenderer::_Render(const HdxRenderTaskParams& params,
         if (ds != snapshot.activeRenderSettings->namespacedSettings.end())
           value = ds->second;
       }
+      return value;
+    };
+    auto setting = [&](const char* name, bool fallback) {
+      const auto value = settingValue(name);
       return value.IsHolding<bool>() ? value.UncheckedGet<bool>() : fallback;
     };
     request.enableCulling = setting("wolfi:enableCulling", true);
     request.enableSSAO = setting("wolfi:enableSSAO", false);
     request.enableShadows = setting("wolfi:enableShadows", false);
+    request.enableCameraLight = setting("wolfi:enableCameraLight", true);
+    const auto units = settingValue("wolfi:metersPerUnit");
+    request.lightDistanceScale = units.IsHolding<double>() ? float(units.UncheckedGet<double>())
+        : units.IsHolding<float>() ? units.UncheckedGet<float>() : 1.f;
+    VtValue primary;
+    if(auto it=_settings.find(TfToken("wolfi:primaryLight"));it!=_settings.end()) primary=it->second;
+    if(snapshot.activeRenderSettings) {
+      auto it=snapshot.activeRenderSettings->namespacedSettings.find("wolfi:primaryLight");
+      if(it!=snapshot.activeRenderSettings->namespacedSettings.end()) primary=it->second;
+    }
+    if(primary.IsHolding<std::string>()) request.primaryLightId=primary.UncheckedGet<std::string>();
+    else if(primary.IsHolding<SdfPath>()) request.primaryLightId=primary.UncheckedGet<SdfPath>().GetString();
+    else if(primary.IsHolding<TfToken>()) request.primaryLightId=primary.UncheckedGet<TfToken>().GetString();
     start = std::chrono::steady_clock::now();
     _engine->Render(std::move(request), outputs);
     _drawMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
@@ -390,13 +410,20 @@ void HdWolfiRenderer::_Pick() {
 
   const glm::mat4 viewProjection =
       _ToGlm(context.projectionMatrix) * _ToGlm(context.viewMatrix);
-  const glm::mat4 inverse = glm::inverse(viewProjection);
-  glm::vec4 near4 = inverse * glm::vec4(0, 0, 0, 1);
-  glm::vec4 far4 = inverse * glm::vec4(0, 0, 1, 1);
-  near4 /= near4.w;
-  far4 /= far4.w;
-  const glm::vec3 origin(near4);
-  const glm::vec3 direction = glm::normalize(glm::vec3(far4 - near4));
+  // Host pick projections use OpenGL's [-1,1] depth. Preserve their double
+  // precision and unproject a finite interior point: an infinite/distant far
+  // plane can give w=0 after conversion to float, producing a NaN pick ray.
+  const GfMatrix4d inverse =
+      (context.viewMatrix * context.projectionMatrix).GetInverse();
+  const GfVec3d nearPoint = inverse.Transform(GfVec3d(0, 0, -1));
+  const GfVec3d middlePoint = inverse.Transform(GfVec3d(0, 0, 0));
+  const glm::vec3 origin(nearPoint[0], nearPoint[1], nearPoint[2]);
+  const GfVec3d ray = (middlePoint - nearPoint).GetNormalized();
+  const glm::vec3 direction(ray[0], ray[1], ray[2]);
+  glm::mat4 regionProjection = viewProjection;
+  for (int column = 0; column < 4; ++column)
+    regionProjection[column][2] =
+        .5f * (viewProjection[column][2] + viewProjection[column][3]);
   const bool regionPick = context.resolveMode == HdxPickTokens->resolveUnique ||
                           context.resolveMode == HdxPickTokens->resolveAll ||
                           context.resolveMode == HdxPickTokens->resolveDeep;
@@ -415,7 +442,7 @@ void HdWolfiRenderer::_Pick() {
         _InCollection(m.sourcePath.IsEmpty() ? path : m.sourcePath, context.collection))
       visible.insert(path.GetString());
   for (const auto& picked : _engine->Pick(origin, direction, visible,
-                                          regionPick ? &viewProjection : nullptr)) {
+                                          regionPick ? &regionProjection : nullptr)) {
     const auto& mesh = snapshot.meshes.at(SdfPath(picked.object));
     HdxPickHit hit;
     hit.objectId = mesh.sourcePath.IsEmpty() ? SdfPath(picked.object) : mesh.sourcePath;
@@ -427,7 +454,7 @@ void HdWolfiRenderer::_Pick() {
         GfVec3d(picked.position.x, picked.position.y, picked.position.z);
     hit.worldSpaceHitNormal = GfVec3f(picked.normal.x, picked.normal.y, picked.normal.z);
     auto clip = viewProjection * glm::vec4(picked.position, 1);
-    hit.normalizedDepth = clip.w ? clip.z / clip.w : 1;
+    hit.normalizedDepth = clip.w ? .5f * (clip.z / clip.w + 1) : 1;
     candidates.push_back({hit, picked.distance});
   }
   std::sort(
@@ -490,13 +517,19 @@ HdRenderSettingDescriptorList
 HdWolfiRenderer::LegacyRenderControl::GetRenderSettingDescriptors() const {
   return {{"GPU culling", TfToken("wolfi:enableCulling"), VtValue(true)},
           {"Screen-space ambient occlusion", TfToken("wolfi:enableSSAO"), VtValue(false)},
-          {"Shadows", TfToken("wolfi:enableShadows"), VtValue(false)}};
+          {"Shadows", TfToken("wolfi:enableShadows"), VtValue(false)},
+          {"Automatic camera light", TfToken("wolfi:enableCameraLight"), VtValue(true)},
+          {"Scene meters per unit (lighting)", TfToken("wolfi:metersPerUnit"), VtValue(1.f)},
+          {"Primary positional light (empty = automatic)", TfToken("wolfi:primaryLight"), VtValue(std::string())}};
 }
 VtValue HdWolfiRenderer::LegacyRenderControl::GetRenderSetting(
     const TfToken& name) const {
   const auto it = _renderer->_settings.find(name);
   if (it != _renderer->_settings.end()) return it->second;
-  if (name == TfToken("wolfi:enableCulling")) return VtValue(true);
+  if (name == TfToken("wolfi:primaryLight")) return VtValue(std::string());
+  if (name == TfToken("wolfi:metersPerUnit")) return VtValue(1.f);
+  if (name == TfToken("wolfi:enableCulling") || name == TfToken("wolfi:enableCameraLight"))
+    return VtValue(true);
   if (name == TfToken("wolfi:enableSSAO") || name == TfToken("wolfi:enableShadows"))
     return VtValue(false);
   return VtValue();

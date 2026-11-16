@@ -118,31 +118,31 @@ The native prim factory handles `material`, `geomSubset`, `distantLight`,
 notices update renderer-owned session data. Meshes resolve inherited all-purpose
 material bindings and face subsets; no delegate adapter is involved.
 
-The initial surface shader supports the universal `UsdPreviewSurface` network:
+The adapter reads the universal `UsdPreviewSurface` network and maps its
+representable inputs to the reference mesh shaders:
 
-- Diffuse color, metallic, roughness, emissive color, opacity and opacity threshold.
-- Direct `UsdUVTexture` connections to those inputs, including RGB/scalar channel
-  selection, scale/bias, source color space, wrapping and missing-file fallback.
+- Base-color, normal and emissive textures; metallic/roughness scalar factors or
+  a compatible combined texture. Constant diffuse/emissive colors, texture
+  scale/bias and opacity/cutout inputs are intentionally ignored by the shaders.
+- Direct `UsdUVTexture` connections, source color space, wrapping and missing-file fallback.
 - `UsdPrimvarReader_float2` UV sources, including indexed and face-varying primvars.
   Normals honor interpolation; missing normals use flat triangle normals. Normal
-  textures use derivative tangent frames. UV seams are preserved per triangle corner.
+  textures use authored or generated tangents. UV seams are preserved per triangle corner.
 - Hio texture loading through the host's installed image plugins. Integer images
   upload as RGBA8; floating-point images retain floating-point storage. Textures
   and samplers are cached by asset path/color-space/wrap configuration.
-- Up to eight visible scene lights, with color, intensity, exposure, transform and
-  color temperature. Distant lights are directional; sphere, rect and disk lights
-  currently approximate unshadowed point emitters with inverse-square attenuation.
-  Dome lights provide constant ambient illumination. Materials without scene
-  lights use a fallback headlight; unbound meshes retain displayColor fallback.
-- Opacity cutouts also apply to GPU depth and ID passes. The existing CPU triangle
-  picker remains geometric and does not sample texture opacity.
+- One selected visible positional scene light, with color, intensity, exposure,
+  transform and color temperature, interpreted through the reference spotlight
+  model. Distant/dome lights do not contribute. Without an eligible selection,
+  the engine uses a camera spotlight. Untextured meshes use gray (0.5).
+- Geometry, depth, IDs and shadow maps remain opaque. CPU picking is geometric.
 
 This is a Preview Surface subset, not a general shader compiler. MaterialX,
 shader interface indirection, specular-workflow/clearcoat/IOR/displacement inputs,
 UV transform graphs, UDIMs, mip generation, filtered transparent compositing,
-light linking, area integration/normalization/shaping, shadows and textured dome
-lighting are not implemented. Intermediate opacity is not a complete transparency
-implementation; use opacity thresholds for cutouts. Unsupported surface/node
+light linking, area integration/normalization/shaping and textured dome
+lighting are not implemented. Optional SSAO and spotlight shadows are available.
+Unsupported surface/node
 connections produce diagnostics. Camera/color-exposure and display transforms
 remain separate from these linear surface calculations; usdview's bright default
 camera light may clip the UNorm8 output. Disable it when inspecting authored
@@ -151,7 +151,7 @@ scene lights.
 `tests/hydra/UsdviewSurfaceTest.py` with `tests/hydra/resources/surface.usda`
 checks visible texture channels, inherited binding, face-subset overrides,
 texture edits, shader disconnection, material/light removal, intensity edits and
-opacity cutouts through a real USD stage. Run using the same matching-runtime
+the reference's opaque treatment of opacity inputs through a real USD stage. Run using the same matching-runtime
 `testusdview` setup described above. Surface resources are incremental:
 camera/state/light changes retain local-space vertex buffers. See the performance-plan implementation record for measurements.
 
@@ -170,10 +170,10 @@ raw timing records. Geometry is immutable and shared by snapshots. Mesh state,
 material/subset changes and shared lighting update their own GPU resources;
 local-space vertex buffers survive camera, transform and visibility changes.
 Deferred geometry writes the G-buffer, depth and both integer IDs together,
-including material cutouts. Engine lighting resolves the G-buffer into the host
+using the reference opaque material evaluation. Engine lighting resolves the G-buffer into the host
 color target; engine curves preserve scene depth. GPU frustum culling uses
 fixed-count indirect draws. Two completion-protected frame slots avoid waiting
-at the end of every render. Opaque/cutout geometry needs no CPU depth sort.
+at the end of every render. Opaque geometry needs no CPU depth sort.
 
 Render stats expose cumulative `wolfiSurfaceVertexUploads`,
 `wolfiSurfaceParameterUploads`, `wolfiLightingUploads`, `wolfiBindingUpdates` and
@@ -300,16 +300,49 @@ Settings are exposed through the existing renderer settings interface:
 | --- | --- | --- |
 | `wolfi:enableCulling` | true | GPU frustum culling; disabled draws remain zero-instance commands |
 | `wolfi:enableSSAO` | false | Engine screen-space ambient occlusion |
-| `wolfi:enableShadows` | false | One 1024-square shadow map for the first eligible directional/spot light |
+| `wolfi:enableShadows` | false | One 1024-square shadow map for the selected positional light |
+| `wolfi:enableCameraLight` | true | Automatic camera spotlight when no eligible positional light is selected; disable for scene lights/emission only |
+| `wolfi:metersPerUnit` | 1.0 | Scene-distance conversion for lighting; set to 0.01 for centimeter coordinates or 0.001 for millimeters |
+| `wolfi:primaryLight` | empty string | Scene light path; automatic selection uses the first visible positional light in scene-ID order |
 
-Other lights remain unshadowed. Area lights and domes retain their existing basic
-approximations; this migration does not add point-light cube shadows, full area
-integration or transparent blending. OpenGL/Metal Hgi hosts remain unsupported;
+The engine uses the original mesh example's Slang spotlight BRDF, distance/cone
+calculations, ambient/emissive composition, 16-tap PCF, and 16-sample SSAO.
+It evaluates one positional light through that spotlight model. Directional and
+dome lights do not contribute. An absent or invalid selection uses a camera
+spotlight with RGB (5,5,5) and ambient RGB (0.03,0.12,0.24); invalid explicit
+selections emit a diagnostic. Disabling effects restores neutral AO/shadow inputs.
+Disabling scene lights in usdview does not disable the engine's automatic camera
+light. Turn off **Automatic camera light** in the renderer settings as well to
+remove that fallback (emissive materials remain visible). Hydra defaults to
+meter-scale attenuation; its scene-unit setting is explicit and is not inferred
+from USD stage metadata. The standalone millimeter example retains its .001 scale.
+
+SSAO transforms the world-space G-buffer positions/normals into RH view space,
+projects column vectors with the viewport Y convention, and compares closer
+geometry against hemisphere samples with a bias. Background is identified by
+the G-buffer validity channel. Noise remains stable between frames; the pass
+retains sixteen samples, radius/bias and magnitude/contrast settings.
+OpenGL/Metal Hgi hosts remain unsupported;
 usdview's OpenGL viewport continues to display Vulkan output via HgiInterop.
 
 Engine shaders are installed beside the plugin in `resources/engine-shaders`.
-The install component includes the Slang runtime referenced by the linked core.
+The install component includes the Slang compiler and SPIR-V optimizer runtime.
 It does not require shader files beside the usdview executable. The native
 `WhazabiEngineRendererTest` uses no USD/Hgi/Hydra APIs and covers rendering,
 shared geometry, visible shadowing, effect toggles, picking and resource lifetime.
 `UsdviewEngineEffectsTest.py` exercises settings through an actual Hydra host.
+
+Geometry writes six reference G-buffer channels (base color, world normal,
+emissive, metallic/roughness, world position, velocity) followed by primitive
+and instance IDs, requiring eight color attachments. The six internal channels
+consume 56 bytes/pixel per frame slot, before allocation alignment; IDs, depth,
+AO, shadow maps, and host output are additional. Selection is a separate overlay.
+
+Material behavior intentionally follows the example: absent base-color textures
+produce gray (0.5), constant diffuse/emissive colors and texture scale/bias are
+ignored, and geometry/shadows remain opaque even with opacity or cutout inputs.
+Normal maps use tangent-space reconstruction. Combined metallic/roughness maps
+use blue/green channels with scalar factors; separate or incompatible maps use
+scalar factors and are not decoded or baked. Authored tangents are retained;
+missing tangents are generated from positions/UVs. Engine shaders and includes
+are exclusively `.slang`; the example shader directory remains independent.

@@ -245,7 +245,8 @@ int main(int argc, char** argv) {
         nullptr, nullptr, "swapchain framebuffer " + std::to_string(framebuffers.size()));
   }
 
-  cullingPass.init(&context, &camera, *scene.get(), buffers[3]);
+  cullingPass.init(&context, &camera, *scene.get(), buffers[3],
+      (utils::getExecutablePath().parent_path()/"resources/engine-shaders").string());
   cullingPass.upload(cmdMgr);
   pipeline = context.createGraphicsPipeline(gpDesc, renderPass->vkRenderPass(), "main");
   pipeline->allocateDescriptors({

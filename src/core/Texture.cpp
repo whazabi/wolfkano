@@ -534,7 +534,11 @@ std::vector<std::shared_ptr<VkImageView>> Texture::generateViewForMips() {
             },
     };
 
-    output.push_back(std::make_shared<VkImageView>(VK_NULL_HANDLE));
+    output.emplace_back(new VkImageView(VK_NULL_HANDLE),
+        [context = &_context](VkImageView* view) {
+          if (*view) context->vk().vkDestroyImageView(context->device(), *view, nullptr);
+          delete view;
+        });
 
     VK_CHECK(_context.vk().vkCreateImageView(_context.device(), &viewInfo, nullptr,
                                              output.back().get()));

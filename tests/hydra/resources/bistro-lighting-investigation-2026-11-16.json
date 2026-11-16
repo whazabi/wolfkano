@@ -1,0 +1,45 @@
+{
+  "metersPerUnit": 1.0,
+  "cases": {
+    "camera-fallback": {
+      "non_dark_pixels": 32106,
+      "white_pixels": 28138,
+      "white_fraction": 0.8764093938827634,
+      "mean_non_dark_rgb": [
+        244.46785647542515,
+        243.88833862829378,
+        241.56341493801781
+      ]
+    },
+    "dome": {
+      "non_dark_pixels": 32106,
+      "white_pixels": 28138,
+      "white_fraction": 0.8764093938827634,
+      "mean_non_dark_rgb": [
+        244.46785647542515,
+        243.88833862829378,
+        241.56341493801781
+      ]
+    },
+    "explicit-intensity-5": {
+      "non_dark_pixels": 32106,
+      "white_pixels": 28138,
+      "white_fraction": 0.8764093938827634,
+      "mean_non_dark_rgb": [
+        244.46785647542515,
+        243.88833862829378,
+        241.56341493801781
+      ]
+    },
+    "explicit-intensity-5e-6": {
+      "non_dark_pixels": 1151,
+      "white_pixels": 0,
+      "white_fraction": 0.0,
+      "mean_non_dark_rgb": [
+        6.443092962641182,
+        17.28931364031277,
+        36.14509122502172
+      ]
+    }
+  }
+}

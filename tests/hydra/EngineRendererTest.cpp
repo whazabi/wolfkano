@@ -47,12 +47,36 @@ int main(int argc, char**) {
   model->meshes.push_back(mesh);
   auto scene = MakeRenderScene(model);
   scene.meshes.at("0").displayColor = {.1f, .2f, 1};
-  renderer->Sync(scene, {});
+  // Ambient-only illumination makes the reference gray fallback measurable,
+  // independent of BRDF attenuation or the ignored display color.
+  RenderLight light;
+  light.transform = glm::translate(glm::mat4(1), glm::vec3(0, 0, 2));
+  light.color = glm::vec3(0);
+  light.ambientColor = glm::vec3(1);
+  scene.lights["primary"] = light;
+  SurfaceMaterial referenceMaterial;
+  referenceMaterial.supported = true;
+  referenceMaterial.diffuse = {1, 0, 0};
+  referenceMaterial.emissive = {1, 0, 0};
+  referenceMaterial.opacity = 0;
+  referenceMaterial.opacityThreshold = 1;
+  referenceMaterial.textures[1].file = "separate-roughness";
+  referenceMaterial.textures[2].file = "separate-metallic";
+  referenceMaterial.textures[5].file = "ignored-opacity";
+  scene.materials["reference"] = referenceMaterial;
+  scene.meshes.at("0").material = "reference";
+  ImageProvider noUnsupportedTextures;
+  noUnsupportedTextures.decode = [](const TextureBinding&, int) -> DecodedImage {
+    throw std::runtime_error("Reference-incompatible texture must not be decoded");
+  };
+  renderer->Sync(scene, noUnsupportedTextures);
   std::array<std::shared_ptr<whzcore::Texture>, 4> textures;
   std::array<VkFormat, 4> formats{VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_D32_SFLOAT,
                                   VK_FORMAT_R32_SINT, VK_FORMAT_R32_SINT};
   FrameRequest frame;
   frame.camera = {0, 0, 2};
+  frame.view = glm::lookAtRH(frame.camera, glm::vec3(0, 0, .5f), glm::vec3(0, 1, 0));
+  frame.projection = glm::orthoRH_ZO(-1.f, 1.f, -1.f, 1.f, .1f, 10.f);
   frame.visibleMeshes.insert("0");
   frame.clearColor = {.02f, .02f, .02f, 1};
   for (int i = 0; i < 4; ++i) {
@@ -95,7 +119,8 @@ int main(int argc, char**) {
   };
   render(0);
   auto color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
-  if (color[2] < 240 || color[0] > 40) {
+  if (std::abs(int(color[0]) - 128) > 1 || std::abs(int(color[1]) - 128) > 1 ||
+      std::abs(int(color[2]) - 128) > 1) {
     std::cerr << "Engine-only deferred output incorrect: " << int(color[0]) << ","
               << int(color[1]) << "," << int(color[2]) << "\n";
     return 1;
@@ -106,19 +131,69 @@ int main(int argc, char**) {
   frame.enableCulling = false;
   render(1);
   color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
-  if (color[2] < 240) return 1;
-  RenderLight sun;
-  sun.type = RenderLight::Directional;
-  sun.transform[2] = {0, 0, 1, 0};
-  scene.lights["sun"] = sun;
+  if (std::abs(int(color[2]) - 128) > 1) return 1;
+  // Automatic selection is stable by scene ID; explicit selection can choose
+  // a later positional light without adding contributions from other lights.
+  auto alternate = light;
+  alternate.ambientColor = {.2f, .4f, .6f};
+  scene.lights["zAlternate"] = alternate;
+  auto directional = light;
+  directional.type = RenderLight::Directional;
+  scene.lights["aDirectional"] = directional;
+  ++scene.lightingVersion;
+  renderer->Sync(scene, noUnsupportedTextures);
+  render(0);
+  color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
+  if (std::abs(int(color[0]) - 128) > 1) return 1;
+  frame.primaryLightId = "zAlternate";
+  render(1);
+  color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
+  if (std::abs(int(color[0]) - 26) > 1 || std::abs(int(color[1]) - 51) > 1 ||
+      std::abs(int(color[2]) - 77) > 1)
+    return 1;
+  frame.primaryLightId = "missing";
+  render(0);
+  color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
+  if (color[0] < 240 || color[1] < 240 || color[2] < 240) return 1;
+  frame.enableCameraLight = false;
+  render(1);
+  color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
+  if (color[0] != 0 || color[1] != 0 || color[2] != 0) {
+    std::cerr << "Disabling the camera fallback left hidden illumination\n";
+    return 1;
+  }
+  frame.enableCameraLight = true;
+  frame.primaryLightId.clear();
+  scene.meshes.at("0").selected = true;
+  ++scene.meshes.at("0").revision;
+  ++scene.meshVersion;
+  renderer->Sync(scene, noUnsupportedTextures);
+  render(1);
+  color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
+  if (color[0] != 255 || std::abs(int(color[1]) - 140) > 1 ||
+      std::abs(int(color[2]) - 20) > 1)
+    return 1;
+  scene.meshes.at("0").selected = false;
+  ++scene.meshes.at("0").revision;
+  ++scene.meshVersion;
+  renderer->Sync(scene, noUnsupportedTextures);
+  render(1);
+  color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
+  if (std::abs(int(color[0]) - 128) > 1) return 1;
+  // An off-axis positional spotlight lights the receiver while its blocker
+  // misses the camera's center ray. The reference uses millimeter attenuation.
+  light.transform = glm::inverse(
+      glm::lookAtRH(glm::vec3(1, 0, 2), glm::vec3(0, 0, .5f), glm::vec3(0, 1, 0)));
+  light.color = glm::vec3(.0003f);
+  light.ambientColor = glm::vec3(.02f);
+  scene.lights["primary"] = light;
   scene.lightingVersion++;
   scene.sceneVersion++;
   renderer->Sync(scene, {});
-  // A light-side blocker is behind the receiver in this identity camera.
-  // Both instances share geometry, but only the receiver is camera-visible.
+  // Both instances share geometry, but only the receiver covers the center pixel.
   auto blocker = scene.meshes.at("0");
-  blocker.transform = glm::translate(glm::mat4(1), glm::vec3(0, 0, .2f)) *
-                      glm::scale(glm::mat4(1), glm::vec3(.3f, .3f, 1));
+  blocker.transform = glm::translate(glm::mat4(1), glm::vec3(.4f, 0, .6f)) *
+                      glm::scale(glm::mat4(1), glm::vec3(.15f, .15f, 1));
   blocker.primId = 2;
   scene.meshes["blocker"] = blocker;
   frame.visibleMeshes.insert("blocker");
@@ -144,6 +219,15 @@ int main(int argc, char**) {
       renderer->GetStats().at("ssaoPasses") < 1 ||
       renderer->GetStats().at("shadowPasses") < 1)
     return 1;
+  // Reuse the shadowed slot after disabling effects: both inputs must become
+  // neutral again, rather than retaining the previous frame's AO or shadow.
+  frame.enableSSAO = frame.enableShadows = false;
+  render(1);
+  color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
+  if (std::abs(int(color[2]) - unshadowed) > 1) {
+    std::cerr << "Disabled effects retained stale inputs\n";
+    return 1;
+  }
   scene.meshes.clear();
   scene.meshVersion++;
   scene.sceneVersion++;

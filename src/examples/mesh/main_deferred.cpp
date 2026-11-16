@@ -114,6 +114,7 @@ int main(int argc, char** argv) {
   sun.transform = glm::inverse(light.cam.viewMatrix());
   sun.shadowViewProjection = light.VP;
   sun.color = glm::vec3(light.color);
+  sun.ambientColor = glm::vec3(light.ambientColor);
   scene.lights["main"] = sun;
   renderer.Sync(scene, whzengine::MakeImageProvider(model));
   std::array<std::shared_ptr<whzcore::Texture>, 3> attachments;
@@ -134,6 +135,7 @@ int main(int argc, char** argv) {
       light.recalculateVP();
       source.shadowViewProjection = light.VP;
       source.color = glm::vec3(light.color);
+      source.ambientColor = glm::vec3(light.ambientColor);
       ++scene.lightingVersion;
       ++scene.sceneVersion;
       renderer.Sync(scene, whzengine::MakeImageProvider(model));
@@ -142,7 +144,8 @@ int main(int argc, char** argv) {
     cmdMgr.waitForCompletion();
     auto color = context.swapchain()->acquireImage();
     auto cmd = cmdMgr.getCmdBufferToBegin();
-    frame.viewProjection = camera.projectionMatrix() * camera.viewMatrix();
+    frame.view = camera.viewMatrix();
+    frame.projection = camera.projectionMatrix();
     frame.camera = glm::vec3(glm::inverse(camera.viewMatrix())[3]);
     auto describe = [](auto& texture) {
       auto extent = texture->vkExtents();

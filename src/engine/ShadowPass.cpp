@@ -15,7 +15,7 @@ void ShadowPass::initOffscreen(whzcore::Context& context, const std::string& dir
                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT});
   bindings.push_back({7, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT});
-  _offscreen->Init(directory + "/shadow.vert", directory + "/shadow.frag", {},
+  _offscreen->Init(directory + "/shadowPass.slang", directory + "/shadowPass.slang", {},
                    VK_FORMAT_D32_SFLOAT, bindings, 96, true);
 }
 }  // namespace whzengine

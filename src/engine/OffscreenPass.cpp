@@ -14,7 +14,8 @@ OffscreenPass::~OffscreenPass() {
   if (descriptorLayout) v.vkDestroyDescriptorSetLayout(d, descriptorLayout, nullptr);
   if (renderPass) v.vkDestroyRenderPass(d, renderPass, nullptr);
 }
-void OffscreenPass::InitLayout(const std::vector<Binding>& input, uint32_t pushBytes) {
+void OffscreenPass::InitLayout(const std::vector<Binding>& input, uint32_t pushBytes,
+                               VkShaderStageFlags stages) {
   bindings = input;
   std::vector<VkDescriptorSetLayoutBinding> b;
   for (const auto& i : input) b.push_back({i.binding, i.type, 1, i.stages, nullptr});
@@ -23,7 +24,7 @@ void OffscreenPass::InitLayout(const std::vector<Binding>& input, uint32_t pushB
   dl.pBindings = b.data();
   VK_CHECK(context.vk().vkCreateDescriptorSetLayout(context.device(), &dl, nullptr,
                                                     &descriptorLayout));
-  VkPushConstantRange range{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+  VkPushConstantRange range{stages, 0,
                             pushBytes};
   VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
   pl.setLayoutCount = 1;
@@ -35,8 +36,9 @@ void OffscreenPass::InitLayout(const std::vector<Binding>& input, uint32_t pushB
 void OffscreenPass::Init(const std::string& vertex, const std::string& fragment,
                          const std::vector<VkFormat>& colors, VkFormat depth,
                          const std::vector<Binding>& input, uint32_t pushBytes,
-                         bool vertices, bool lines, bool load) {
-  InitLayout(input, pushBytes);
+                         bool vertices, bool lines, bool load,
+                         const std::string& vertexEntry, const std::string& fragmentEntry) {
+  InitLayout(input, pushBytes, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
   std::vector<VkAttachmentDescription> attachments;
   std::vector<VkAttachmentReference> refs;
   for (auto f : colors) {
@@ -75,23 +77,24 @@ void OffscreenPass::Init(const std::string& vertex, const std::string& fragment,
   rp.subpassCount = 1;
   rp.pSubpasses = &sub;
   VK_CHECK(context.vk().vkCreateRenderPass(context.device(), &rp, nullptr, &renderPass));
-  auto vs = context.createShaderModule(vertex, VK_SHADER_STAGE_VERTEX_BIT);
-  auto fs = context.createShaderModule(fragment, VK_SHADER_STAGE_FRAGMENT_BIT);
+  auto vs = context.createSlangShaderModule(vertex, VK_SHADER_STAGE_VERTEX_BIT, vertexEntry);
+  auto fs = context.createSlangShaderModule(fragment, VK_SHADER_STAGE_FRAGMENT_BIT, fragmentEntry);
   VkPipelineShaderStageCreateInfo stages[2]{};
   for (int i = 0; i < 2; ++i) {
     stages[i].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stages[i].pName = "main";
+    stages[i].pName = i == 0 ? vertexEntry.c_str() : fragmentEntry.c_str();
   }
   stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
   stages[0].module = vs->vkShaderModule();
   stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
   stages[1].module = fs->vkShaderModule();
-  VkVertexInputBindingDescription vb{0, 72, VK_VERTEX_INPUT_RATE_VERTEX};
+  VkVertexInputBindingDescription vb{0, 88, VK_VERTEX_INPUT_RATE_VERTEX};
   std::vector<VkVertexInputAttributeDescription> attrs{
       {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0}, {1, 0, VK_FORMAT_R32G32B32_SFLOAT, 12}};
-  if (!lines)
-    for (uint32_t i = 0; i < 6; ++i)
-      attrs.push_back({i + 2, 0, VK_FORMAT_R32G32_SFLOAT, 24 + i * 8});
+  if (!lines) {
+    attrs.push_back({2, 0, VK_FORMAT_R32G32_SFLOAT, 24});
+    attrs.push_back({8, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 72});
+  }
   VkPipelineVertexInputStateCreateInfo vi{
       VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
   if (vertices) {
@@ -103,7 +106,9 @@ void OffscreenPass::Init(const std::string& vertex, const std::string& fragment,
   VkPipelineInputAssemblyStateCreateInfo ia{
       VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
   ia.topology =
-      lines ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+      lines ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST
+            : vertices ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST
+                       : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
   VkPipelineViewportStateCreateInfo viewport{
       VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
   viewport.viewportCount = viewport.scissorCount = 1;
@@ -148,15 +153,15 @@ void OffscreenPass::Init(const std::string& vertex, const std::string& fragment,
                                                   &ci, nullptr, &pipeline));
 }
 void OffscreenPass::InitCompute(const std::string& shader,
-                                const std::vector<Binding>& input) {
+                                const std::vector<Binding>& input, uint32_t pushBytes, const std::string& entry) {
   bindPoint = VK_PIPELINE_BIND_POINT_COMPUTE;
-  InitLayout(input, 0);
-  auto cs = context.createShaderModule(shader, VK_SHADER_STAGE_COMPUTE_BIT);
+  InitLayout(input, pushBytes, VK_SHADER_STAGE_COMPUTE_BIT);
+  auto cs = context.createSlangShaderModule(shader, VK_SHADER_STAGE_COMPUTE_BIT, entry);
   VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
   ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
   ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
   ci.stage.module = cs->vkShaderModule();
-  ci.stage.pName = "main";
+  ci.stage.pName = entry.c_str();
   ci.layout = layout;
   VK_CHECK(context.vk().vkCreateComputePipelines(context.device(), VK_NULL_HANDLE, 1, &ci,
                                                  nullptr, &pipeline));
@@ -245,7 +250,7 @@ void OffscreenPass::Begin(VkCommandBuffer cmd, VkFramebuffer fb, VkExtent2D exte
   bi.clearValueCount = clears.size();
   bi.pClearValues = clears.data();
   context.vk().vkCmdBeginRenderPass(cmd, &bi, VK_SUBPASS_CONTENTS_INLINE);
-  VkViewport vp{0, 0, float(extent.width), float(extent.height), 0, 1};
+  VkViewport vp{0, float(extent.height), float(extent.width), -float(extent.height), 0, 1};
   VkRect2D sc{{0, 0}, extent};
   context.vk().vkCmdSetViewport(cmd, 0, 1, &vp);
   context.vk().vkCmdSetScissor(cmd, 0, 1, &sc);

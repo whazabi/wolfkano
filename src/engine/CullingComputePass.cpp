@@ -14,7 +14,8 @@ constexpr uint32_t BINDING_0 = 0;
 
 void CullingComputePass::init(whzcore::Context* context, Camera* camera,
                               const Model& model,
-                              std::shared_ptr<whzcore::Buffer> inputIndirectBuffer) {
+                              std::shared_ptr<whzcore::Buffer> inputIndirectBuffer,
+                              const std::string& shaderDirectory) {
   _context = context;
   _camera = camera;
   _inputIndirectDrawBuffer = inputIndirectBuffer;
@@ -44,11 +45,10 @@ void CullingComputePass::init(whzcore::Context* context, Camera* camera,
           VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
       VMA_MEMORY_USAGE_GPU_ONLY, "outputIndirectDrawCountBuffer");
 
-  auto resourcesPath = utils::getExecutablePath();
-  resourcesPath = resourcesPath.parent_path() / "resources/shaders";
+  const std::filesystem::path resourcesPath(shaderDirectory);
 
   auto shader = context->createSlangShaderModule(
-      (resourcesPath / "culling.slang").string(), VK_SHADER_STAGE_COMPUTE_BIT, "main");
+      (resourcesPath / "cullingCompact.slang").string(), VK_SHADER_STAGE_COMPUTE_BIT, "compactMain");
 
   const std::vector<whzcore::Pipeline::SetDescriptor> setLayout = {
       {
@@ -180,9 +180,22 @@ void CullingComputePass::cull(VkCommandBuffer cmd, int frameId) {
 
   _pipeline->updateDescriptorSets();
 
+  // Reset once on the queue, before any workgroup can increment the counter.
+  VkMemoryBarrier before{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+  before.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+  before.dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+  _context->vk().vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|
+      VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,1,&before,0,nullptr,0,nullptr);
+  _context->vk().vkCmdFillBuffer(cmd,_outputIndirectDrawCountBuffer->vkBuffer(),0,4,0);
+  VkMemoryBarrier reset{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+  reset.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+  reset.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+  _context->vk().vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&reset,0,nullptr,0,nullptr);
+
   // Calculate work groups with proper ceiling division
   uint32_t workGroups = (pushConst.count + 255) / 256;
-  _context->vk().vkCmdDispatch(cmd, workGroups, 1, 1);
+  if(workGroups) _context->vk().vkCmdDispatch(cmd, workGroups, 1, 1);
 
   _camFrustumBuffer->nextBuffer();
 }
@@ -226,7 +239,7 @@ void CullingComputePass::initOffscreen(whzcore::Context& context,
   _offscreen = std::make_shared<OffscreenPass>(context);
   using B = OffscreenPass::Binding;
   _offscreen->InitCompute(
-      directory + "/culling.comp",
+      directory + "/culling.slang",
       {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT},
        {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT},
        {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT},

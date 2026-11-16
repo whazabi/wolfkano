@@ -323,3 +323,84 @@ pass timestamps reported separately. Texture bytes/count and full resolution are
 unchanged; cache/power state is uncontrolled. Both acceptance thresholds pass.
 See [raw results](../../tests/hydra/resources/engine-integration-results-2026-11-16.json)
 and [acceptance logs](../../tests/hydra/resources/engine-integration-validation-2026-11-16.txt).
+
+## Slang-only reference shader migration — 2026-11-16
+
+**Visual acceptance reopened:** subsequent usdview Bistro investigation reproduced
+severe clipping and loss of dome lighting. The mechanical/numerical results below
+remain valid, but do not establish Bistro appearance correctness. See the
+[lighting investigation](../../tests/hydra/resources/bistro-lighting-investigation-2026-11-16.md).
+
+The shared engine now compiles only Slang modules derived from the unchanged mesh
+examples. Its six G-buffer channels plus two integer IDs require eight fragment
+outputs. Materials use the reference gray fallback, opaque rendering, combined
+metallic/roughness channels and tangent-space normals; constant diffuse/emissive,
+texture scale/bias and cutouts are intentionally ignored. Lighting evaluates one
+selected positional light or the camera spotlight; directional/dome lights do not
+contribute. SSAO and shadows remain disabled by default. This supersedes the older
+material/light behavior recorded above.
+
+All ten CTest tests pass in Debug and RelWithDebInfo. Four native GPU tests pass
+GPU-assisted/synchronization validation with no errors or hazards. Numerical
+fixtures cover G-buffer/normal/velocity/ID outputs, spotlight equations, fractional
+PCF and controlled SSAO; reflection checks compile all fourteen entry points.
+Five-workgroup culling and odd/1D/multilevel depth pyramids pass, including repeated
+dispatch/regeneration. Existing layer feature-adjustment warnings remain.
+
+Real usdview material tests pass normally and with one worker. Settings, invalid
+light fallback, presentation, picking and resize pass; staged installed settings
+and presentation/picking/resize pass from `/tmp`. Both host pick-task types use
+the engine geometric picker, with double-precision near/interior ray unprojection
+and correct host-to-engine depth conversion. The installed bundle contains both
+Slang compiler and SPIR-V optimizer libraries and removes obsolete GLSL assets.
+All 25 example shader hashes remain unchanged.
+
+One Bistro run measured 10.50 s to callback and 13.63 ms median moving-frame wall
+time. G-buffer storage rises from 40 to 56 bytes/pixel/slot: 11.72 MiB extra for
+two 800×480 targets. Texture uploads now total 278 / 3.708 GB under the intentional
+reference contract. Cache/power state and the changed texture set prevent a
+controlled comparison with the previous integration timings.
+
+See the [completed migration plan](../../slang-shader-migration-plan.md),
+[checked acceptance record](../../tests/hydra/resources/slang-migration-validation-2026-11-16.txt)
+and [raw measurements](../../tests/hydra/resources/slang-migration-results-2026-11-16.json).
+No staging, commits or system installation were performed.
+
+## Lighting/SSAO correction — 2026-11-16
+
+Hydra now supplies an explicit `wolfi:metersPerUnit` lighting scale (default 1);
+the native millimeter example retains .001. `wolfi:enableCameraLight` exposes the
+engine fallback independently from usdview scene-light switches. Disabled lights
+preserve ambient/emission without evaluating a potentially degenerate unlit BRDF.
+
+SSAO now transforms world G-buffer positions/normals into RH view space, projects
+column vectors with the correct viewport Y mapping, compares closer geometry with
+the correct sign/bias, constructs samples in the local hemisphere, identifies
+background by validity, and keeps the noise seed stable. Sixteen samples and the
+existing radius/bias/contrast/magnitude remain. Perspective and orthographic tests
+require contact occlusion, an unoccluded distant plane and invariance under common
+scene/camera translations and rotations. The earlier black-flat-plane assertion
+was incorrect and has been replaced.
+
+All ten CTest tests pass in Debug and optimized builds. Numerical GPU validation
+passes in both configurations without errors/hazards. Normal and single-thread
+usdview materials, fallback/settings, picking/resize, and staged `/tmp` installation
+tests pass. The controlled Bistro ROI has zero clipped-white pixels; enabling AO
+changes 13,066 pixels, and repeating the static view changes zero pixels. This
+corrects overexposure and unstable/incorrect AO; it does not restore dome lighting.
+
+The `/opt` component update could not complete because CMake cannot set permissions
+on its nobody-owned files and sudo requires interactive authentication. The system
+bundle must not be treated as updated/validated. Use
+`build-hydra-2608/usdview/usdview-wolfi-lighting-fix` for the corrected build, or finish:
+
+```sh
+sudo cmake --install build-hydra-2608/usdview/wolfi-perf \
+  --prefix /opt/openusd/26.08 --component HdWolfiPlugin
+```
+
+Restart usdview after updating. A pre-update plugin backup is at
+`/tmp/wolfi-before-lighting-ssao-fix-2026-11-16.tar.gz`.
+See [checked validation](../../tests/hydra/resources/lighting-ssao-fix-validation-2026-11-16.txt)
+and [Bistro measurements](../../tests/hydra/resources/bistro-lighting-fix-2026-11-16.json).
+No staging or commits performed; original example shaders remain unchanged.

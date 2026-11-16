@@ -111,15 +111,30 @@ if(UNIX AND NOT APPLE)
 endif()
 
 add_custom_target(hdWolfiShaderResources
+    COMMAND ${CMAKE_COMMAND} -E rm -rf "${_HD_WOLFI_BUILD_BUNDLE}/resources/engine-shaders"
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_SOURCE_DIR}/src/engine/shaders"
         "${_HD_WOLFI_BUILD_BUNDLE}/resources/engine-shaders")
+install(CODE [[
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/culling.comp")
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/frame.glsl")
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/fullscreen.vert")
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/geometry.frag")
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/geometry.vert")
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/lighting.frag")
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/lines.frag")
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/lines.vert")
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/shadow.frag")
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/shadow.vert")
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/ssao.comp")
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/surface.glsl")
+]] COMPONENT HdWolfiPlugin)
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/src/engine/shaders/"
     DESTINATION plugin/usd/hdWolfi/resources/engine-shaders COMPONENT HdWolfiPlugin)
 
-# Static engine/core code still references the optional Slang compiler API.
+# Engine passes compile Slang at runtime, including SPIR-V optimization.
 # Bundle the imported runtime so an installed plugin has no build-tree dependency.
-install(IMPORTED_RUNTIME_ARTIFACTS slang::slang
+install(IMPORTED_RUNTIME_ARTIFACTS slang::slang slang::slang-glslang
     LIBRARY DESTINATION lib COMPONENT HdWolfiPlugin
     RUNTIME DESTINATION bin COMPONENT HdWolfiPlugin)
 

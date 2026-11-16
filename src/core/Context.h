@@ -4,6 +4,8 @@
 #include <array>
 #include <glm/glm.hpp>
 #include <memory>
+#include <map>
+#include <mutex>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -116,7 +118,7 @@ class Context final {
 
   VkQueue graphicsQueue(int idx = 0) const { return _gfxQueues[idx]; }
 
-  Slang::ComPtr<slang::ISession> slangSession() const { return _slangSession; }
+
 
   std::shared_ptr<Buffer> createBuffer(size_t size, VkBufferUsageFlags flags,
                                        VmaMemoryUsage memoryUsage,
@@ -247,7 +249,8 @@ class Context final {
   VmaAllocator _allocator = nullptr;
   VkSurfaceKHR _surface = VK_NULL_HANDLE;
   Slang::ComPtr<slang::IGlobalSession> _slangGlobalSession;
-  Slang::ComPtr<slang::ISession> _slangSession;
+  std::map<std::string, Slang::ComPtr<slang::ISession>> _slangSessions;
+  std::mutex _slangMutex;
 
   VkQueue _presentQueue = VK_NULL_HANDLE;
   std::vector<VkQueue> _gfxQueues;

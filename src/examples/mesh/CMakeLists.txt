@@ -65,9 +65,25 @@ install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/resources
         DESTINATION bin)
 
 add_custom_target(DeferredShaderResources
+    COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_FILE_DIR:Deferred>/resources/engine-shaders"
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_SOURCE_DIR}/src/engine/shaders"
         "$<TARGET_FILE_DIR:Deferred>/resources/engine-shaders")
+install(CODE [[
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/bin/resources/engine-shaders/culling.comp")
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/bin/resources/engine-shaders/frame.glsl")
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/bin/resources/engine-shaders/fullscreen.vert")
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/bin/resources/engine-shaders/geometry.frag")
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/bin/resources/engine-shaders/geometry.vert")
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/bin/resources/engine-shaders/lighting.frag")
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/bin/resources/engine-shaders/lines.frag")
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/bin/resources/engine-shaders/lines.vert")
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/bin/resources/engine-shaders/shadow.frag")
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/bin/resources/engine-shaders/shadow.vert")
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/bin/resources/engine-shaders/ssao.comp")
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/bin/resources/engine-shaders/surface.glsl")
+]])
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/src/engine/shaders/" DESTINATION bin/resources/engine-shaders)
 
 add_dependencies(Deferred DeferredShaderResources)
+add_dependencies(MeshGPUCull DeferredShaderResources)

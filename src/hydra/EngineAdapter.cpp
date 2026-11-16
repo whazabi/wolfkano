@@ -43,7 +43,7 @@ whzengine::DecodedImage DecodeTexture(const whzengine::TextureBinding& t, int sl
       spec.width = result.width;
       spec.height = result.height;
       spec.format = format;
-      spec.flipped = true;
+      spec.flipped = false;
       if ((type == HioTypeUnsignedByte || type == HioTypeUnsignedByteSRGB) &&
           channels >= 1 && channels <= 4) {
         // Read RGBA directly. For RGB/gray, align native data to the end of

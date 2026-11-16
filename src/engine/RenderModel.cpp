@@ -39,6 +39,7 @@ RenderScene MakeRenderScene(const std::shared_ptr<Model>& model) {
   }
   struct Storage {
     std::vector<glm::vec3> positions, normals;
+    std::vector<glm::vec4> tangents;
     std::vector<glm::vec2> uv;
     std::vector<uint32_t> indices;
   };
@@ -48,6 +49,7 @@ RenderScene MakeRenderScene(const std::shared_ptr<Model>& model) {
     for (auto v : m.vertices) {
       data->positions.push_back(v.position);
       data->normals.push_back(v.normal);
+      data->tangents.push_back(v.tangent);
     }
     data->indices = m.indices;
     for (auto index : m.indices) data->uv.push_back(m.vertices.at(index).texCoord);
@@ -55,6 +57,7 @@ RenderScene MakeRenderScene(const std::shared_ptr<Model>& model) {
     geometry->owner = data;
     geometry->points = data->positions;
     geometry->normals = data->normals;
+    geometry->tangents = data->tangents;
     geometry->indices = data->indices;
     geometry->cornerUvs["st"] = data->uv;
     RenderMesh mesh;

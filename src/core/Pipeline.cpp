@@ -70,7 +70,8 @@ void Pipeline::allocateDescriptors(const std::vector<SetAndCount>& setAndCount) 
 
     for (size_t i = 0; i < set.count; ++i) {
       VkDescriptorSet descSet(VK_NULL_HANDLE);
-      VK_CHECK(vkAllocateDescriptorSets(_context->device(), &allocInfo, &descSet));
+      VK_CHECK(_context->vk().vkAllocateDescriptorSets(_context->device(), &allocInfo,
+                                                       &descSet));
       _descriptorSets[set.set].vkSets.push_back(descSet);
       _context->setVkObjectName(descSet, VK_OBJECT_TYPE_DESCRIPTOR_SET,
                                 "DescriptorSet: " + set.name + " " + std::to_string(i));
@@ -685,9 +686,10 @@ void Pipeline::createComputePipeline() {
 
   initDescriptorLayout();
 
-  std::vector<VkDescriptorSetLayout> descSetLayouts;
+  // Vulkan indexes this array by set number, not unordered-map iteration order.
+  std::vector<VkDescriptorSetLayout> descSetLayouts(_descriptorSets.size());
   for (const auto& set : _descriptorSets) {
-    descSetLayouts.push_back(set.second.vkLayout);
+    descSetLayouts.at(set.first) = set.second.vkLayout;
   }
 
   _vkPipelineLayout =

@@ -5,14 +5,15 @@
 namespace whzengine {
 
 struct FullScreenPushConst {
-  glm::vec4 showAsDepth;
+  uint32_t showAsDepth;
 };
 
 FullScreenPass::FullScreenPass(bool useDynamicRendering)
     : _useDynamicRendering(useDynamicRendering) {}
 
 void FullScreenPass::init(whzcore::Context* ctx,
-                          std::vector<VkFormat> colorTextureFormats) {
+                          std::vector<VkFormat> colorTextureFormats,
+                          const std::string& shaderDirectory) {
   _context = ctx;
   _width = _context->swapchain()->extent().width;
   _height = _context->swapchain()->extent().height;
@@ -31,8 +32,7 @@ void FullScreenPass::init(whzcore::Context* ctx,
     }
   }
 
-  auto resourcesPath = utils::getExecutablePath();
-  resourcesPath = resourcesPath.parent_path() / "resources/shaders";
+  const std::filesystem::path resourcesPath(shaderDirectory);
 
   auto vertexShader =
       _context->createSlangShaderModule((resourcesPath / "fullscreen.slang").string(),
@@ -147,7 +147,7 @@ void FullScreenPass::render(VkCommandBuffer cmdBuf, uint32_t index, bool showAsD
   vkCmdSetScissor(cmdBuf, 0, 1, &scissor);
 
   FullScreenPushConst pushConst;
-  pushConst.showAsDepth.x = showAsDepth;
+  pushConst.showAsDepth = showAsDepth;
   _pipeline->updatePushConstants(cmdBuf, VK_SHADER_STAGE_FRAGMENT_BIT,
                                  sizeof(FullScreenPushConst), &pushConst);
 

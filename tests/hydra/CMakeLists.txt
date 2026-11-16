@@ -37,7 +37,10 @@ find_package(Threads REQUIRED)
 add_executable(HdWolfiSceneSnapshotTest SceneSnapshotTest.cpp)
 target_compile_features(HdWolfiSceneSnapshotTest PRIVATE cxx_std_20)
 target_include_directories(HdWolfiSceneSnapshotTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(HdWolfiSceneSnapshotTest PRIVATE hdWolfi hd usd Threads::Threads)
+# hdWolfi brings in hgiVulkan even for CPU-only scene tests; keep the host
+# loader first here too so OpenUSD's Xlib presentation symbol resolves.
+target_link_libraries(HdWolfiSceneSnapshotTest PRIVATE
+    ${HD_WOLFI_HOST_VULKAN} hdWolfi hd usd Threads::Threads)
 add_test(NAME HdWolfiSceneSnapshotTest COMMAND HdWolfiSceneSnapshotTest)
 set_tests_properties(HdWolfiSceneSnapshotTest PROPERTIES LABELS "hydra;cpu")
 
@@ -55,3 +58,34 @@ target_compile_definitions(WhazabiEngineRendererTest PRIVATE
     ENGINE_TEST_SHADERS="${CMAKE_SOURCE_DIR}/src/engine/shaders")
 add_test(NAME WhazabiEngineRendererTest COMMAND WhazabiEngineRendererTest)
 set_tests_properties(WhazabiEngineRendererTest PROPERTIES LABELS "engine;gpu" TIMEOUT 60)
+
+add_executable(WhazabiEngineDepthPyramidTest EngineDepthPyramidTest.cpp)
+target_include_directories(WhazabiEngineDepthPyramidTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(WhazabiEngineDepthPyramidTest PRIVATE whazabi_engine)
+target_compile_definitions(WhazabiEngineDepthPyramidTest PRIVATE
+    ENGINE_TEST_SHADERS="${CMAKE_SOURCE_DIR}/src/engine/shaders")
+add_test(NAME WhazabiEngineDepthPyramidTest COMMAND WhazabiEngineDepthPyramidTest)
+set_tests_properties(WhazabiEngineDepthPyramidTest PROPERTIES LABELS "engine;gpu" TIMEOUT 60)
+
+add_executable(WhazabiEngineCullingTest EngineCullingTest.cpp)
+target_include_directories(WhazabiEngineCullingTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(WhazabiEngineCullingTest PRIVATE whazabi_engine)
+target_compile_definitions(WhazabiEngineCullingTest PRIVATE
+    ENGINE_TEST_SHADERS="${CMAKE_SOURCE_DIR}/src/engine/shaders")
+add_test(NAME WhazabiEngineCullingTest COMMAND WhazabiEngineCullingTest)
+set_tests_properties(WhazabiEngineCullingTest PROPERTIES LABELS "engine;gpu" TIMEOUT 60)
+
+add_executable(WhazabiEngineShaderReferenceTest EngineShaderReferenceTest.cpp)
+target_include_directories(WhazabiEngineShaderReferenceTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(WhazabiEngineShaderReferenceTest PRIVATE whazabi_engine)
+target_compile_definitions(WhazabiEngineShaderReferenceTest PRIVATE
+    ENGINE_TEST_SHADERS="${CMAKE_SOURCE_DIR}/src/engine/shaders")
+add_test(NAME WhazabiEngineShaderReferenceTest COMMAND WhazabiEngineShaderReferenceTest)
+set_tests_properties(WhazabiEngineShaderReferenceTest PROPERTIES LABELS "engine;gpu" TIMEOUT 60)
+
+if(SLANGC_EXECUTABLE AND Python3_EXECUTABLE)
+    add_test(NAME WhazabiSlangShaderInterfaceTest
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/SlangShaderInterfaceTest.py"
+            "${SLANGC_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/src/engine/shaders")
+    set_tests_properties(WhazabiSlangShaderInterfaceTest PROPERTIES LABELS "engine;cpu" TIMEOUT 60)
+endif()

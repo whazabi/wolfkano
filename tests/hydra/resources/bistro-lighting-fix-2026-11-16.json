@@ -1,0 +1,93 @@
+{
+  "metersPerUnit": 1.0,
+  "cases": {
+    "camera-fallback": {
+      "non_dark_pixels": 1151,
+      "white_pixels": 0,
+      "white_fraction": 0.0,
+      "mean_non_dark_rgb": [
+        6.443092962641182,
+        17.28931364031277,
+        36.14509122502172
+      ]
+    },
+    "camera-disabled": {
+      "non_dark_pixels": 26,
+      "white_pixels": 0,
+      "white_fraction": 0.0,
+      "mean_non_dark_rgb": [
+        100.88461538461539,
+        18.807692307692307,
+        59.26923076923077
+      ]
+    },
+    "dome": {
+      "non_dark_pixels": 1151,
+      "white_pixels": 0,
+      "white_fraction": 0.0,
+      "mean_non_dark_rgb": [
+        6.443092962641182,
+        17.28931364031277,
+        36.14509122502172
+      ]
+    },
+    "explicit-intensity-5": {
+      "non_dark_pixels": 1151,
+      "white_pixels": 0,
+      "white_fraction": 0.0,
+      "mean_non_dark_rgb": [
+        6.443092962641182,
+        17.28931364031277,
+        36.14509122502172
+      ]
+    },
+    "explicit-intensity-5e-6": {
+      "non_dark_pixels": 1151,
+      "white_pixels": 0,
+      "white_fraction": 0.0,
+      "mean_non_dark_rgb": [
+        6.439617723718506,
+        17.2884448305821,
+        36.144222415291054
+      ]
+    },
+    "ao-disabled": {
+      "non_dark_pixels": 1787,
+      "white_pixels": 0,
+      "white_fraction": 0.0,
+      "mean_non_dark_rgb": [
+        12.855623950755456,
+        23.177392277560156,
+        39.57022943480694
+      ]
+    },
+    "ao-enabled": {
+      "non_dark_pixels": 1519,
+      "white_pixels": 0,
+      "white_fraction": 0.0,
+      "mean_non_dark_rgb": [
+        13.76695194206715,
+        23.50427913100724,
+        39.49769585253456
+      ]
+    },
+    "ao-repeated": {
+      "non_dark_pixels": 1519,
+      "white_pixels": 0,
+      "white_fraction": 0.0,
+      "mean_non_dark_rgb": [
+        13.76695194206715,
+        23.50427913100724,
+        39.49769585253456
+      ]
+    }
+  },
+  "ssao_effect": {
+    "changed_pixels": 13066,
+    "sum_rgb_absolute_difference": 62406
+  },
+  "ssao_static_repeat": {
+    "changed_pixels": 0,
+    "sum_rgb_absolute_difference": 0
+  }
+}

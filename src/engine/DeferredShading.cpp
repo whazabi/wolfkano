@@ -16,9 +16,10 @@ void DeferredShading::initOffscreen(whzcore::Context& context,
                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT});
   bindings.push_back({7, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT});
-  _offscreen->Init(directory + "/geometry.vert", directory + "/geometry.frag",
+  _offscreen->Init(directory + "/gbuffer.slang", directory + "/gbuffer.slang",
                    {VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT,
-                    VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT,
+                    VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT,
+                    VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R32G32_SFLOAT,
                     VK_FORMAT_R32_SINT, VK_FORMAT_R32_SINT},
                    depth, bindings, 96, true);
 }

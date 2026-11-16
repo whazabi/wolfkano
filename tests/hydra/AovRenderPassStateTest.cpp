@@ -1,3 +1,4 @@
+#include <pxr/base/gf/frustum.h>
 #include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/gf/rect2i.h>
 #include <pxr/base/gf/vec2f.h>
@@ -392,6 +393,19 @@ int main() {
     std::cerr << "CPU picking did not return the transformed mesh\n";
     return 1;
   }
+  // A large far/near ratio collapses the far homogeneous w in float precision.
+  // Pick rays must still originate at the host's OpenGL near plane and remain finite.
+  GfFrustum distantFar;
+  distantFar.SetPerspective(60., 1., .001, 1e12);
+  pickContext.viewMatrix.SetLookAt(GfVec3d(0, 0, 2), GfVec3d(0, 0, .5), GfVec3d(0, 1, 0));
+  pickContext.projectionMatrix = distantFar.ComputeProjectionMatrix();
+  control->SetTaskContextData(HdxPickTokens->pickParams, VtValue(pickContext));
+  control->Execute({kPickTaskPath});
+  if (hits.size() != 1 || hits.front().objectId != kMeshPath ||
+      std::abs(hits.front().worldSpaceHitPoint[2] - .5) > 1e-4) {
+    std::cerr << "Perspective picking failed with a distant far plane\n";
+    return 1;
+  }
 
   // Assert behavior, not wall-clock thresholds: camera/state changes must
   // preserve vertex buffers, while a geometry edit uploads just that mesh.
@@ -459,6 +473,11 @@ int main() {
   const float* beforeDepth = static_cast<const float*>(depth->Map());
   const float expectedNearDepth = beforeDepth ? beforeDepth[center / 4] : -99;
   depth->Unmap();
+  const auto* beforeColor = static_cast<const unsigned char*>(color->Map());
+  const GfVec3i expectedNearColor = beforeColor
+      ? GfVec3i(beforeColor[center], beforeColor[center + 1], beforeColor[center + 2])
+      : GfVec3i(-1);
+  color->Unmap();
   // A farther mesh drawn later must not overwrite nearest color/ID output.
   const SdfPath backPath("/zBack");
   sceneIndex->AddPrims(
@@ -468,7 +487,9 @@ int main() {
   const GfVec3i actualColor =
       overlap ? GfVec3i(overlap[center], overlap[center + 1], overlap[center + 2])
               : GfVec3i(-1);
-  const bool nearestColor = overlap && overlap[center + 2] > overlap[center] * 2;
+  // Untextured meshes share the reference gray material. Compare to the
+  // receiver's prior shaded output; displayColor no longer identifies a mesh.
+  const bool nearestColor = overlap && actualColor == expectedNearColor;
   color->Unmap();
   auto* primIds = control->GetRenderBuffer(kAovScope.AppendChild(HdAovTokens->primId));
   auto* instanceIds =
@@ -484,7 +505,8 @@ int main() {
   const float* afterDepth = static_cast<const float*>(depth->Map());
   const float observedDepth = afterDepth ? afterDepth[center / 4] : -99;
   depth->Unmap();
-  if (!nearestColor || !nearestId || !instanceIdCorrect) {
+  if (!nearestColor || !nearestId || !instanceIdCorrect ||
+      observedDepth != expectedNearDepth) {
     std::cerr << "MRT depth/ID prepass lost nearest-surface ordering: color="
               << actualColor << ", prim=" << actualId << ", instance=" << actualInstance
               << ", depth=" << observedDepth << ", before=" << expectedNearDepth << "\n";

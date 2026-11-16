@@ -12,7 +12,8 @@ class FullScreenPass {
  public:
   FullScreenPass(bool useDynamicRendering = false);
 
-  void init(whzcore::Context* ctx, std::vector<VkFormat> colorTextureFormats);
+  void init(whzcore::Context* ctx, std::vector<VkFormat> colorTextureFormats,
+            const std::string& shaderDirectory);
   void render(VkCommandBuffer cmdBuf, uint32_t index, bool showAsDepth = false);
 
   std::shared_ptr<whzcore::Pipeline> pipeline() const { return _pipeline; }

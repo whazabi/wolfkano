@@ -9,6 +9,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <stdexcept>
 
 #include "Context.h"
 #include "Utils.h"
@@ -237,48 +238,32 @@ void ShaderModule::createShader(Slang::ComPtr<slang::ISession> slangSession,
                                 const std::string& filePath,
                                 const std::string& entryPointName,
                                 const std::string& name) {
-  slang::IModule* module = nullptr;
-  {
-    Slang::ComPtr<slang::IBlob> diagnosticBlob;
-    module = slangSession->loadModule(filePath.c_str(), diagnosticBlob.writeRef());
-    if (diagnosticBlob != nullptr) {
-      std::cerr << static_cast<const char*>(diagnosticBlob->getBufferPointer())
-                << std::endl;
-    }
-    if (!module) ASSERT(false, "Failed to load module");
-  }
-
+  auto check = [&](SlangResult result, const char* operation,
+                   const Slang::ComPtr<slang::IBlob>& diagnostic) {
+    const std::string message = diagnostic
+        ? static_cast<const char*>(diagnostic->getBufferPointer()) : "";
+    if (SLANG_FAILED(result))
+      throw std::runtime_error("Slang " + std::string(operation) + " failed: " +
+                               filePath + " [" + entryPointName + "]\n" + message);
+    if (!message.empty()) std::cerr << message << std::endl;
+  };
+  if (!slangSession) throw std::runtime_error("Missing Slang session: " + filePath);
+  Slang::ComPtr<slang::IBlob> diagnostic;
+  auto module = slangSession->loadModule(filePath.c_str(), diagnostic.writeRef());
+  check(module ? SLANG_OK : SLANG_FAIL, "load", diagnostic);
   Slang::ComPtr<slang::IEntryPoint> entryPoint;
-  module->findEntryPointByName(entryPointName.c_str(), entryPoint.writeRef());
-
-  std::vector<slang::IComponentType*> componentTypes;
-  componentTypes.push_back(module);
-  componentTypes.push_back(entryPoint);
-
-  Slang::ComPtr<slang::IComponentType> program;
-  {
-    Slang::ComPtr<slang::IBlob> diagnosticBlob;
-    SlangResult result = slangSession->createCompositeComponentType(
-        componentTypes.data(), componentTypes.size(), program.writeRef(),
-        diagnosticBlob.writeRef());
-    if (diagnosticBlob != nullptr) {
-      std::cerr << static_cast<const char*>(diagnosticBlob->getBufferPointer())
-                << std::endl;
-    }
-    if (SLANG_FAILED(result)) ASSERT(false, "Failed to create composite component type");
-  }
-
+  check(module->findEntryPointByName(entryPointName.c_str(), entryPoint.writeRef()),
+        "entry point", {});
+  slang::IComponentType* components[] = {module, entryPoint};
+  Slang::ComPtr<slang::IComponentType> program, linked;
+  auto result = slangSession->createCompositeComponentType(
+      components, 2, program.writeRef(), diagnostic.writeRef());
+  check(result, "compose", diagnostic);
+  result = program->link(linked.writeRef(), diagnostic.writeRef());
+  check(result, "link", diagnostic);
   Slang::ComPtr<slang::IBlob> spirvCode;
-  {
-    Slang::ComPtr<slang::IBlob> diagnosticBlob;
-    SlangResult result =
-        program->getEntryPointCode(0, 0, spirvCode.writeRef(), diagnosticBlob.writeRef());
-    if (diagnosticBlob != nullptr) {
-      std::cerr << static_cast<const char*>(diagnosticBlob->getBufferPointer())
-                << std::endl;
-    }
-    if (SLANG_FAILED(result)) ASSERT(false, "Failed to get entry point code");
-  }
+  result = linked->getEntryPointCode(0, 0, spirvCode.writeRef(), diagnostic.writeRef());
+  check(result, "SPIR-V generation", diagnostic);
 
   const VkShaderModuleCreateInfo createInfo = {
       .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,

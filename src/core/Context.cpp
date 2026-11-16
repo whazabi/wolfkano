@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <filesystem>
 #include <glm/glm.hpp>
 #include <iostream>
 #include <iterator>
@@ -346,34 +347,7 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
 
   setVkObjectName(_surface, VK_OBJECT_TYPE_SURFACE_KHR, "Surface: " + name);
 
-  // Create Slang GlobalSession for managing shader modules
-  if (SLANG_FAILED(slang::createGlobalSession(_slangGlobalSession.writeRef()))) {
-    std::cerr << "Failed to create Slang GlobalSession" << std::endl;
-    exit(EXIT_FAILURE);
-  }
 
-  slang::SessionDesc sessionDesc = {};
-  slang::TargetDesc targetDesc = {};
-  targetDesc.format = SLANG_SPIRV;
-  targetDesc.profile = _slangGlobalSession->findProfile("spirv_1_6");
-  targetDesc.flags = 0;
-
-  // Make slangc support entrypoints differing from "main"
-  slang::CompilerOptionEntry optionEntry = {};
-  optionEntry.name = slang::CompilerOptionName::VulkanUseEntryPointName;
-  optionEntry.value.kind = slang::CompilerOptionValueKind::Int;
-  optionEntry.value.intValue0 = 1;
-
-  sessionDesc.targets = &targetDesc;
-  sessionDesc.targetCount = 1;
-  sessionDesc.compilerOptionEntryCount = 1;
-  sessionDesc.compilerOptionEntries = &optionEntry;
-
-  if (SLANG_FAILED(
-          _slangGlobalSession->createSession(sessionDesc, _slangSession.writeRef()))) {
-    std::cerr << "Failed to create Slang Session" << std::endl;
-    exit(EXIT_FAILURE);
-  }
 }
 
 Context::Context(const VulkanDeviceBinding& b)
@@ -721,8 +695,36 @@ std::shared_ptr<ShaderModule> Context::createShaderModule(const std::string& fil
 std::shared_ptr<ShaderModule> Context::createSlangShaderModule(
     const std::string& filePath, VkShaderStageFlagBits stages,
     const std::string& entryPoint) {
-  return std::make_shared<ShaderModule>(this, this->_slangSession, filePath, stages,
-                                        entryPoint);
+  // Slang sessions cache modules; serialize compilation within a context. The same
+  // path/profile policy applies to native and host-borrowed Vulkan devices.
+  std::lock_guard<std::mutex> lock(_slangMutex);
+  const auto path = std::filesystem::canonical(filePath);
+  const auto directory = path.parent_path().string();
+  if (!_slangGlobalSession &&
+      SLANG_FAILED(slang::createGlobalSession(_slangGlobalSession.writeRef())))
+    throw std::runtime_error("Cannot initialize Slang for " + path.string());
+  auto& session = _slangSessions[directory];
+  if (!session) {
+    slang::TargetDesc target{};
+    target.format = SLANG_SPIRV;
+    target.profile = _slangGlobalSession->findProfile("spirv_1_3");
+    slang::CompilerOptionEntry option{};
+    option.name = slang::CompilerOptionName::VulkanUseEntryPointName;
+    option.value.kind = slang::CompilerOptionValueKind::Int;
+    option.value.intValue0 = 1;
+    const char* searchPath = directory.c_str();
+    slang::SessionDesc desc{};
+    desc.targets = &target;
+    desc.targetCount = 1;
+    desc.defaultMatrixLayoutMode = SLANG_MATRIX_LAYOUT_ROW_MAJOR;
+    desc.searchPaths = &searchPath;
+    desc.searchPathCount = 1;
+    desc.compilerOptionEntries = &option;
+    desc.compilerOptionEntryCount = 1;
+    if (SLANG_FAILED(_slangGlobalSession->createSession(desc, session.writeRef())))
+      throw std::runtime_error("Cannot create Slang session for " + directory);
+  }
+  return std::make_shared<ShaderModule>(this, session, path.string(), stages, entryPoint);
 }
 
 std::shared_ptr<ShaderModule> Context::createShaderModule(const std::string& filePath,

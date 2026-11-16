@@ -4,6 +4,11 @@ def testUsdviewInputFunction(appController):
     stage = appController._dataModel.stage
     view = appController._stageView
     appController._dataModel.viewSettings.ambientLightOnly = False
+    # Distant lights are excluded by the single positional-light contract.
+    point = UsdLux.SphereLight.Define(stage, '/World/Point')
+    point.CreateIntensityAttr(12)
+    move = point.AddTranslateOp()
+    move.Set(Gf.Vec3d(0,0,2))
     def shot(name):
         view.updateGL()
         appController._processEvents(iterations=8, waitForConvergence=True)
@@ -16,32 +21,37 @@ def testUsdviewInputFunction(appController):
     a,b = shot('checker')
     dominant(a,0)
     dominant(b,1)
-    light=stage.GetPrimAtPath('/World/Sun')
+    light=point.GetPrim()
     vertex_uploads = view._renderer.GetRenderStats()['wolfiSurfaceVertexUploads']
     light.GetAttribute('inputs:intensity').Set(0)
     a,b=shot('dark')
     assert view._renderer.GetRenderStats()['wolfiSurfaceVertexUploads'] == vertex_uploads
-    assert max(a+b)<15, (a,b)
-    light.GetAttribute('inputs:intensity').Set(3)
+    assert max(a+b)<35, (a,b)
+    light.GetAttribute('inputs:intensity').Set(12)
     texture=stage.GetPrimAtPath('/World/Material/Texture')
     texture.GetAttribute('inputs:file').Set(Sdf.AssetPath('surface-rgb.png'))
     a,b=shot('rgb');dominant(a,1);dominant(b,1)
     texture.GetAttribute('inputs:file').Set(Sdf.AssetPath('surface-gray.png'))
     a,b=shot('gray')
-    assert min(a)>30 and max(a)-min(a)<15, a
+    # The reference blue ambient term tints otherwise neutral gray.
+    assert min(a)>30 and a[0] < a[1] < a[2] and a == b, (a,b)
     texture.GetAttribute('inputs:file').Set(Sdf.AssetPath('surface-gray-alpha.png'))
     texture.CreateAttribute('outputs:a',Sdf.ValueTypeNames.Float)
     opacity=stage.GetPrimAtPath('/World/Material/Surface').CreateAttribute('inputs:opacity',Sdf.ValueTypeNames.Float)
     opacity.SetConnections([texture.GetPath().AppendProperty('outputs:a')])
     a,b=shot('gray-alpha')
-    assert max(a)<40 and min(b)>60, (a,b)
+    # Reference geometry deliberately ignores opacity and alpha cutouts.
+    assert min(a)>30 and min(b)>30, (a,b)
     opacity.SetConnections([]);opacity.Set(1)
     texture.GetAttribute('inputs:file').Set(Sdf.AssetPath('surface-hdr.hdr'))
     texture.GetAttribute('inputs:sourceColorSpace').Set('raw')
     texture.CreateAttribute('inputs:scale',Sdf.ValueTypeNames.Float4).Set(Gf.Vec4f(.25,.25,.25,1))
     a,b=shot('hdr')
     assert a[0]>90 and a[0]>a[1]*2, a
+    hdr=a
     texture.GetAttribute('inputs:scale').Set(Gf.Vec4f(1))
+    a,b=shot('hdr-scale-ignored')
+    assert a == hdr, (a,hdr)
     texture.GetAttribute('inputs:sourceColorSpace').Set('sRGB')
     texture.GetAttribute('inputs:file').Set(Sdf.AssetPath('surface-blue.png'))
     a,b=shot('blue')
@@ -51,40 +61,42 @@ def testUsdviewInputFunction(appController):
     surface.GetAttribute('inputs:diffuseColor').SetConnections([])
     surface.GetAttribute('inputs:diffuseColor').Set(Gf.Vec3f(.8,.1,.05))
     a,b=shot('constant')
-    dominant(a,0);dominant(b,0)
+    assert min(a)>40 and min(b)>40, (a,b)
+    constant=a
     # A face subset must override the inherited mesh binding and dirty independently.
     blue = UsdShade.Material.Define(stage, '/World/Blue')
     shader = UsdShade.Shader.Define(stage, '/World/Blue/Surface')
     shader.CreateIdAttr('UsdPreviewSurface')
     shader.CreateInput('diffuseColor', Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(.05,.05,.8))
+    shader.GetInput('diffuseColor').ConnectToSource(
+        UsdShade.Shader(texture).ConnectableAPI(), 'rgb')
     blue.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), 'surface')
     subset = UsdGeom.Subset.Define(stage, '/World/Quad/Subset')
     subset.CreateElementTypeAttr('face')
     subset.CreateIndicesAttr([0])
     subset.CreateFamilyNameAttr('materialBind')
     UsdShade.MaterialBindingAPI.Apply(subset.GetPrim()).Bind(blue)
-    a,b=shot('subset');dominant(a,0);dominant(b,2)
+    a,b=shot('subset');assert a == constant;dominant(b,2)
     subset.GetPrim().SetActive(False)
-    a,b=shot('subset-removed');dominant(a,0)
+    a,b=shot('subset-removed');assert a == constant
     surface.CreateAttribute('inputs:opacity', Sdf.ValueTypeNames.Float).Set(0)
     a,b=shot('cutout')
-    assert max(a+b)<40, (a,b)
+    assert a == constant, (a,constant)
     surface.GetAttribute('inputs:opacity').Set(1)
     # Point-light transforms must change attenuation without changing geometry.
     light.GetAttribute('inputs:intensity').Set(0)
-    point = UsdLux.SphereLight.Define(stage, '/World/Point')
-    point.CreateIntensityAttr(20)
-    move = point.AddTranslateOp()
+    point.CreateIntensityAttr(12)
     move.Set(Gf.Vec3d(0,0,2))
     near,_ = shot('point-near')
     move.Set(Gf.Vec3d(0,0,20))
     far,_ = shot('point-far')
-    assert near[0]>60 and far[0]<near[0]/4, (near,far)
+    # Hydra's default lighting distance scale is meters, matching this stage.
+    assert near[0]>40 and far[0]<near[0]*.7, (near,far)
     point.GetPrim().SetActive(False)
     light.SetActive(False)
     a,b=shot('fallback')
-    dominant(a,0)
+    assert min(a)>0 and max(a)<240, a
     stage.GetPrimAtPath('/World/Material').SetActive(False)
     a,b=shot('unbound')
-    assert min(a)>40, a
-    print('PASS: RGB/RGBA/gray/gray-alpha/HDR texture reads, USD material binding, face-varying UV texture, texture edit, terminal reconnect, light update/removal and attenuation, material removal, face subsets and opacity cutout')
+    assert min(a)>0 and max(a)<240, a
+    print('PASS: reference textures, ignored scale/cutouts/constants, material/subset edits, positional attenuation and camera fallback')

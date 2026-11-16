@@ -11,6 +11,19 @@ def testUsdviewInputFunction(appController):
 
     before = draw()
     assert before['wolfiDeferredFrames'] > 0
+    assert engine.GetRendererSetting('wolfi:primaryLight') == ''
+    assert engine.GetRendererSetting('wolfi:enableCameraLight')
+    assert engine.GetRendererSetting('wolfi:metersPerUnit') == 1.0
+    engine.SetRendererSetting('wolfi:enableCameraLight', False)
+    draw()
+    image = appController.GrabViewportShot()
+    # Avoid the red world-axis overlay through the center of the quad.
+    dark = image.pixelColor(image.width()*3//10, image.height()*4//10)
+    assert max(dark.red(), dark.green(), dark.blue()) < 5, dark.getRgb()
+    engine.SetRendererSetting('wolfi:enableCameraLight', True)
+    engine.SetRendererSetting('wolfi:primaryLight', '/World/Sun')
+    draw()  # Distant lights are rejected with a camera-fallback diagnostic.
+    engine.SetRendererSetting('wolfi:primaryLight', '')
     for name in ('wolfi:enableSSAO', 'wolfi:enableShadows'):
         assert not engine.GetRendererSetting(name)
         engine.SetRendererSetting(name, True)

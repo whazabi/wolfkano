@@ -1,0 +1,103 @@
+Lighting and SSAO correction validation — 2026-11-16
+
+Optimized CTest
+Test project /home/whazabi/git/whazabi_renderer/build-hydra-2608/usdview/wolfi-perf
+      Start  1: HdWolfiRendererIntegrationTest
+ 1/10 Test  #1: HdWolfiRendererIntegrationTest .....   Passed    0.62 sec
+      Start  2: HdWolfiPluginDiscoveryTest
+ 2/10 Test  #2: HdWolfiPluginDiscoveryTest .........   Passed    0.29 sec
+      Start  3: HdWolfiPluginSupportTest
+ 3/10 Test  #3: HdWolfiPluginSupportTest ...........   Passed    0.14 sec
+      Start  4: HdWolfiSceneSnapshotTest
+ 4/10 Test  #4: HdWolfiSceneSnapshotTest ...........   Passed    0.06 sec
+      Start  5: HdWolfiTextureLoadQueueTest
+ 5/10 Test  #5: HdWolfiTextureLoadQueueTest ........   Passed    0.02 sec
+      Start  6: WhazabiEngineRendererTest
+ 6/10 Test  #6: WhazabiEngineRendererTest ..........   Passed    1.09 sec
+      Start  7: WhazabiEngineDepthPyramidTest
+ 7/10 Test  #7: WhazabiEngineDepthPyramidTest ......   Passed    0.81 sec
+      Start  8: WhazabiEngineCullingTest
+ 8/10 Test  #8: WhazabiEngineCullingTest ...........   Passed    0.77 sec
+      Start  9: WhazabiEngineShaderReferenceTest
+ 9/10 Test  #9: WhazabiEngineShaderReferenceTest ...   Passed    0.91 sec
+      Start 10: WhazabiSlangShaderInterfaceTest
+10/10 Test #10: WhazabiSlangShaderInterfaceTest ....   Passed    6.88 sec
+
+100% tests passed, 0 tests failed out of 10
+
+Label Time Summary:
+cpu       =   7.11 sec*proc (4 tests)
+engine    =  10.47 sec*proc (5 tests)
+gpu       =   4.50 sec*proc (6 tests)
+hydra     =   1.14 sec*proc (5 tests)
+
+Total Test time (real) =  11.61 sec
+
+Debug CTest
+Test project /home/whazabi/git/whazabi_renderer/build-hydra-2608/usdview/wolfi-build
+      Start  1: HdWolfiRendererIntegrationTest
+ 1/10 Test  #1: HdWolfiRendererIntegrationTest .....   Passed    0.59 sec
+      Start  2: HdWolfiPluginDiscoveryTest
+ 2/10 Test  #2: HdWolfiPluginDiscoveryTest .........   Passed    0.36 sec
+      Start  3: HdWolfiPluginSupportTest
+ 3/10 Test  #3: HdWolfiPluginSupportTest ...........   Passed    0.14 sec
+      Start  4: HdWolfiSceneSnapshotTest
+ 4/10 Test  #4: HdWolfiSceneSnapshotTest ...........   Passed    0.07 sec
+      Start  5: HdWolfiTextureLoadQueueTest
+ 5/10 Test  #5: HdWolfiTextureLoadQueueTest ........   Passed    0.02 sec
+      Start  6: WhazabiEngineRendererTest
+ 6/10 Test  #6: WhazabiEngineRendererTest ..........   Passed    1.06 sec
+      Start  7: WhazabiEngineDepthPyramidTest
+ 7/10 Test  #7: WhazabiEngineDepthPyramidTest ......   Passed    0.82 sec
+      Start  8: WhazabiEngineCullingTest
+ 8/10 Test  #8: WhazabiEngineCullingTest ...........   Passed    0.78 sec
+      Start  9: WhazabiEngineShaderReferenceTest
+ 9/10 Test  #9: WhazabiEngineShaderReferenceTest ...   Passed    0.87 sec
+      Start 10: WhazabiSlangShaderInterfaceTest
+10/10 Test #10: WhazabiSlangShaderInterfaceTest ....   Passed    6.91 sec
+
+100% tests passed, 0 tests failed out of 10
+
+Label Time Summary:
+cpu       =   7.14 sec*proc (4 tests)
+engine    =  10.44 sec*proc (5 tests)
+gpu       =   4.47 sec*proc (6 tests)
+hydra     =   1.17 sec*proc (5 tests)
+
+Total Test time (real) =  11.61 sec
+
+Optimized shader/reference GPU validation
+PASS: six G-buffer channels, normal reconstruction, velocity and IDs
+PASS: spotlight BRDF, cone rejection, distance scaling, ambient/emissive/AO and fractional PCF
+PASS: 16-sample SSAO flat-plane and neutral background fixtures
+PASS: perspective/orthographic SSAO contact occlusion and scene/camera transform invariance
+
+Debug shader/reference GPU validation
+PASS: six G-buffer channels, normal reconstruction, velocity and IDs
+PASS: spotlight BRDF, cone rejection, distance scaling, ambient/emissive/AO and fractional PCF
+PASS: 16-sample SSAO flat-plane and neutral background fixtures
+PASS: perspective/orthographic SSAO contact occlusion and scene/camera transform invariance
+
+Native renderer GPU validation
+PASS: native engine without Hydra, borrowed-device lifetime, deferred color, picking, culling/effect toggles and empty clear
+
+usdview material regression
+PASS: reference textures, ignored scale/cutouts/constants, material/subset edits, positional attenuation and camera fallback
+
+usdview fallback/settings regression
+PASS: shared deferred renderer, optional SSAO/shadows/culling and retained geometry
+
+usdview presentation/picking/resize
+PASS: Vulkan usdview presentation, picking and resize
+
+Installed-to-/tmp fallback/settings regression
+PASS: shared deferred renderer, optional SSAO/shadows/culling and retained geometry
+
+Installed-to-/tmp picking/resize
+PASS: Vulkan usdview presentation, picking and resize
+
+Bistro clipping/static-SSAO regression
+LIGHTING_INVESTIGATION {'metersPerUnit': 1.0, 'cases': {'camera-fallback': {'non_dark_pixels': 1151, 'white_pixels': 0, 'white_fraction': 0.0, 'mean_non_dark_rgb': [6.443092962641182, 17.28931364031277, 36.14509122502172]}, 'camera-disabled': {'non_dark_pixels': 26, 'white_pixels': 0, 'white_fraction': 0.0, 'mean_non_dark_rgb': [100.88461538461539, 18.807692307692307, 59.26923076923077]}, 'dome': {'non_dark_pixels': 1151, 'white_pixels': 0, 'white_fraction': 0.0, 'mean_non_dark_rgb': [6.443092962641182, 17.28931364031277, 36.14509122502172]}, 'explicit-intensity-5': {'non_dark_pixels': 1151, 'white_pixels': 0, 'white_fraction': 0.0, 'mean_non_dark_rgb': [6.443092962641182, 17.28931364031277, 36.14509122502172]}, 'explicit-intensity-5e-6': {'non_dark_pixels': 1151, 'white_pixels': 0, 'white_fraction': 0.0, 'mean_non_dark_rgb': [6.439617723718506, 17.2884448305821, 36.144222415291054]}, 'ao-disabled': {'non_dark_pixels': 1787, 'white_pixels': 0, 'white_fraction': 0.0, 'mean_non_dark_rgb': [12.855623950755456, 23.177392277560156, 39.57022943480694]}, 'ao-enabled': {'non_dark_pixels': 1519, 'white_pixels': 0, 'white_fraction': 0.0, 'mean_non_dark_rgb': [13.76695194206715, 23.50427913100724, 39.49769585253456]}, 'ao-repeated': {'non_dark_pixels': 1519, 'white_pixels': 0, 'white_fraction': 0.0, 'mean_non_dark_rgb': [13.76695194206715, 23.50427913100724, 39.49769585253456]}}, 'ssao_effect': {'changed_pixels': 13066, 'sum_rgb_absolute_difference': 62406}, 'ssao_static_repeat': {'changed_pixels': 0, 'sum_rgb_absolute_difference': 0}}
+
+System install remains incomplete: CMake could not set permissions on nobody-owned /opt files; sudo -n requires interactive authentication. Do not count /opt as a validated fixed bundle. Use the build-tree launcher or finish component installation interactively. Backup: /tmp/wolfi-before-lighting-ssao-fix-2026-11-16.tar.gz.
+No staging or commits performed. All original example shader digests unchanged. CRLF-aware whitespace and Python/launcher syntax checks pass.

@@ -39,7 +39,8 @@ class CullingComputePass {
   CullingComputePass() = default;
 
   void init(whzcore::Context* context, Camera* camera, const Model& model,
-            std::shared_ptr<whzcore::Buffer> inputIndirectBuffer);
+            std::shared_ptr<whzcore::Buffer> inputIndirectBuffer,
+            const std::string& shaderDirectory);
 
   void upload(whzcore::CommandQueueManager& cmdMgr);
 
