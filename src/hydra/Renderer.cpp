@@ -32,6 +32,15 @@
 
 PXR_NAMESPACE_OPEN_SCOPE
 
+#if defined(_WIN32) && PXR_VERSION == 2608
+// OpenUSD 26.08 omits HD_API on HdRenderer, so its out-of-line methods
+// are unavailable from the Windows DLL. Supply the base stubs locally.
+HdRenderer::~HdRenderer() = default;
+HdLegacyRenderControlInterface* HdRenderer::GetLegacyRenderControl() {
+  return nullptr;
+}
+#endif
+
 namespace {
 
 constexpr int kDefaultWidth = 256;

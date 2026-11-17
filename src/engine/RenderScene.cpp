@@ -7,8 +7,8 @@ void TransitionExternalImage(whzcore::Context& c, VkCommandBuffer cmd,
   b.newLayout = next;
   b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   b.image = image.image;
-  b.subresourceRange = {image.format == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_ASPECT_DEPTH_BIT
-                                                             : VK_IMAGE_ASPECT_COLOR_BIT,
+  b.subresourceRange = {VkImageAspectFlags(image.format == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_ASPECT_DEPTH_BIT
+                                                             : VK_IMAGE_ASPECT_COLOR_BIT),
                         0, 1, 0, 1};
   b.srcAccessMask = image.layout == VK_IMAGE_LAYOUT_UNDEFINED
                         ? 0

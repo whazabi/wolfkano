@@ -601,16 +601,16 @@ void Context::beginDebugUtilsLabel(VkCommandBuffer cmdBuffer, const std::string&
       .pLabelName = name.c_str(),
   };
   memcpy(utilsLabelInfo.color, &color[0], sizeof(float) * 4);
-  if (_deviceDispatch.vkCmdBeginDebugUtilsLabelEXT)
-    _deviceDispatch.vkCmdBeginDebugUtilsLabelEXT(cmdBuffer, &utilsLabelInfo);
+  if (_instanceDispatch.vkCmdBeginDebugUtilsLabelEXT)
+    _instanceDispatch.vkCmdBeginDebugUtilsLabelEXT(cmdBuffer, &utilsLabelInfo);
 
 #endif
 }
 
 void Context::endDebugUtilsLabel(VkCommandBuffer cmdBuffer) const {
 #if defined(VK_EXT_debug_utils) && defined(_WIN32)
-  if (_deviceDispatch.vkCmdEndDebugUtilsLabelEXT)
-    _deviceDispatch.vkCmdEndDebugUtilsLabelEXT(cmdBuffer);
+  if (_instanceDispatch.vkCmdEndDebugUtilsLabelEXT)
+    _instanceDispatch.vkCmdEndDebugUtilsLabelEXT(cmdBuffer);
 #endif
 }
 

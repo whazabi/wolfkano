@@ -61,9 +61,9 @@ int main(int argc, char**) {
       submit([&](VkCommandBuffer cmd) {
         transition(cmd, *texture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         VkBufferImageCopy copy{};
-        copy.imageSubresource = {format == VK_FORMAT_D32_SFLOAT
+        copy.imageSubresource = {VkImageAspectFlags(format == VK_FORMAT_D32_SFLOAT
                                      ? VK_IMAGE_ASPECT_DEPTH_BIT
-                                     : VK_IMAGE_ASPECT_COLOR_BIT,
+                                     : VK_IMAGE_ASPECT_COLOR_BIT),
                                  0, 0, 1};
         copy.imageExtent = {width, height, 1};
         ctx->vk().vkCmdCopyBufferToImage(cmd, staging->vkBuffer(), texture->vkImage(),

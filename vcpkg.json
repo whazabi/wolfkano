@@ -9,8 +9,10 @@
     "volk",
     "vulkan-memory-allocator",
     "glm",
+    "glfw3",
     {
       "name": "glfw3",
+      "platform": "!windows",
       "features": [
         "wayland"
       ]
