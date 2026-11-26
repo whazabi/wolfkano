@@ -1,26 +1,42 @@
 #include "DeferredShading.h"
 
-#include "OffscreenPass.h"
-
 namespace whzengine {
-void DeferredShading::initOffscreen(whzcore::Context& context,
-                                    const std::string& directory, VkFormat output,
-                                    VkFormat depth) {
-  _offscreen = std::make_shared<OffscreenPass>(context);
-  using B = OffscreenPass::Binding;
-  std::vector<B> bindings;
-  for (uint32_t i = 0; i < 6; ++i)
-    bindings.push_back(
-        {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT});
-  bindings.push_back({6, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                      VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT});
-  bindings.push_back({7, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                      VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT});
-  _offscreen->Init(directory + "/gbuffer.slang", directory + "/gbuffer.slang",
-                   {VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT,
-                    VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT,
-                    VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R32G32_SFLOAT,
-                    VK_FORMAT_R32_SINT, VK_FORMAT_R32_SINT},
-                   depth, bindings, 96, true);
+void DeferredShading::initPipeline(whzcore::Context& context,
+                                   const std::string& directory, VkFormat depth,
+                                   uint32_t textureCapacity, bool shadow) {
+  const std::vector<VkFormat> formats{VK_FORMAT_R16G16B16A16_SFLOAT,
+                                      VK_FORMAT_R16G16B16A16_SFLOAT,
+                                      VK_FORMAT_R16G16B16A16_SFLOAT,
+                                      VK_FORMAT_R16G16B16A16_SFLOAT,
+                                      VK_FORMAT_R32G32B32A32_SFLOAT,
+                                      VK_FORMAT_R32G32_SFLOAT,
+                                      VK_FORMAT_R32_SINT,
+                                      VK_FORMAT_R32_SINT};
+  const auto shader = directory + (shadow ? "/shadowPass.slang" : "/gbuffer.slang");
+  constexpr auto vertex = VK_SHADER_STAGE_VERTEX_BIT;
+  constexpr auto fragment = VK_SHADER_STAGE_FRAGMENT_BIT;
+  const auto vertexShader = context.createSlangShaderModule(shader, vertex, "vertexMain");
+  const auto fragmentShader = context.createSlangShaderModule(
+      shader, fragment, shadow ? "fragmentMain" : "fragmentWithPicking");
+
+  _pipeline = context.createGraphicsPipeline({
+      .sets = {
+          {0, {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, vertex}}},
+          {1, {{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, textureCapacity, fragment}}},
+          {2, {{0, VK_DESCRIPTOR_TYPE_SAMPLER, 1, fragment}}},
+          {3, {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4, vertex | fragment},
+               {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, fragment}}},
+      },
+      .vertexShader = vertexShader,
+      .fragmentShader = fragmentShader,
+      .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR},
+      .colorTextureFormats = shadow ? std::vector<VkFormat>{} : formats,
+      .depthTextureFormat = depth,
+      .cullMode = VK_CULL_MODE_NONE,
+      .depthTestEnabled = depth != VK_FORMAT_UNDEFINED,
+      .depthWriteEnabled = depth != VK_FORMAT_UNDEFINED,
+      .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
+      .descriptorSetMode = whzcore::Pipeline::DescriptorSetMode::Recyclable,
+  });
 }
 }  // namespace whzengine

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_inverse.hpp>
 #include <memory>
@@ -15,7 +17,7 @@ struct Vertex {
   glm::vec4 tangent = glm::vec4();
   glm::vec2 texCoord = glm::vec2();
   glm::vec2 texCoord1 = glm::vec2();
-  uint32_t material;
+  int32_t material;
 
   uint32_t _padding;  // for 16 byte alignment
 
@@ -26,6 +28,14 @@ struct Vertex {
     normal = normalMatrix * normal;
     tangent = glm::inverseTranspose(m) * tangent;
   }
+};
+// The bindless shaders load this record directly from a storage buffer.
+static_assert(sizeof(Vertex) == 64 && offsetof(Vertex, material) == 56);
+
+// LineVertex: Smaller struct for curves
+struct LineVertex {
+  glm::vec3 position;
+  glm::vec3 color;
 };
 
 struct Mesh {

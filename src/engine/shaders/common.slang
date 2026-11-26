@@ -1,31 +1,101 @@
-#include "frame.slang"
-// Fixed descriptors avoid requiring descriptor indexing from Hydra hosts.
-[[vk::binding(0, 0)]] Sampler2D baseMap;
-[[vk::binding(1, 0)]] Sampler2D roughMetalMap;
-[[vk::binding(2, 0)]] Sampler2D unusedMap;
-[[vk::binding(3, 0)]] Sampler2D normalMap;
-[[vk::binding(4, 0)]] Sampler2D emissiveMap;
-[[vk::binding(5, 0)]] Sampler2D opacityMap;
-struct Surface { float4 data[58]; };
-[[vk::binding(6, 0)]] ConstantBuffer<Surface> surface;
-struct Draw {
-    column_major float4x4 vp;
-    float4 camera;
-    float selected;
-    int objectId, instanceId;
-    float padding;
+#ifndef SHADER_INDIRECT_COMMON_SLANG
+#define SHADER_INDIRECT_COMMON_SLANG
+
+struct Vertex {
+  float posX;
+  float posY;
+  float posZ;
+  float normalX;
+  float normalY;
+  float normalZ;
+  float tangentX;
+  float tangentY;
+  float tangentZ;
+  float tangentW;
+  float uvX;
+  float uvY;
+  float uvX1;
+  float uvY1;
+  int material;
+
+  uint _padding;  // for 16 byte alignment
 };
-[[vk::push_constant]] ConstantBuffer<Draw> draw;
-struct VertexInput {
-    [[vk::location(0)]] float3 position : POSITION;
-    [[vk::location(1)]] float3 normal : NORMAL;
-    [[vk::location(2)]] float2 uv : TEXCOORD0;
-    [[vk::location(8)]] float4 tangent : TANGENT;
+
+struct IndirectDrawDataAndMeshData {
+  uint indexCount;
+  uint instanceCount;
+  uint firstIndex;
+  uint vertexOffset;
+  uint firstInstance;
+  uint meshId;
+  int materialIndex;
 };
-float4 worldPosition(float3 p) {
-    return surface.data[51]*p.x + surface.data[52]*p.y +
-           surface.data[53]*p.z + surface.data[54];
+
+struct MaterialData {
+  int basecolorIndex;
+  int basecolorSamplerIndex;
+  int metallicRoughnessIndex;
+  int metallicRoughnessSamplerIndex;
+  int normalIndex;
+  int normalSamplerIndex;
+  int emissiveIndex;
+  int emissiveSamplerIndex;
+  float metallicFactor;
+  float roughnessFactor;
+  float2 padding;
+  float4 basecolor;
+};
+
+struct TransformsData {
+  column_major float4x4 model;
+  column_major float4x4 view;
+  column_major float4x4 projection;
+  column_major float4x4 prevView;
+  column_major float4x4 jitterMat;
+};
+
+struct MeshBboxData {
+  float4 center;
+  float4 extents;
+};
+
+// --- BINDINGS ---
+
+[[vk::binding(0, 0)]]
+ConstantBuffer<TransformsData> MVP;
+
+[[vk::binding(0, 1)]]
+Texture2D BindlessImage2D[];
+
+[[vk::binding(0, 2)]]
+SamplerState BindlessSampler[];
+
+[[vk::binding(0, 3)]]
+ByteAddressBuffer bindlessBuffers[4];
+
+static const int VERTEX_INDEX = 0;
+static const int INDICES_INDEX = 1;
+static const int INDIRECT_DRAW_INDEX = 2;
+static const int MATERIAL_DATA_INDEX = 3;
+
+// --- HELPER FUNCTIONS ---
+
+Vertex LoadVertexFromBuffer(uint vertexId) {
+  return bindlessBuffers[VERTEX_INDEX].Load<Vertex>(vertexId * sizeof(Vertex));
 }
-float3 worldNormal(float3 n) {
-    return surface.data[55].xyz*n.x + surface.data[56].xyz*n.y + surface.data[57].xyz*n.z;
+
+uint LoadIndexFromBuffer(uint indexId) {
+  return bindlessBuffers[INDICES_INDEX].Load<uint>(indexId * sizeof(uint));
 }
+
+IndirectDrawDataAndMeshData LoadIndirectData(uint drawId) {
+  return bindlessBuffers[INDIRECT_DRAW_INDEX].Load<IndirectDrawDataAndMeshData>(
+      drawId * sizeof(IndirectDrawDataAndMeshData));
+}
+
+MaterialData LoadMaterialData(int materialIndex) {
+  return bindlessBuffers[MATERIAL_DATA_INDEX].Load<MaterialData>(materialIndex *
+                                                                 sizeof(MaterialData));
+}
+
+#endif 

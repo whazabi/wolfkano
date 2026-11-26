@@ -1,11 +1,8 @@
 #include <array>
-#include <cstring>
 #include <iostream>
 #include <stdexcept>
 
-#include "core/Pipeline.h"
-#include "core/ShaderModule.h"
-#include "engine/OffscreenPass.h"
+#include "engine/CullingComputePass.h"
 
 int main(int argc, char**) {
   auto context = std::make_shared<whzcore::Context>(
@@ -38,10 +35,8 @@ int main(int argc, char**) {
                                           {0, 0, -2},
                                           {0, 0, 2},
                                           {1.05f, 0, .5f}}};
-  uint32_t visible = 0;
   for (uint32_t i = 0; i < count; ++i) {
     bounds[i] = {glm::vec4(centers[i % 8], 1), glm::vec4(.1f)};
-    visible += i % 8 == 0 || i % 8 == 7;
   }
   auto upload = [&](const void* data, size_t bytes, VkBufferUsageFlags usage) {
     auto buffer = context->createPersistentBuffer(bytes, usage);
@@ -51,115 +46,83 @@ int main(int argc, char**) {
   };
   auto boxes = upload(bounds.data(), bounds.size() * sizeof(Bounds),
                       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-  for (bool compact : {false, true}) {
-    uint32_t stride = compact ? 7 : 5;
-    std::vector<uint32_t> commands(count * stride);
-    for (uint32_t i = 0; i < count; ++i) {
-      commands[i * stride] = i + 1;
-      commands[i * stride + 1] = 1;
-      commands[i * stride + 2] = i;  // Distinct payload for order-independent checking.
-    }
-    auto input =
-        upload(commands.data(), commands.size() * 4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    auto output = context->createReadbackBuffer(commands.size() * 4,
-                                                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    auto counter = context->createReadbackBuffer(
-        4, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-    std::shared_ptr<whzcore::Pipeline> pipeline;
-    std::unique_ptr<whzengine::OffscreenPass> fixed;
-    std::shared_ptr<whzcore::Buffer> uniform;
-    VkDescriptorSet set{};
-    if (compact) {
-      std::array<glm::vec4, 6> planes{{{1, 0, 0, 1},
-                                       {0, 1, 0, 1},
-                                       {-1, 0, 0, 1},
-                                       {0, -1, 0, 1},
-                                       {0, 0, 1, 0},
-                                       {0, 0, -1, 1}}};
-      uniform = upload(planes.data(), sizeof(planes), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
-      auto shader = context->createSlangShaderModule(
-          std::string(ENGINE_TEST_SHADERS) + "/cullingCompact.slang",
-          VK_SHADER_STAGE_COMPUTE_BIT, "compactMain");
-      whzcore::Pipeline::ComputePipelineDescriptor desc;
-      desc.computeShader = shader;
-      desc.pushConstants = {{VK_SHADER_STAGE_COMPUTE_BIT, 0, 4}};
-      for (uint32_t i = 0; i < 5; ++i)
-        desc.sets.push_back({i,
-                             {{0,
-                               i == 4 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
-                                      : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                               1, VK_SHADER_STAGE_COMPUTE_BIT}}});
-      pipeline = context->createComputePipeline(desc);
-      std::array buffers{boxes, input, output, counter, uniform};
-      for (uint32_t i = 0; i < buffers.size(); ++i) {
-        pipeline->allocateDescriptors({{i, 1}});
-        pipeline->bindResource(i, 0, 0, buffers[i], 0, buffers[i]->size(),
-                               i == 4 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
-                                      : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
-      }
-      pipeline->updateDescriptorSets();
-    } else {
-      std::array<unsigned char, 768> frame{};
-      const glm::mat4 identity(1);
-      const glm::vec4 viewport(0, 0, count, 0);
-      std::memcpy(frame.data(), &identity, sizeof(identity));
-      std::memcpy(frame.data() + 208, &viewport, sizeof(viewport));
-      uniform = upload(frame.data(), frame.size(), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
-      fixed = std::make_unique<whzengine::OffscreenPass>(*context);
-      fixed->InitCompute(
-          std::string(ENGINE_TEST_SHADERS) + "/culling.slang",
-          {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT},
-           {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT},
-           {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT},
-           {7, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT}});
-      set = fixed->Allocate();
-      fixed->Buffer(set, 0, *input);
-      fixed->Buffer(set, 1, *boxes);
-      fixed->Buffer(set, 2, *output);
-      fixed->Buffer(set, 7, *uniform);
-    }
-    for (int repeat = 0; repeat < 3; ++repeat) {
-      submit([&](VkCommandBuffer cmd) {
-        VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-        if (compact) {
-          context->vk().vkCmdFillBuffer(cmd, counter->vkBuffer(), 0, 4, 0);
-          barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-          barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-          context->vk().vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1,
-                                             &barrier, 0, nullptr, 0, nullptr);
-          pipeline->bind(cmd);
-          pipeline->bindDescriptorSets(cmd, {{0, 0}, {1, 0}, {2, 0}, {3, 0}, {4, 0}});
-          pipeline->updatePushConstants(cmd, VK_SHADER_STAGE_COMPUTE_BIT, 4, &count);
-        } else
-          fixed->Bind(cmd, set);
-        context->vk().vkCmdDispatch(cmd, (count + 255) / 256, 1, 1);
-        barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-        barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-        context->vk().vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                           VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0,
-                                           nullptr, 0, nullptr);
-      });
-      output->invalidate();
-      counter->invalidate();
-      auto actual = static_cast<const uint32_t*>(output->map());
-      auto actualCount = compact ? *static_cast<const uint32_t*>(counter->map()) : count;
-      if (compact && actualCount != visible)
-        throw std::runtime_error("Compacted draw count is incorrect");
-      std::vector<bool> seen(count);
-      for (uint32_t i = 0; i < actualCount; ++i) {
-        uint32_t id = actual[i * stride + 2];
-        if (id >= count || seen[id])
-          throw std::runtime_error("Invalid or duplicate culled command");
-        seen[id] = true;
-        bool expected = id % 8 == 0 || id % 8 == 7;
-        if ((actual[i * stride + 1] != 0) != expected || actual[i * stride] != id + 1)
-          throw std::runtime_error(
-              "Culled visible set differs from the six-plane reference");
-      }
-    }
-    if (fixed) fixed->Free(set);
-    std::cout << "PASS: " << (compact ? "compact" : "fixed-slot")
-              << " multi-workgroup culling\n";
+  using DrawRecord = std::array<uint32_t, 7>;  // Indirect command and mesh metadata.
+  std::vector<DrawRecord> commands(count);
+  for (uint32_t i = 0; i < count; ++i) {
+    commands[i] = {i + 1, i == 0 ? 0u : 2u, i * 3, i * 4, i * 5, i, i % 3};
   }
+  const size_t commandBytes = commands.size() * sizeof(DrawRecord);
+  auto input = upload(commands.data(), commandBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+  auto output = context->createReadbackBuffer(commandBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+  auto counter = context->createReadbackBuffer(
+      sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+  whzengine::CullingComputePass culling;
+  culling.initPipeline(*context, ENGINE_TEST_SHADERS);
+  auto pipeline = culling.pipeline();
+  std::array<glm::vec4, 6> planes{{{1, 0, 0, 1},
+                                  {0, 1, 0, 1},
+                                  {-1, 0, 0, 1},
+                                  {0, -1, 0, 1},
+                                  {0, 0, 1, 0},
+                                  {0, 0, -1, 1}}};
+  auto uniform = upload(planes.data(), sizeof(planes), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+  std::array buffers{boxes, input, output, counter, uniform};
+  whzengine::CullingComputePass::DescriptorSets sets{};
+  constexpr auto frustumSet = whzengine::CullingComputePass::CAMERA_FRUSTUM_SET;
+  for (uint32_t i = 0; i < sets.size(); ++i) {
+    sets[i] = pipeline->allocateDescriptorSet(i);
+    const auto type = i == frustumSet ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
+                                      : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    pipeline->updateBufferDescriptor(sets[i], 0, type, *buffers[i]);
+  }
+
+  // Fill two pools (16 frustum sets each, including the original set), then
+  // make room in the older pool while keeping the newer one full.
+  std::array<VkDescriptorSet, 31> extraFrustums{};
+  for (auto& set : extraFrustums) set = pipeline->allocateDescriptorSet(frustumSet);
+  const auto recycled = std::span(extraFrustums).first<8>();
+  for (auto set : recycled) pipeline->freeDescriptorSet(set);
+  for (auto& set : recycled) set = pipeline->allocateDescriptorSet(frustumSet);
+  for (auto set : {extraFrustums.front(), extraFrustums.back()})
+    pipeline->updateBufferDescriptor(set, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, *uniform);
+  size_t iteration = 0;
+  for (float leftPlane : {1.f, -.5f, -4.f, 1.f}) {
+    // Reuse the counter across dispatches with different visible counts, including zero.
+    planes[0].w = leftPlane;
+    uniform->copyDataToBuffer(planes.data(), sizeof(planes));
+    uniform->upload();
+    auto dispatchSets = sets;
+    dispatchSets[frustumSet] = iteration++ % 2 ? extraFrustums.front() : extraFrustums.back();
+    submit([&](VkCommandBuffer cmd) {
+      culling.record(cmd, dispatchSets, *counter, count);
+      VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+      barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+      barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+      context->vk().vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+                                                 VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                         VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0,
+                                         nullptr, 0, nullptr);
+    });
+    counter->invalidate();
+    uint32_t expectedCount = 0;
+    std::vector<bool> expected(count);
+    for (uint32_t i = 1; i < count; ++i) {
+      expected[i] = leftPlane > -4.f && (i % 8 == 7 || (leftPlane > 0.f && i % 8 == 0));
+      expectedCount += expected[i];
+    }
+    if (*static_cast<const uint32_t*>(counter->map()) != expectedCount)
+      throw std::runtime_error("GPU draw count differs from the frustum reference");
+
+    output->invalidate();
+    auto actual = static_cast<const DrawRecord*>(output->map());
+    for (uint32_t i = 0; i < expectedCount; ++i) {
+      const uint32_t meshId = actual[i][5];
+      if (meshId >= count || !expected[meshId] || actual[i] != commands[meshId])
+        throw std::runtime_error("Compacted draw or metadata differs from the frustum reference");
+      expected[meshId] = false;
+    }
+  }
+  for (auto set : extraFrustums) pipeline->freeDescriptorSet(set);
+  for (auto set : sets) pipeline->freeDescriptorSet(set);
+  std::cout << "PASS: compacted multi-workgroup culling, counter reset and descriptor recycling\n";
 }

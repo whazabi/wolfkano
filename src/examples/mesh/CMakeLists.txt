@@ -70,7 +70,9 @@ add_custom_target(DeferredShaderResources
         "${CMAKE_SOURCE_DIR}/src/engine/shaders"
         "$<TARGET_FILE_DIR:Deferred>/resources/engine-shaders")
 install(CODE [[
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/bin/resources/shaders/gpuCulling.comp")
     file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/bin/resources/engine-shaders/culling.comp")
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/bin/resources/engine-shaders/cullingCompact.slang")
     file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/bin/resources/engine-shaders/frame.glsl")
     file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/bin/resources/engine-shaders/fullscreen.vert")
     file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/bin/resources/engine-shaders/geometry.frag")

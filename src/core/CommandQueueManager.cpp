@@ -89,9 +89,15 @@ void CommandQueueManager::deallocateResources() {
   }
 }
 
+bool CommandQueueManager::hasPendingCommands() const {
+  return _dispatch->vkGetFenceStatus(_device, _fences[_fenceCurrentIndex]) != VK_SUCCESS;
+}
+
 VkCommandBuffer CommandQueueManager::startRecordCommands() {
-  VK_CHECK(_dispatch->vkWaitForFences(_device, 1, &_fences[_fenceCurrentIndex], true,
-                                      UINT32_MAX));
+  if (hasPendingCommands()) {
+    VK_CHECK(_dispatch->vkWaitForFences(_device, 1, &_fences[_fenceCurrentIndex],
+                                        VK_TRUE, UINT64_MAX));
+  }
   VK_CHECK(
       _dispatch->vkResetCommandBuffer(_commandBuffers[_commandBufferCurrentIndex],
                                       VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT));

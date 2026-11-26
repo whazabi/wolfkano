@@ -389,7 +389,7 @@ void Texture::generateMips(VkCommandBuffer cmdBuffer) {
 
   _context.beginDebugUtilsLabel(cmdBuffer, "Generate Mips", {0.0f, 1.0f, 0.0f, 1.0f});
   VkFormatProperties formatProps;
-  vkGetPhysicalDeviceFormatProperties(_context.physicalDevice().vkPhysicalDevice(),
+  _context.instanceVk().vkGetPhysicalDeviceFormatProperties(_context.physicalDevice().vkPhysicalDevice(),
                                       _format, &formatProps);
 
   ASSERT(formatProps.optimalTilingFeatures &

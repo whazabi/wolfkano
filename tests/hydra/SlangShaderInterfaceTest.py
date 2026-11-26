@@ -12,14 +12,18 @@ def fields(parameter):
 
 
 def check(compiler, directory):
+    shaders = Path(directory)
+    example = shaders.parents[1] / 'examples' / 'mesh' / 'resources' / 'shaders'
+    for name in ('common.slang', 'shadowPass.slang', 'culling.slang'):
+        assert (shaders / name).read_bytes() == (example / name).read_bytes(), name
     entries = {
-        'gbuffer': ('vertexMain', 'fragmentMain'),
+        'gbuffer': ('vertexMain', 'fragmentMain', 'fragmentWithPicking'),
         'shadowPass': ('vertexMain', 'fragmentMain'),
         'fullscreen': ('vertexMain', 'fragmentMain'),
         'lines': ('vertexMain', 'fragmentMain'),
         'lighting': ('fragmentMain',), 'selection': ('fragmentMain',),
         'ssao': ('main',), 'culling': ('main',),
-        'cullingCompact': ('compactMain',), 'hierarchicaldepthgen': ('main',),
+        'hierarchicaldepthgen': ('main',),
     }
     with tempfile.TemporaryDirectory(prefix='wolfi-slang-') as work:
         for module, names in entries.items():
@@ -47,12 +51,19 @@ def check(compiler, directory):
                     }
                 if 'draw' in parameters:
                     assert parameters['draw']['type']['elementVarLayout']['binding']['size'] == 96
-                if module == 'gbuffer':
-                    assert parameters['surface']['type']['elementVarLayout']['binding']['size'] == 928
-                    if name == 'fragmentMain':
-                        assert [f['binding']['index'] for f in entry['result']['type']['fields']] == list(range(8))
-                    else:
-                        assert [f['binding']['index'] for f in entry['parameters'][0]['type']['fields']] == [0, 1, 2, 8]
+                if module in ('gbuffer', 'shadowPass'):
+                    assert parameters['MVP']['type']['elementVarLayout']['binding']['size'] == 320
+                    for index, param in enumerate(('MVP', 'BindlessImage2D',
+                                                   'BindlessSampler', 'bindlessBuffers')):
+                        binding = parameters[param]['binding']
+                        assert (binding.get('space', 0), binding['index']) == (index, 0)
+                    assert parameters['bindlessBuffers']['type']['elementCount'] == 4
+                if module == 'gbuffer' and name.startswith('fragment'):
+                    outputs = 8 if name == 'fragmentWithPicking' else 6
+                    assert [f['binding']['index'] for f in entry['result']['type']['fields']] == list(range(outputs))
+                if module == 'gbuffer' and name == 'fragmentWithPicking':
+                    binding = parameters['pickingIds']['binding']
+                    assert (binding['space'], binding['index']) == (3, 1)
                 if module == 'lighting':
                     assert [parameters[p]['binding']['index'] for p in (
                         'gBufferWorldNormal', 'gBufferSpecular', 'gBufferBaseColor',
@@ -62,19 +73,26 @@ def check(compiler, directory):
                     assert entry['threadGroupSize'] == ([256, 1, 1] if module.startswith('culling') else [16, 16, 1])
                 if module == 'ssao':
                     assert parameters['pushConstant']['type']['elementVarLayout']['binding']['size'] == 80
+                if module == 'culling':
+                    buffers = ('meshBboxDatas', 'inputIndirectDraws', 'outputIndirectDraws',
+                               'outputDrawCount', 'viewData')
+                    assert set(parameters) == {*buffers, 'cullData'}
+                    for index, param in enumerate(buffers):
+                        binding = parameters[param]['binding']
+                        assert (binding.get('space', 0), binding['index']) == (index, 0)
                 if module == 'hierarchicaldepthgen':
                     # Tail alignment rounds the block to 24; the last scalar ends
                     # at byte 20, matching the Vulkan push-constant range.
                     assert {k: v['binding']['offset'] for k, v in fields(parameters['mip']).items()} == {
                         'currMipDimensions': 0, 'prevMipDimensions': 8, 'mipLevelIndex': 16}
-                # OpCapability DrawParameters = 4427. No engine entry point may
-                # silently acquire a feature that borrowed host devices lack.
+                # Require descriptor/draw features only from the bindless path.
                 words = struct.unpack('<'+'I'*(binary.stat().st_size//4), binary.read_bytes())
                 i = 5
                 while i < len(words):
                     count, opcode = words[i] >> 16, words[i] & 0xffff
                     assert count > 0
-                    assert not (opcode == 17 and words[i+1] == 4427), (module, name)
+                    if opcode == 17 and words[i+1] in (4427, 5302):
+                        assert module in ('gbuffer', 'shadowPass'), (module, name)
                     i += count
                 print('PASS:', module, name)
 

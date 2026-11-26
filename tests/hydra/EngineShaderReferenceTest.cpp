@@ -1,18 +1,27 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstring>
 #include <glm/gtc/matrix_transform.hpp>
 #include <iostream>
 #include <stdexcept>
 
+#include "core/Buffer.h"
+#include "core/DynamicRendering.h"
+#include "core/Pipeline.h"
 #include "core/Sampler.h"
-#include "engine/OffscreenPass.h"
+#include "core/Texture.h"
+#include "engine/Camera.h"
+#include "engine/LightingPass.h"
+#include "engine/Model.h"
 #include "engine/RenderScene.h"
+#include "engine/SSAOPass.h"
 
 // Numerical fixtures use the original examples' equations and explicitly chosen
 // inputs, so resource/matrix adapters cannot hide behind a successful compile.
 int main(int argc, char**) {
+  using whzcore::DynamicRendering;
+  using whzcore::Pipeline;
+
   auto ctx = std::make_shared<whzcore::Context>(
       nullptr,
       argc > 1 ? std::vector<std::string>{"VK_LAYER_KHRONOS_validation"}
@@ -112,17 +121,13 @@ int main(int argc, char**) {
   } frame;
   static_assert(sizeof(Frame) == 768);
   frame.settings.w = .001f;
-  frame.previous = glm::translate(glm::mat4(1), glm::vec3(.1f, .2f, 0));
   frame.lightingViewInverse = glm::translate(glm::mat4(1), glm::vec3(0, 0, 2));
   auto uniform = buffer(&frame, sizeof(frame), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
-  std::array<glm::vec4, 58> surface{};
-  surface[1].w = .7f;
-  surface[2] = {.3f, 0, 1, 1};
-  surface[15].y = surface[18].y = surface[19].y = 1;
-  for (int i = 0; i < 4; ++i) surface[51 + i] = glm::mat4(1)[i];
-  for (int i = 0; i < 3; ++i) surface[55 + i] = glm::vec4(glm::mat3(1)[i], 0);
-  auto material =
-      buffer(surface.data(), sizeof(surface), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+  const UniformTransforms transforms{
+      glm::mat4(1), glm::mat4(1), glm::mat4(1),
+      glm::translate(glm::mat4(1), glm::vec3(.1f, .2f, 0))};
+  static_assert(sizeof(UniformTransforms) == 320);
+  auto viewTransforms = buffer(&transforms, sizeof(transforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
   auto nearest = ctx->createSampler(
       VK_FILTER_NEAREST, VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
       VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, 0);
@@ -130,34 +135,61 @@ int main(int argc, char**) {
       *ctx, VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
       VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, 0,
       true, VK_COMPARE_OP_LESS_OR_EQUAL);
-  std::array<glm::vec4, 6> texels{{{.2f, .4f, .6f, .1f},
-                                   {0, .5f, .8f, 1},
-                                   {1, 1, 1, 1},
-                                   {.6f, .3f, 1, 1},
-                                   {.05f, .1f, .15f, 1},
-                                   {0, 0, 0, 0}}};
-  std::array<std::shared_ptr<whzcore::Texture>, 6> maps;
-  for (int i = 0; i < 6; ++i)
-    maps[i] = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &texels[i], 16);
-  using B = whzengine::OffscreenPass::Binding;
-  std::vector<B> bindings;
-  for (uint32_t i = 0; i < 6; ++i)
-    bindings.push_back(
-        {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT});
-  for (uint32_t i = 6; i < 8; ++i)
-    bindings.push_back({i, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT});
+  const std::array<glm::vec4, 4> texels{{{.2f, .4f, .6f, .1f},
+                                       {0, .5f, .8f, 1},
+                                       {.6f, .3f, 1, 1},
+                                       {.05f, .1f, .15f, 1}}};
+  std::array<std::shared_ptr<whzcore::Texture>, texels.size()> maps;
+  std::array<VkDescriptorImageInfo, texels.size()> images;
+  for (size_t i = 0; i < texels.size(); ++i) {
+    maps[i] = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &texels[i], sizeof(texels[i]));
+    images[i] = {VK_NULL_HANDLE, maps[i]->vkImageView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  }
+  const whzengine::Material surface{.baseColorTextureId = 0,
+                                   .metallicRoughnessTextureId = 1,
+                                   .normalTextureId = 2,
+                                   .emissiveTextureId = 3,
+                                   .metallicFactor = .3f,
+                                   .roughnessFactor = .7f,
+                                   .padding = {},
+                                   .baseColor = glm::vec4(1)};
+  static_assert(sizeof(whzengine::Material) == 64);
+  constexpr auto storage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+  auto material = buffer(&surface, sizeof(surface), storage);
+  constexpr auto vertexStage = VK_SHADER_STAGE_VERTEX_BIT;
+  constexpr auto fragmentStage = VK_SHADER_STAGE_FRAGMENT_BIT;
+  // Keep full precision for the numerical G-buffer and lighting assertions.
   std::vector<VkFormat> formats(5, VK_FORMAT_R32G32B32A32_SFLOAT);
   formats.insert(formats.end(),
                  {VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32_SINT, VK_FORMAT_R32_SINT});
   const std::string shaders = ENGINE_TEST_SHADERS;
-  whzengine::OffscreenPass geometry(*ctx);
-  geometry.Init(shaders + "/gbuffer.slang", shaders + "/gbuffer.slang", formats,
-                VK_FORMAT_D32_SFLOAT, bindings, 96, true);
-  auto set = geometry.Allocate();
-  for (int i = 0; i < 6; ++i) geometry.Image(set, i, *maps[i], nearest->vkSampler());
-  geometry.Buffer(set, 6, *material);
-  geometry.Buffer(set, 7, *uniform);
+  const std::string gbufferShader = shaders + "/gbuffer.slang";
+  const auto geometryVertex = ctx->createSlangShaderModule(gbufferShader, vertexStage, "vertexMain");
+  const auto geometryFragment =
+      ctx->createSlangShaderModule(gbufferShader, fragmentStage, "fragmentWithPicking");
+  auto geometry = ctx->createGraphicsPipeline({
+      .sets = {
+          {0, {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, vertexStage}}},
+          {1, {{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, static_cast<uint32_t>(texels.size()),
+               fragmentStage}}},
+          {2, {{0, VK_DESCRIPTOR_TYPE_SAMPLER, 2, fragmentStage}}},
+          {3, {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4, vertexStage | fragmentStage},
+               {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, fragmentStage}}},
+      },
+      .vertexShader = geometryVertex,
+      .fragmentShader = geometryFragment,
+      .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR},
+      .colorTextureFormats = formats,
+      .depthTextureFormat = VK_FORMAT_D32_SFLOAT,
+      .cullMode = VK_CULL_MODE_NONE,
+      .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
+      .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
+  });
+  std::array<VkDescriptorSet, 4> geometrySets;
+  for (uint32_t i = 0; i < geometrySets.size(); ++i)
+    geometrySets[i] = geometry->allocateDescriptorSet(i);
+  const VkDescriptorBufferInfo transformInfo{viewTransforms->vkBuffer(), 0, viewTransforms->size()};
+  const VkDescriptorImageInfo sampler{nearest->vkSampler()};
   std::vector<std::shared_ptr<whzcore::Texture>> outputs;
   std::vector<VkImageView> views;
   for (auto format : formats) {
@@ -165,48 +197,52 @@ int main(int argc, char**) {
     views.push_back(outputs.back()->vkImageView());
   }
   auto depth = image(VK_FORMAT_D32_SFLOAT, 4, 4, nullptr, 0);
-  views.push_back(depth->vkImageView());
-  auto framebuffer = geometry.Framebuffer(views, {4, 4});
-  struct Vertex {
-    glm::vec3 p, n;
-    glm::vec2 uv[6];
-    glm::vec4 tangent;
-  };
-  std::array<Vertex, 4> vertices{};
+  std::array<whzengine::Vertex, 4> vertices{};
+  static_assert(sizeof(whzengine::Vertex) == 64);
   for (int i = 0; i < 4; ++i) {
-    vertices[i].p = {i & 1 ? 1.f : -1.f, i & 2 ? 1.f : -1.f, .5f};
-    vertices[i].n = {0, 0, 1};
+    vertices[i].position = {i & 1 ? 1.f : -1.f, i & 2 ? 1.f : -1.f, .5f};
+    vertices[i].normal = {0, 0, 1};
     vertices[i].tangent = {1, 0, 0, 1};
   }
-  auto vertex =
-      buffer(vertices.data(), sizeof(vertices), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+  auto vertex = buffer(vertices.data(), sizeof(vertices), storage);
   const std::array<uint32_t, 6> indices{0, 1, 2, 2, 1, 3};
-  auto index = buffer(indices.data(), sizeof(indices), VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
-  struct Draw {
-    glm::mat4 vp{1};
-    glm::vec4 camera{};
-    float selected = 0;
-    int object = 17, instance = 42;
-    float pad = 0;
-  } draw;
+  auto index = buffer(indices.data(), sizeof(indices), storage | VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+  const whzengine::IndirectDrawAndMeshData draw{{indices.size(), 1, 0, 0, 0}, 1, 0};
+  static_assert(sizeof(whzengine::IndirectDrawAndMeshData) == 28);
+  auto drawBuffer = buffer(&draw, sizeof(draw), storage | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
+  const std::array<glm::ivec2, 2> pickingIds{{{-1, -1}, {17, 42}}};
+  auto ids = buffer(pickingIds.data(), sizeof(pickingIds), storage);
+  const std::array<VkDescriptorBufferInfo, 4> geometryBuffers{{
+      {vertex->vkBuffer(), 0, vertex->size()},
+      {index->vkBuffer(), 0, index->size()},
+      {drawBuffer->vkBuffer(), 0, drawBuffer->size()},
+      {material->vkBuffer(), 0, material->size()},
+  }};
+  const VkDescriptorBufferInfo idBuffer{ids->vkBuffer(), 0, ids->size()};
+  const std::array geometryWrites{
+      Pipeline::bufferDescriptorWrite(geometrySets[0], 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                                      std::span(&transformInfo, 1)),
+      Pipeline::imageDescriptorWrite(geometrySets[1], 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, images),
+      Pipeline::imageDescriptorWrite(geometrySets[2], 0, VK_DESCRIPTOR_TYPE_SAMPLER,
+                                     std::span(&sampler, 1)),
+      Pipeline::bufferDescriptorWrite(geometrySets[3], 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                      geometryBuffers),
+      Pipeline::bufferDescriptorWrite(geometrySets[3], 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                      std::span(&idBuffer, 1))};
+  geometry->updateDescriptorSets(geometryWrites);
   auto drawGeometry = [&] {
     submit([&](VkCommandBuffer cmd) {
       for (auto& target : outputs)
         transition(cmd, *target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
       transition(cmd, *depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-      std::vector<VkClearValue> clears(9);
+      std::array<VkClearValue, 9> clears{};
       clears[8].depthStencil = {1, 0};
-      geometry.Begin(cmd, framebuffer, {4, 4}, clears);
-      geometry.Bind(cmd, set);
-      auto vb = vertex->vkBuffer();
-      VkDeviceSize offset = 0;
-      ctx->vk().vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &offset);
-      ctx->vk().vkCmdBindIndexBuffer(cmd, index->vkBuffer(), 0, VK_INDEX_TYPE_UINT32);
-      ctx->vk().vkCmdPushConstants(
-          cmd, geometry.layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-          0, sizeof(draw), &draw);
-      ctx->vk().vkCmdDrawIndexed(cmd, 6, 1, 0, 0, 0);
-      geometry.End(cmd);
+      DynamicRendering::beginRenderingCmd(ctx->vk(), cmd, {4, 4}, views, depth->vkImageView(), clears);
+      geometry->bind(cmd);
+      geometry->bindDescriptorSets(cmd, geometrySets);
+      geometry->bindIndexBuffer(cmd, index->vkBuffer());
+      ctx->vk().vkCmdDrawIndexedIndirect(cmd, drawBuffer->vkBuffer(), 0, 1, sizeof(draw));
+      ctx->vk().vkCmdEndRendering(cmd);
     });
   };
   drawGeometry();
@@ -215,7 +251,7 @@ int main(int argc, char**) {
   const glm::vec3 position(.25f, -.25f, .5f);
   std::array<glm::vec4, 5> expected{{texels[0],
                                      glm::vec4(normal, 1),
-                                     glm::vec4(glm::vec3(texels[4]), 1),
+                                     glm::vec4(glm::vec3(texels[3]), 1),
                                      {.24f, .35f, 0, 1},
                                      glm::vec4(position, 1)}};
   for (int i = 0; i < 5; ++i) {
@@ -239,30 +275,26 @@ int main(int argc, char**) {
   auto shadow =
       image(VK_FORMAT_D32_SFLOAT, 4, 4, shadowDepth.data(), sizeof(shadowDepth));
   auto lit = image(VK_FORMAT_R32G32B32A32_SFLOAT, 4, 4, nullptr, 0);
-  whzengine::OffscreenPass lighting(*ctx);
-  bindings.clear();
-  for (uint32_t i = 0; i < 8; ++i)
-    bindings.push_back(
-        {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT});
-  bindings.push_back(
-      {8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_FRAGMENT_BIT});
-  lighting.Init(shaders + "/fullscreen.slang", shaders + "/lighting.slang",
-                {lit->vkFormat()}, VK_FORMAT_UNDEFINED, bindings);
-  auto lightSet = lighting.Allocate();
+  whzengine::LightingPass lightingPass;
+  lightingPass.initPipeline(*ctx, shaders, lit->vkFormat());
+  auto lighting = lightingPass.pipeline();
+  auto lightSet = lighting->allocateDescriptorSet();
+  constexpr auto sampled = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
   std::array inputs{outputs[1], outputs[3], outputs[0], depth,
                     outputs[4], aoMap,      shadow,     outputs[2]};
-  for (int i = 0; i < 8; ++i)
-    lighting.Image(lightSet, i, *inputs[i],
-                   i == 6 ? comparison->vkSampler() : nearest->vkSampler(),
-                   i == 3 || i == 6 ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
-                                    : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-  lighting.Buffer(lightSet, 8, *uniform);
-  auto lightFb = lighting.Framebuffer({lit->vkImageView()}, {4, 4});
+  for (int i = 0; i < 8; ++i) {
+    const auto layout = i == 3 || i == 6 ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                         : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    lighting->updateImageDescriptor(lightSet, i, sampled, *inputs[i],
+                                    i == 6 ? comparison->vkSampler() : nearest->vkSampler(), layout);
+  }
+  lighting->updateBufferDescriptor(lightSet, 8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, *uniform);
+  const std::array lightViews{lit->vkImageView()};
   submit([&](VkCommandBuffer cmd) {
     transition(cmd, *depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
   });
   auto cpuLight = [&] {
-    const glm::vec3 base(texels[0]), emissive(texels[4]);
+    const glm::vec3 base(texels[0]), emissive(texels[3]);
     glm::vec3 V = glm::normalize(glm::vec3(0, 0, 2) - position);
     glm::vec3 L = glm::normalize(glm::vec3(frame.pos) - position),
               H = glm::normalize(V + L);
@@ -300,16 +332,17 @@ int main(int argc, char**) {
     }
     if (scenario == 4) {
       frame.color = glm::vec4(0);
-      lighting.Image(lightSet, 1, *zeroRoughMap, nearest->vkSampler());
+      lighting->updateImageDescriptor(lightSet, 1, sampled, *zeroRoughMap, nearest->vkSampler());
     }
     uniform->copyDataToBuffer(&frame, sizeof(frame));
     uniform->upload();
     submit([&](VkCommandBuffer cmd) {
       transition(cmd, *lit, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-      lighting.Begin(cmd, lightFb, {4, 4}, {VkClearValue{}});
-      lighting.Bind(cmd, lightSet);
+      DynamicRendering::beginRenderingCmd(ctx->vk(), cmd, {4, 4}, lightViews);
+      lighting->bind(cmd);
+      lighting->bindDescriptorSets(cmd, std::span(&lightSet, 1));
       ctx->vk().vkCmdDraw(cmd, 4, 1, 0, 0);
-      lighting.End(cmd);
+      ctx->vk().vkCmdEndRendering(cmd);
     });
     auto result = read(*lit, 16 * 16);
     expect(static_cast<const glm::vec4*>(result->map())[pixel], cpuLight(),
@@ -330,23 +363,19 @@ int main(int argc, char**) {
       ctx->createTexture(VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, 0,
                          VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                          {4, 4, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-  whzengine::OffscreenPass ssao(*ctx);
-  ssao.InitCompute(
-      shaders + "/ssao.slang",
-      {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT},
-       {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT},
-       {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT},
-       {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT},
-       {4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT}},
-      80);
-  auto aoSet = ssao.Allocate();
-  ssao.Image(aoSet, 1, *normals, nearest->vkSampler());
-  ssao.Image(aoSet, 2, *aoOutput, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);
-  ssao.Image(aoSet, 3, *depth, nearest->vkSampler(),
-             VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
-  ssao.Buffer(aoSet, 4, *uniform);
+  whzengine::SSAOPass ssaoPass;
+  ssaoPass.initPipeline(*ctx, shaders);
+  auto ssao = ssaoPass.pipeline();
+  auto aoSet = ssao->allocateDescriptorSet();
+  ssao->updateImageDescriptor(aoSet, 1, sampled, *normals, nearest->vkSampler());
+  ssao->updateImageDescriptor(aoSet, 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, *aoOutput,
+                              VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);
+  ssao->updateImageDescriptor(aoSet, 3, sampled, *depth, nearest->vkSampler(),
+                              VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+  ssao->updateBufferDescriptor(aoSet, 4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, *uniform);
   for (uint32_t scenario = 0; scenario < 6; ++scenario) {
-    ssao.Image(aoSet, 0, scenario < 3 ? *outputs[4] : *empty, nearest->vkSampler());
+    ssao->updateImageDescriptor(aoSet, 0, sampled, scenario < 3 ? *outputs[4] : *empty,
+                                nearest->vkSampler());
     struct AO {
       glm::mat4 projection = glm::orthoRH_ZO(-1.f, 1.f, -1.f, 1.f, .1f, 10.f);
       glm::uvec2 resolution{4, 4};
@@ -356,9 +385,9 @@ int main(int argc, char**) {
     auto result = ctx->createReadbackBuffer(64, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     submit([&](VkCommandBuffer cmd) {
       transition(cmd, *aoOutput, VK_IMAGE_LAYOUT_GENERAL);
-      ssao.Bind(cmd, aoSet);
-      ctx->vk().vkCmdPushConstants(cmd, ssao.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
-                                   sizeof(constants), &constants);
+      ssao->bind(cmd);
+      ssao->bindDescriptorSets(cmd, std::span(&aoSet, 1));
+      ssao->updatePushConstants(cmd, VK_SHADER_STAGE_COMPUTE_BIT, sizeof(constants), &constants);
       ctx->vk().vkCmdDispatch(cmd, 1, 1, 1);
       transition(cmd, *aoOutput, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
       VkBufferImageCopy copy{};
@@ -383,7 +412,8 @@ int main(int argc, char**) {
       ctx->createTexture(VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, 0,
                          VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                          {32, 32, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-  ssao.Image(aoSet, 2, *largeAO, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);
+  ssao->updateImageDescriptor(aoSet, 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, *largeAO,
+                              VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);
   std::vector<unsigned char> baseline;
   for (int testCase = 0; testCase < 6; ++testCase) {
     const int scenario = testCase % 3;
@@ -406,8 +436,8 @@ int main(int argc, char**) {
     frame.view = glm::translate(glm::mat4(1), glm::vec3(0, 0, -2)) * glm::inverse(world);
     uniform->copyDataToBuffer(&frame, sizeof(frame));
     uniform->upload();
-    ssao.Image(aoSet, 0, *positionsMap, nearest->vkSampler());
-    ssao.Image(aoSet, 1, *normalsMap, nearest->vkSampler());
+    ssao->updateImageDescriptor(aoSet, 0, sampled, *positionsMap, nearest->vkSampler());
+    ssao->updateImageDescriptor(aoSet, 1, sampled, *normalsMap, nearest->vkSampler());
     struct AO {
       glm::mat4 projection = glm::orthoRH_ZO(-1.f, 1.f, -1.f, 1.f, .1f, 10.f);
       glm::uvec2 resolution{32, 32};
@@ -419,9 +449,9 @@ int main(int argc, char**) {
         ctx->createReadbackBuffer(32 * 32 * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     submit([&](VkCommandBuffer cmd) {
       transition(cmd, *largeAO, VK_IMAGE_LAYOUT_GENERAL);
-      ssao.Bind(cmd, aoSet);
-      ctx->vk().vkCmdPushConstants(cmd, ssao.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
-                                   sizeof(constants), &constants);
+      ssao->bind(cmd);
+      ssao->bindDescriptorSets(cmd, std::span(&aoSet, 1));
+      ssao->updatePushConstants(cmd, VK_SHADER_STAGE_COMPUTE_BIT, sizeof(constants), &constants);
       ctx->vk().vkCmdDispatch(cmd, 2, 2, 1);
       transition(cmd, *largeAO, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
       VkBufferImageCopy copy{};
@@ -449,15 +479,11 @@ int main(int argc, char**) {
   }
   std::cout << "PASS: perspective/orthographic SSAO contact occlusion and scene/camera "
                "transform invariance\n";
-  ssao.Free(aoSet);
+  ssao->freeDescriptorSet(aoSet);
 
-  frame.view = glm::mat4(1);
-  uniform->copyDataToBuffer(&frame, sizeof(frame));
-  uniform->upload();
-
-  surface[2].z = 0;
-  material->copyDataToBuffer(surface.data(), sizeof(surface));
-  material->upload();
+  for (auto& v : vertices) v.material = -1;
+  vertex->copyDataToBuffer(vertices.data(), sizeof(vertices));
+  vertex->upload();
   drawGeometry();
   std::array<glm::vec4, 4> fallback{
       {{.5f, .5f, .5f, 1}, {0, 0, 1, 1}, {0, 0, 0, 1}, {1, 1, 0, 1}}};
@@ -466,8 +492,6 @@ int main(int argc, char**) {
     expect(static_cast<const glm::vec4*>(result->map())[pixel], fallback[i],
            "Reference material fallback");
   }
-  lighting.Free(lightSet);
-  geometry.Free(set);
-  ctx->vk().vkDestroyFramebuffer(ctx->device(), lightFb, nullptr);
-  ctx->vk().vkDestroyFramebuffer(ctx->device(), framebuffer, nullptr);
+  lighting->freeDescriptorSet(lightSet);
+  for (auto set : geometrySets) geometry->freeDescriptorSet(set);
 }

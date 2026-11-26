@@ -3,6 +3,7 @@
 #include <pxr/base/gf/vec4d.h>
 #include <pxr/base/gf/vec4f.h>
 #include <pxr/base/tf/diagnostic.h>
+#include <pxr/imaging/garch/glApi.h>
 #include <pxr/imaging/hd/cameraSchema.h>
 #include <pxr/imaging/hd/legacyTaskSchema.h>
 #include <pxr/imaging/hd/renderBufferSchema.h>
@@ -10,11 +11,13 @@
 #include <pxr/imaging/hd/rprimCollection.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hdx/aovInputTask.h>
-#include <pxr/imaging/hdx/pickTask.h>
+#include <pxr/imaging/hdx/hgiConversions.h>
 #include <pxr/imaging/hdx/pickFromRenderBufferTask.h>
+#include <pxr/imaging/hdx/pickTask.h>
 #include <pxr/imaging/hdx/presentTask.h>
 #include <pxr/imaging/hdx/renderSetupTask.h>
 #include <pxr/imaging/hgi/hgi.h>
+#include <pxr/imaging/hgi/tokens.h>
 
 #include <algorithm>
 #include <chrono>
@@ -29,6 +32,7 @@
 
 #include "EngineAdapter.h"
 #include "RenderBuffer.h"
+#include "SharedImage.h"
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -145,8 +149,8 @@ HdWolfiRenderer::HdWolfiRenderer(const HdSceneIndexBaseRefPtr& sceneIndex,
 }
 
 HdWolfiRenderer::~HdWolfiRenderer() {
-  _engine.reset();
   _renderBuffers.clear();
+  _engine.reset();
 }
 
 HdLegacyRenderControlInterface* HdWolfiRenderer::GetLegacyRenderControl() {
@@ -173,13 +177,16 @@ HdWolfiRenderBuffer* HdWolfiRenderer::_GetRenderBuffer(const SdfPath& path) cons
 
 void HdWolfiRenderer::_Execute(const SdfPathVector& taskPaths) {
   _sceneIndexObserver->Update();
-  if (!_hgi) return;
   // Every execution owns one frame, including offscreen and picking calls.
   // Do not depend on an AOV-input/present pair being supplied by the host.
   struct Frame {
     Hgi* hgi;
-    explicit Frame(Hgi* value) : hgi(value) { hgi->StartFrame(); }
-    ~Frame() { hgi->EndFrame(); }
+    explicit Frame(Hgi* value) : hgi(value) {
+      if (hgi) hgi->StartFrame();
+    }
+    ~Frame() {
+      if (hgi) hgi->EndFrame();
+    }
   } frame(_hgi);
   for (const SdfPath& path : taskPaths) {
     const HdSceneIndexPrim prim = _terminalSceneIndex->GetPrim(path);
@@ -201,33 +208,67 @@ void HdWolfiRenderer::_Execute(const SdfPathVector& taskPaths) {
       // The viewport AOV may differ from the color render output. Clear stale
       // handles when a requested buffer is missing or depth is disabled.
       auto bind = [&](const TfToken& name, const SdfPath& bufferPath) {
-        auto& context = _legacyRenderControl._taskContext;
-        context.erase(name.GetString());
-        if (auto* buffer = _GetRenderBuffer(bufferPath)) {
-          buffer->Resolve();
-          context[name.GetString()] = buffer->GetResource(false);
-        }
+        _outputPaths.erase(name.GetString());
+        if (auto* buffer = _GetRenderBuffer(bufferPath); buffer && buffer->IsConverged())
+          _outputPaths[name.GetString()] = bufferPath;
       };
       bind(HdAovTokens->color, params.aovBufferPath);
       bind(HdAovTokens->depth, params.depthBufferPath);
     } else if (value.IsHolding<HdxPresentTaskParams>()) {
       const auto& params = value.UncheckedGet<HdxPresentTaskParams>();
       if (!params.enabled) continue;
-      auto texture = [&](const TfToken& name) {
-        VtValue resource;
-        _legacyRenderControl.GetTaskContextData(name, &resource);
-        return resource.IsHolding<HgiTextureHandle>()
-                   ? resource.UncheckedGet<HgiTextureHandle>()
-                   : HgiTextureHandle();
-      };
-      const auto color = texture(HdAovTokens->color);
-      if (!color) continue;
-      if (!HdxPresentTask::IsFormatSupported(color->GetDescriptor().format)) {
-        TF_WARN("HdWolfi cannot present this AOV format without visualization");
+      if (params.dstApi != HgiTokens->OpenGL || !HdWolfiSharedImage::HasCurrentGL())
         continue;
+      auto* presentHgi = _hgi;
+      if (!presentHgi || presentHgi->GetAPIName() != HgiTokens->OpenGL) {
+        if (!_ownedPresentationHgi)
+          _ownedPresentationHgi = Hgi::CreateNamedHgi(HgiTokens->OpenGL);
+        presentHgi = _ownedPresentationHgi.get();
       }
-      _interop.TransferToApp(_hgi, color, texture(HdAovTokens->depth), params.dstApi,
-                             params.dstFramebuffer, params.dstRegion);
+      if (!presentHgi) continue;
+      auto bufferFor = [&](const TfToken& name) {
+        const auto it = _outputPaths.find(name.GetString());
+        return it == _outputPaths.end() ? nullptr : _GetRenderBuffer(it->second);
+      };
+      auto* color = bufferFor(HdAovTokens->color);
+      auto* depth = bufferFor(HdAovTokens->depth);
+      if (!color || !color->IsConverged() ||
+          !HdxPresentTask::IsFormatSupported(
+              HdxHgiConversions::GetHgiFormat(color->GetFormat())))
+        continue;
+      try {
+        std::array<HdWolfiEngineAdapter::PresentationImage, 2> sharedImages;
+        size_t sharedCount = 0, copies = 0, staging = 0;
+        auto texture = [&](HdWolfiRenderBuffer* buffer) {
+          if (!buffer || !buffer->IsConverged()) return HgiTextureHandle{};
+          if (const auto& shared = buffer->GetSharedImage();
+              shared && shared->CanPresent()) {
+            sharedImages[sharedCount++] = {shared, buffer->GetImage()};
+            if (&shared->Image() != buffer->GetImage().get()) ++copies;
+            return HgiTextureHandle(shared.get(), shared->GetRawResource());
+          }
+          ++staging;
+          return buffer->GetTexture(presentHgi);
+        };
+        const auto colorTexture = texture(color);
+        const auto depthTexture = texture(depth);
+        if (!colorTexture) continue;
+        const size_t targetCount = depth ? 2 : 1;
+        _presentationMode = sharedCount == targetCount ? (copies ? "gpu-copy" : "direct")
+                            : sharedCount == 0         ? "staging"
+                                                       : "mixed";
+        _presentationCopies += copies;
+        _presentationStaging += staging;
+        _engine->PresentShared(std::span(sharedImages.data(), sharedCount), [&] {
+          GLint framebuffer = 0;
+          glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &framebuffer);
+          _interop.TransferToApp(presentHgi, colorTexture, depthTexture, params.dstApi,
+                                 params.dstFramebuffer, params.dstRegion);
+          glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
+        });
+      } catch (const std::exception& error) {
+        TF_RUNTIME_ERROR("WOLFI presentation failed: %s", error.what());
+      }
     } else if (!value.IsEmpty() && _unsupportedTasks.insert(value.GetTypeName()).second) {
       TF_WARN("HdWolfi does not yet implement task parameters %s",
               value.GetTypeName().c_str());
@@ -266,8 +307,8 @@ void HdWolfiRenderer::_ConfigureRenderBuffers(
     }
     auto& buffer = _renderBuffers[binding.renderBufferId];
     if (!buffer) {
-      buffer = std::make_unique<HdWolfiRenderBuffer>(_hgi, binding.renderBufferId,
-                                                     binding.aovName);
+      buffer = std::make_unique<HdWolfiRenderBuffer>(
+          *_engine, _hgi, binding.renderBufferId, binding.aovName);
     }
     // Wolfi intentionally exposes single-sampled task textures. The callback
     // descriptors advertise this, so a multisampled request is rejected.
@@ -288,7 +329,7 @@ void HdWolfiRenderer::_ConfigureRenderBuffers(
     const SdfPath path = kInternalAovScope.AppendChild(name);
     auto& buffer = _renderBuffers[path];
     if (!buffer) {
-      buffer = std::make_unique<HdWolfiRenderBuffer>(_hgi, path, name);
+      buffer = std::make_unique<HdWolfiRenderBuffer>(*_engine, _hgi, path, name);
     }
     buffer->Allocate(dimensions, _GetDefaultAovDescriptor(name).format, false);
   }
@@ -302,23 +343,23 @@ void HdWolfiRenderer::_Render(const HdxRenderTaskParams& params,
   _snapshotMs = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - snapshotStart)
                     .count();
-  _ConfigureRenderBuffers(params.aovBindings, params, snapshot.activeRenderSettings);
-  auto findAov = [&](const TfToken& name) {
-    for (const auto& b : params.aovBindings)
-      if (b.aovName == name) return _GetRenderBuffer(b.renderBufferId);
-    return _GetRenderBuffer(kInternalAovScope.AppendChild(name));
-  };
-  std::array<HgiTextureHandle, 4> outputs;
-  std::array<TfToken, 4> names{HdAovTokens->color, HdAovTokens->depth,
-                               HdAovTokens->primId, HdAovTokens->instanceId};
-  for (int i = 0; i < 4; ++i) {
-    auto b = findAov(names[i]);
-    if (!b || !b->GetTexture()) return;
-    outputs[i] = b->GetTexture();
-  }
   try {
+    if (!_engine) _engine = std::make_unique<HdWolfiEngineAdapter>();
+    _ConfigureRenderBuffers(params.aovBindings, params, snapshot.activeRenderSettings);
+    auto findAov = [&](const TfToken& name) {
+      for (const auto& b : params.aovBindings)
+        if (b.aovName == name) return _GetRenderBuffer(b.renderBufferId);
+      return _GetRenderBuffer(kInternalAovScope.AppendChild(name));
+    };
+    std::array<HdWolfiRenderBuffer*, 4> outputs;
+    std::array<TfToken, 4> names{HdAovTokens->color, HdAovTokens->depth,
+                                 HdAovTokens->primId, HdAovTokens->instanceId};
+    for (int i = 0; i < 4; ++i) {
+      auto b = findAov(names[i]);
+      if (!b || !b->GetImage()) return;
+      outputs[i] = b;
+    }
     auto start = std::chrono::steady_clock::now();
-    if (!_engine) _engine = std::make_unique<HdWolfiEngineAdapter>(_hgi);
     _engine->Sync(snapshot);
     _resourceSyncMs = std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - start)
@@ -334,9 +375,8 @@ void HdWolfiRenderer::_Render(const HdxRenderTaskParams& params,
       auto view = glm::inverse(camera->second.transform);
       request.view = view;
       request.cameraId = camera->first.GetString();
-      request.projection =
-          _Projection(camera->second, float(outputs[0]->GetDescriptor().dimensions[0]) /
-                                          outputs[0]->GetDescriptor().dimensions[1]);
+      request.projection = _Projection(
+          camera->second, float(outputs[0]->GetWidth()) / outputs[0]->GetHeight());
       request.camera = glm::vec3(camera->second.transform[3]);
     }
     auto clear = _ClearValue(HdAovTokens->color, params.aovBindings);
@@ -375,27 +415,38 @@ void HdWolfiRenderer::_Render(const HdxRenderTaskParams& params,
     request.enableShadows = setting("wolfi:enableShadows", false);
     request.enableCameraLight = setting("wolfi:enableCameraLight", true);
     const auto units = settingValue("wolfi:metersPerUnit");
-    request.lightDistanceScale = units.IsHolding<double>() ? float(units.UncheckedGet<double>())
-        : units.IsHolding<float>() ? units.UncheckedGet<float>() : 1.f;
+    request.lightDistanceScale = units.IsHolding<double>()
+                                     ? float(units.UncheckedGet<double>())
+                                 : units.IsHolding<float>() ? units.UncheckedGet<float>()
+                                                            : 1.f;
     VtValue primary;
-    if(auto it=_settings.find(TfToken("wolfi:primaryLight"));it!=_settings.end()) primary=it->second;
-    if(snapshot.activeRenderSettings) {
-      auto it=snapshot.activeRenderSettings->namespacedSettings.find("wolfi:primaryLight");
-      if(it!=snapshot.activeRenderSettings->namespacedSettings.end()) primary=it->second;
+    if (auto it = _settings.find(TfToken("wolfi:primaryLight")); it != _settings.end())
+      primary = it->second;
+    if (snapshot.activeRenderSettings) {
+      auto it =
+          snapshot.activeRenderSettings->namespacedSettings.find("wolfi:primaryLight");
+      if (it != snapshot.activeRenderSettings->namespacedSettings.end())
+        primary = it->second;
     }
-    if(primary.IsHolding<std::string>()) request.primaryLightId=primary.UncheckedGet<std::string>();
-    else if(primary.IsHolding<SdfPath>()) request.primaryLightId=primary.UncheckedGet<SdfPath>().GetString();
-    else if(primary.IsHolding<TfToken>()) request.primaryLightId=primary.UncheckedGet<TfToken>().GetString();
+    if (primary.IsHolding<std::string>())
+      request.primaryLightId = primary.UncheckedGet<std::string>();
+    else if (primary.IsHolding<SdfPath>())
+      request.primaryLightId = primary.UncheckedGet<SdfPath>().GetString();
+    else if (primary.IsHolding<TfToken>())
+      request.primaryLightId = primary.UncheckedGet<TfToken>().GetString();
     start = std::chrono::steady_clock::now();
     _engine->Render(std::move(request), outputs);
+    for (auto* output : outputs) {
+      output->Invalidate();
+      output->SetConverged(true);
+    }
     _drawMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
                                                         start)
                   .count();
     for (const auto& binding : params.aovBindings)
       if (auto* buffer = _GetRenderBuffer(binding.renderBufferId)) {
         buffer->SetConverged(true);
-        _legacyRenderControl._taskContext[binding.aovName.GetString()] =
-            VtValue(buffer->GetTexture());
+        _outputPaths[binding.aovName.GetString()] = binding.renderBufferId;
       }
     _session->MarkRendererSynced(snapshot.sceneVersion);
   } catch (const std::exception& error) {
@@ -422,8 +473,7 @@ void HdWolfiRenderer::_Pick() {
   // Host pick projections use OpenGL's [-1,1] depth. Preserve their double
   // precision and unproject a finite interior point: an infinite/distant far
   // plane can give w=0 after conversion to float, producing a NaN pick ray.
-  const GfMatrix4d inverse =
-      (context.viewMatrix * context.projectionMatrix).GetInverse();
+  const GfMatrix4d inverse = (context.viewMatrix * context.projectionMatrix).GetInverse();
   const GfVec3d nearPoint = inverse.Transform(GfVec3d(0, 0, -1));
   const GfVec3d middlePoint = inverse.Transform(GfVec3d(0, 0, 0));
   const glm::vec3 origin(nearPoint[0], nearPoint[1], nearPoint[2]);
@@ -443,7 +493,7 @@ void HdWolfiRenderer::_Pick() {
   };
   std::vector<Candidate> candidates;
   const HdWolfiSceneSnapshot snapshot = _session->GetSceneSnapshot();
-  if (!_engine) _engine = std::make_unique<HdWolfiEngineAdapter>(_hgi);
+  if (!_engine) _engine = std::make_unique<HdWolfiEngineAdapter>();
   _engine->Sync(snapshot);
   std::set<std::string> visible;
   for (const auto& [path, m] : snapshot.meshes)
@@ -506,7 +556,15 @@ bool HdWolfiRenderer::LegacyRenderControl::AreTasksConverged(const SdfPathVector
 bool HdWolfiRenderer::LegacyRenderControl::GetTaskContextData(const TfToken& name,
                                                               VtValue* data) const {
   const auto it = _taskContext.find(name.GetString());
-  if (it == _taskContext.end() || !data) return false;
+  if (!data) return false;
+  const auto output = _renderer->_outputPaths.find(name.GetString());
+  if (output != _renderer->_outputPaths.end()) {
+    if (auto* buffer = _renderer->_GetRenderBuffer(output->second)) {
+      *data = buffer->GetResource(false);
+      return true;
+    }
+  }
+  if (it == _taskContext.end()) return false;
   *data = it->second;
   return true;
 }
@@ -524,12 +582,14 @@ HdRenderBuffer* HdWolfiRenderer::LegacyRenderControl::GetRenderBuffer(
 }
 HdRenderSettingDescriptorList
 HdWolfiRenderer::LegacyRenderControl::GetRenderSettingDescriptors() const {
-  return {{"GPU culling", TfToken("wolfi:enableCulling"), VtValue(true)},
-          {"Screen-space ambient occlusion", TfToken("wolfi:enableSSAO"), VtValue(false)},
-          {"Shadows", TfToken("wolfi:enableShadows"), VtValue(false)},
-          {"Automatic camera light", TfToken("wolfi:enableCameraLight"), VtValue(true)},
-          {"Scene meters per unit (lighting)", TfToken("wolfi:metersPerUnit"), VtValue(1.f)},
-          {"Primary positional light (empty = automatic)", TfToken("wolfi:primaryLight"), VtValue(std::string())}};
+  return {
+      {"GPU culling", TfToken("wolfi:enableCulling"), VtValue(true)},
+      {"Screen-space ambient occlusion", TfToken("wolfi:enableSSAO"), VtValue(false)},
+      {"Shadows", TfToken("wolfi:enableShadows"), VtValue(false)},
+      {"Automatic camera light", TfToken("wolfi:enableCameraLight"), VtValue(true)},
+      {"Scene meters per unit (lighting)", TfToken("wolfi:metersPerUnit"), VtValue(1.f)},
+      {"Primary positional light (empty = automatic)", TfToken("wolfi:primaryLight"),
+       VtValue(std::string())}};
 }
 VtValue HdWolfiRenderer::LegacyRenderControl::GetRenderSetting(
     const TfToken& name) const {
@@ -537,7 +597,8 @@ VtValue HdWolfiRenderer::LegacyRenderControl::GetRenderSetting(
   if (it != _renderer->_settings.end()) return it->second;
   if (name == TfToken("wolfi:primaryLight")) return VtValue(std::string());
   if (name == TfToken("wolfi:metersPerUnit")) return VtValue(1.f);
-  if (name == TfToken("wolfi:enableCulling") || name == TfToken("wolfi:enableCameraLight"))
+  if (name == TfToken("wolfi:enableCulling") ||
+      name == TfToken("wolfi:enableCameraLight"))
     return VtValue(true);
   if (name == TfToken("wolfi:enableSSAO") || name == TfToken("wolfi:enableShadows"))
     return VtValue(false);
@@ -581,6 +642,9 @@ VtDictionary HdWolfiRenderer::LegacyRenderControl::GetRenderStats() {
   VtDictionary result;
   _renderer->_session->UpdateRenderStats(&result);
   if (_renderer->_engine) _renderer->_engine->GetStats(&result);
+  result["wolfiPresentationCopies"] = VtValue(_renderer->_presentationCopies);
+  result["wolfiPresentationStaging"] = VtValue(_renderer->_presentationStaging);
+  result["wolfiPresentationMode"] = VtValue(_renderer->_presentationMode);
   result["wolfiSnapshotMs"] = VtValue(_renderer->_snapshotMs);
   result["wolfiResourceSyncMs"] = VtValue(_renderer->_resourceSyncMs);
   result["wolfiDrawMs"] = VtValue(_renderer->_drawMs);

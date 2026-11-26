@@ -5,11 +5,6 @@
 #include <pxr/base/tf/diagnostic.h>
 #include <pxr/base/tf/pyLock.h>
 #include <pxr/base/work/threadLimits.h>
-#include <pxr/imaging/hgiVulkan/commandBuffer.h>
-#include <pxr/imaging/hgiVulkan/conversions.h>
-#include <pxr/imaging/hgiVulkan/hgi.h>
-#include <pxr/imaging/hgiVulkan/instance.h>
-#include <pxr/imaging/hgiVulkan/texture.h>
 #include <pxr/imaging/hio/image.h>
 #include <pxr/usd/ar/resolver.h>
 #include <pxr/usd/ar/resolverContextBinder.h>
@@ -19,6 +14,10 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+
+#include "RenderBuffer.h"
+#include "SharedImage.h"
+#include "core/Texture.h"
 
 PXR_NAMESPACE_OPEN_SCOPE
 namespace {
@@ -147,18 +146,18 @@ std::string ShaderDirectory() {
       .string();
 }
 }  // namespace
-HdWolfiEngineAdapter::HdWolfiEngineAdapter(Hgi* hgi)
-    : _hgi(dynamic_cast<HgiVulkan*>(hgi)) {
-  if (!_hgi)
-    throw std::runtime_error("WOLFI requires Vulkan Hgi for the shared engine renderer");
-  auto device = _hgi->GetPrimaryDevice();
-  whzcore::VulkanDeviceBinding binding;
-  binding.instance = _hgi->GetVulkanInstance()->GetVulkanInstance();
-  binding.physicalDevice = device->GetVulkanPhysicalDevice();
-  binding.device = device->GetVulkanDevice();
-  binding.graphicsQueue = device->GetCommandQueue()->GetVulkanGraphicsQueue();
-  binding.graphicsQueueFamily = device->GetGfxQueueFamilyIndex();
-  _context = std::make_shared<whzcore::Context>(binding);
+HdWolfiEngineAdapter::HdWolfiEngineAdapter() {
+  std::vector<std::string> extensions;
+#if defined(__linux__)
+  extensions = {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
+                VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME};
+#endif
+  _context = std::make_shared<whzcore::Context>(
+      nullptr, std::vector<std::string>{}, std::vector<std::string>{}, extensions,
+      VK_QUEUE_GRAPHICS_BIT, "WOLFI", nullptr, HdWolfiSharedImage::MatchesCurrentGL);
+  _commands = std::make_unique<whzcore::CommandQueueManager>(
+      *_context, _context->device(), 2, 2, _context->graphicsQueueFamily(),
+      _context->graphicsQueue());
   whzengine::RendererCreateInfo info;
   info.context = _context;
   info.shaderDirectory = ShaderDirectory();
@@ -166,19 +165,164 @@ HdWolfiEngineAdapter::HdWolfiEngineAdapter(Hgi* hgi)
   _engine = std::make_unique<whzengine::Renderer>(std::move(info));
 }
 HdWolfiEngineAdapter::~HdWolfiEngineAdapter() {
-  auto queue = _hgi->GetPrimaryDevice()->GetCommandQueue();
-  queue->Flush(HgiSubmitWaitTypeWaitUntilCompleted);
-  queue->ResetConsumedCommandBuffers(HgiSubmitWaitTypeWaitUntilCompleted);
-  _engine.reset();
+  _context->vk().vkQueueWaitIdle(_context->graphicsQueue());
 }
 void HdWolfiEngineAdapter::SubmitImmediate(
     const std::function<void(VkCommandBuffer)>& record) {
-  auto queue = _hgi->GetPrimaryDevice()->GetCommandQueue();
-  auto cb = queue->AcquireCommandBuffer();
-  record(cb->GetVulkanCommandBuffer());
-  queue->SubmitToQueue(cb);
-  queue->Flush(HgiSubmitWaitTypeWaitUntilCompleted);
-  queue->ResetConsumedCommandBuffers(HgiSubmitWaitTypeWaitUntilCompleted);
+  auto cmd = _commands->startRecordCommands();
+  record(cmd);
+  _commands->endRecordCommands(cmd);
+  VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  submit.commandBufferCount = 1;
+  submit.pCommandBuffers = &cmd;
+  _commands->submit(&submit);
+  _commands->waitForCompletion();
+}
+namespace {
+void Transition(const whzcore::Context& context, VkCommandBuffer cmd,
+                whzcore::Texture& texture, VkImageLayout from, VkImageLayout to) {
+  VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+  barrier.srcAccessMask = from == VK_IMAGE_LAYOUT_UNDEFINED
+                              ? 0
+                              : VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT;
+  barrier.dstAccessMask = VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT;
+  barrier.oldLayout = from;
+  barrier.newLayout = to;
+  barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  barrier.image = texture.vkImage();
+  barrier.subresourceRange = {
+      texture.isDepth() ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0,
+      1};
+  context.vk().vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
+                                    nullptr, 1, &barrier);
+}
+}  // namespace
+void HdWolfiEngineAdapter::PresentShared(std::span<const PresentationImage> images,
+                                         const std::function<void()>& composite) {
+  if (images.empty()) {
+    composite();
+    return;
+  }
+  if (!_presentationCommands) {
+    const auto count = static_cast<uint32_t>(_presentationImages.size());
+    _presentationCommands = std::make_unique<whzcore::CommandQueueManager>(
+        *_context, _context->device(), count, count, _context->graphicsQueueFamily(),
+        _context->graphicsQueue());
+  }
+
+  auto submit = [&](std::span<const PresentationImage> images, bool release) {
+    if (_presentationCommands->hasPendingCommands()) ++_presentationWaits;
+    auto cmd = _presentationCommands->startRecordCommands();
+    auto& lifetimes = _presentationImages[_presentationSlot];
+    lifetimes.assign(images.begin(), images.end());
+    std::array<VkSemaphore, 2> semaphores{};
+    std::array<VkImageMemoryBarrier, 2> barriers{};
+    std::array<VkPipelineStageFlags, 2> stages{VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                               VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};
+    const auto family = _context->graphicsQueueFamily();
+    for (size_t i = 0; i < images.size(); ++i) {
+      const auto& shared = *images[i].shared;
+      auto& image = shared.Image();
+      auto& source = *images[i].source;
+      if (release && &image != &source) {
+        Transition(*_context, cmd, source, source.vkLayout(),
+                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        Transition(*_context, cmd, image, image.vkLayout(),
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        const VkImageSubresourceLayers layers{
+            image.isDepth() ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 0,
+            1};
+        const VkImageCopy copy{layers, {}, layers, {}, image.vkExtents()};
+        _context->vk().vkCmdCopyImage(
+            cmd, source.vkImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image.vkImage(),
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        Transition(*_context, cmd, source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   source.vkLayout());
+        image.setImageLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+      }
+      auto& barrier = barriers[i];
+      barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+      barrier.srcAccessMask =
+          release ? VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT : 0;
+      barrier.dstAccessMask =
+          release ? 0 : VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+      barrier.oldLayout = release ? image.vkLayout() : VK_IMAGE_LAYOUT_GENERAL;
+      barrier.newLayout = release ? VK_IMAGE_LAYOUT_GENERAL : image.vkLayout();
+      barrier.srcQueueFamilyIndex = release ? family : VK_QUEUE_FAMILY_EXTERNAL;
+      barrier.dstQueueFamilyIndex = release ? VK_QUEUE_FAMILY_EXTERNAL : family;
+      barrier.image = image.vkImage();
+      barrier.subresourceRange = {
+          image.isDepth() ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1,
+          0, 1};
+      semaphores[i] = release ? shared.Ready() : shared.Returned();
+    }
+    _context->vk().vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr,
+                                        0, nullptr, images.size(), barriers.data());
+    _presentationCommands->endRecordCommands(cmd);
+    VkSubmitInfo info{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    info.commandBufferCount = 1;
+    info.pCommandBuffers = &cmd;
+    if (release) {
+      info.signalSemaphoreCount = images.size();
+      info.pSignalSemaphores = semaphores.data();
+    } else {
+      info.waitSemaphoreCount = images.size();
+      info.pWaitSemaphores = semaphores.data();
+      info.pWaitDstStageMask = stages.data();
+    }
+    _presentationCommands->submit(&info);
+    _presentationCommands->goToNextCmdBuffer();
+    _presentationSlot = (_presentationSlot + 1) % _presentationImages.size();
+  };
+
+  submit(images, true);
+  std::array<bool, 2> waited{};
+  bool allWaited = true;
+  for (size_t i = 0; i < images.size(); ++i) {
+    waited[i] = images[i].shared->WaitGL();
+    allWaited &= waited[i];
+  }
+  std::exception_ptr failure;
+  if (allWaited) {
+    try {
+      composite();
+    } catch (...) {
+      failure = std::current_exception();
+    }
+  }
+  std::array<PresentationImage, 2> returned;
+  size_t returnCount = 0;
+  for (size_t i = 0; i < images.size(); ++i)
+    if (waited[i] && images[i].shared->ReleaseGL()) returned[returnCount++] = images[i];
+  if (returnCount) submit(std::span(returned.data(), returnCount), false);
+  if (returnCount != images.size())
+    throw std::runtime_error("OpenGL rejected a shared frame semaphore");
+  if (failure) std::rethrow_exception(failure);
+}
+
+void HdWolfiEngineAdapter::Readback(whzcore::Texture& texture, std::span<uint8_t> bytes) {
+  auto staging =
+      _context->createReadbackBuffer(bytes.size(), VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+  SubmitImmediate([&](VkCommandBuffer cmd) {
+    const auto layout = texture.vkLayout();
+    Transition(*_context, cmd, texture, layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkBufferImageCopy copy{};
+    copy.imageSubresource = {
+        texture.isDepth() ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 0,
+        1};
+    copy.imageExtent = texture.vkExtents();
+    _context->vk().vkCmdCopyImageToBuffer(cmd, texture.vkImage(),
+                                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                          staging->vkBuffer(), 1, &copy);
+    Transition(*_context, cmd, texture, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, layout);
+  });
+  const auto* data = staging->map();
+  staging->invalidate();
+  std::memcpy(bytes.data(), data, bytes.size());
+  staging->unmap();
 }
 void HdWolfiEngineAdapter::Sync(const HdWolfiSceneSnapshot& snapshot) {
   if (_meshVersion != snapshot.meshVersion) {
@@ -308,60 +452,40 @@ void HdWolfiEngineAdapter::Sync(const HdWolfiSceneSnapshot& snapshot) {
   _engine->Sync(_scene, images);
 }
 void HdWolfiEngineAdapter::Render(whzengine::FrameRequest request,
-                                  const std::array<HgiTextureHandle, 4>& outputs) {
-  auto queue = _hgi->GetPrimaryDevice()->GetCommandQueue();
-  uint32_t slot = _nextSlot++ % 2;
-  if (_complete[slot] && !*_complete[slot]) {
-    queue->Flush(HgiSubmitWaitTypeWaitUntilCompleted);
-    queue->ResetConsumedCommandBuffers(HgiSubmitWaitTypeWaitUntilCompleted);
+                                  const std::array<HdWolfiRenderBuffer*, 4>& outputs) {
+  const uint32_t slot = _nextSlot;
+  auto cmd = _commands->startRecordCommands();
+  _inFlight[slot].reset();
+  using Images = std::array<std::shared_ptr<whzcore::Texture>, 4>;
+  Images images;
+  for (size_t i = 0; i < images.size(); ++i) {
+    images[i] = outputs[i]->GetImage();
+    auto& image = *images[i];
+    const auto layout = i == 1 ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                               : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    Transition(*_context, cmd, image, image.vkLayout(), layout);
+    const auto extent = image.vkExtents();
+    request.outputs[i] = {image.vkImage(),
+                          image.vkImageView(),
+                          image.vkFormat(),
+                          {extent.width, extent.height},
+                          layout};
   }
-  auto cb = queue->AcquireCommandBuffer();
-  bool submitted = false;
-  try {
-    std::array<HgiVulkanTexture*, 4> textures;
-    for (int i = 0; i < 4; ++i) {
-      textures[i] = static_cast<HgiVulkanTexture*>(outputs[i].Get());
-      auto& t = *textures[i];
-      auto layout = i == 1 ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
-                           : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-      t.LayoutBarrier(cb, t.GetImageLayout(), layout,
-                      t.GetImageLayout() == VK_IMAGE_LAYOUT_UNDEFINED
-                          ? 0
-                          : VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT,
-                      VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
-                      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
-      request.outputs[i] = {
-          t.GetImage(),
-          t.GetImageView(),
-          HgiVulkanConversions::GetFormat(t.GetDescriptor().format, i == 1),
-          {uint32_t(t.GetDescriptor().dimensions[0]),
-           uint32_t(t.GetDescriptor().dimensions[1])},
-          layout};
-    }
-    auto result = _engine->Record(cb->GetVulkanCommandBuffer(), request, slot);
-    for (int i = 0; i < 4; ++i) {
-      auto& t = *textures[i];
-      auto layout = i == 1 ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
-                           : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-      t.LayoutBarrier(cb, result.layouts[i], layout, VK_ACCESS_MEMORY_WRITE_BIT,
-                      VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT,
-                      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
-    }
-    auto complete = std::make_shared<bool>(false);
-    _complete[slot] = complete;
-    cb->AddCompletedHandler([lifetime = result.lifetime, complete] { *complete = true; });
-    queue->SubmitToQueue(cb);
-    submitted = true;
-    queue->Flush(HgiSubmitWaitTypeNoWait);
-  } catch (...) {
-    // Return the acquired buffer even when validation or resource setup fails.
-    if (!submitted) queue->SubmitToQueue(cb);
-    queue->Flush(HgiSubmitWaitTypeWaitUntilCompleted);
-    queue->ResetConsumedCommandBuffers(HgiSubmitWaitTypeWaitUntilCompleted);
-    throw;
-  }
+  auto result = _engine->Record(cmd, request, slot);
+  _commands->endRecordCommands(cmd);
+  struct FrameLifetime {
+    Images images;
+    std::shared_ptr<void> engine;
+  };
+  auto lifetime = std::make_shared<FrameLifetime>(FrameLifetime{images, result.lifetime});
+  VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  submit.commandBufferCount = 1;
+  submit.pCommandBuffers = &cmd;
+  _commands->submit(&submit);
+  for (size_t i = 0; i < images.size(); ++i) images[i]->setImageLayout(result.layouts[i]);
+  _inFlight[slot] = std::move(lifetime);
+  _commands->goToNextCmdBuffer();
+  _nextSlot = (slot + 1) % _inFlight.size();
 }
 std::vector<whzengine::PickHit> HdWolfiEngineAdapter::Pick(
     const glm::vec3& o, const glm::vec3& d, const std::set<std::string>& visible,
@@ -369,6 +493,9 @@ std::vector<whzengine::PickHit> HdWolfiEngineAdapter::Pick(
   return _engine->Pick(o, d, visible, region);
 }
 void HdWolfiEngineAdapter::GetStats(VtDictionary* output) const {
+  (*output)["wolfiPresentationWaits"] = VtValue(_presentationWaits);
+  (*output)["wolfiDynamicRendering"] = VtValue(true);
+  (*output)["wolfiOwnsVulkanDevice"] = VtValue(true);
   static const std::map<std::string, std::string> names = {
       {"surfaceVertexUploads", "wolfiSurfaceVertexUploads"},
       {"surfaceParameterUploads", "wolfiSurfaceParameterUploads"},

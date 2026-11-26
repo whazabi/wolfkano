@@ -1,26 +1,116 @@
-#include "frame.slang"
-struct Command { uint indexCount, instanceCount, firstIndex; int vertexOffset; uint firstInstance; };
-struct Bounds { float4 center, extents; };
-[[vk::binding(0,0)]] StructuredBuffer<Command> inputDraws;
-[[vk::binding(1,0)]] StructuredBuffer<Bounds> bounds;
-[[vk::binding(2,0)]] RWStructuredBuffer<Command> outputDraws;
+struct IndirectDrawDataAndMeshData {
+    uint indexCount;
+    uint instanceCount;
+    uint firstIndex;
+    uint vertexOffset;
+    uint firstInstance;
+    uint meshId;
+    int materialIndex;
+};
+
+struct MeshBboxData {
+    float4 center;
+    float4 extents;
+};
+
+struct ViewData
+{
+    float4 frustumPlanes[6];
+};
+
+struct CullingPushConstants
+{
+    uint count;
+};
+
+// ------------------------------------------------------------------
+// Bindings - Using separate descriptor sets to avoid conflicts
+// ------------------------------------------------------------------
+
+// Set 0: Mesh BBox (ReadOnly)
+[[vk::binding(0, 0)]]
+StructuredBuffer<MeshBboxData> meshBboxDatas;
+
+// Set 1: Input Indirect Draws (ReadOnly)
+[[vk::binding(0, 1)]]
+StructuredBuffer<IndirectDrawDataAndMeshData> inputIndirectDraws;
+
+// Set 2: Output Indirect Draws (WriteOnly)
+[[vk::binding(0, 2)]]
+RWStructuredBuffer<IndirectDrawDataAndMeshData> outputIndirectDraws;
+
+// Set 3: Output Draw Count
+[[vk::binding(0, 3)]]
+RWStructuredBuffer<uint> outputDrawCount;
+
+// Set 4: Camera Frustum (Uniform)
+[[vk::binding(0, 4)]]
+ConstantBuffer<ViewData> viewData;
+
+// Push Constants
+[[vk::push_constant]]
+ConstantBuffer<CullingPushConstants> cullData;
+
+// ------------------------------------------------------------------
+// Logic
+// ------------------------------------------------------------------
+
+bool isVisible(uint id) {
+    MeshBboxData bbox = meshBboxDatas[id];
+    float3 center = bbox.center.xyz;
+    float3 extents = bbox.extents.xyz;
+
+    // Optimized frustum culling with early exits
+    // Test planes in order of most likely to cull first
+
+    // Near plane (index 4) - most likely to cull
+    float4 plane = viewData.frustumPlanes[4];
+    float dist = dot(center, plane.xyz) + plane.w;
+    float extent = dot(abs(plane.xyz), extents);
+    if (dist + extent < 0.0) return false;
+
+    // Far plane (index 5)
+    plane = viewData.frustumPlanes[5];
+    dist = dot(center, plane.xyz) + plane.w;
+    extent = dot(abs(plane.xyz), extents);
+    if (dist + extent < 0.0) return false;
+
+    // Left plane (index 0)
+    plane = viewData.frustumPlanes[0];
+    dist = dot(center, plane.xyz) + plane.w;
+    extent = dot(abs(plane.xyz), extents);
+    if (dist + extent < 0.0) return false;
+
+    // Right plane (index 2)
+    plane = viewData.frustumPlanes[2];
+    dist = dot(center, plane.xyz) + plane.w;
+    extent = dot(abs(plane.xyz), extents);
+    if (dist + extent < 0.0) return false;
+
+    // Bottom plane (index 1)
+    plane = viewData.frustumPlanes[1];
+    dist = dot(center, plane.xyz) + plane.w;
+    extent = dot(abs(plane.xyz), extents);
+    if (dist + extent < 0.0) return false;
+
+    // Top plane (index 3)
+    plane = viewData.frustumPlanes[3];
+    dist = dot(center, plane.xyz) + plane.w;
+    extent = dot(abs(plane.xyz), extents);
+    if (dist + extent < 0.0) return false;
+
+    return true;
+}
+
 [shader("compute")]
-[numthreads(256,1,1)]
-void main(uint3 id : SV_DispatchThreadID) {
-    if(id.x >= uint(frame.viewport.z)) return;
-    Bounds b=bounds[id.x];
-    Command command=inputDraws[id.x];
-    float4 r0=float4(frame.vp[0][0],frame.vp[0][1],frame.vp[0][2],frame.vp[0][3]);
-    float4 r1=float4(frame.vp[1][0],frame.vp[1][1],frame.vp[1][2],frame.vp[1][3]);
-    float4 r2=float4(frame.vp[2][0],frame.vp[2][1],frame.vp[2][2],frame.vp[2][3]);
-    float4 r3=float4(frame.vp[3][0],frame.vp[3][1],frame.vp[3][2],frame.vp[3][3]);
-    float4 planes[6]={r3+r0,r3+r1,r3-r0,r3-r1,r2,r3-r2};
-    uint order[6]={4,5,0,2,1,3};
-    for(uint i=0;i<6;++i) {
-        float4 plane=planes[order[i]];
-        if(dot(b.center.xyz,plane.xyz)+plane.w+dot(abs(plane.xyz),b.extents.xyz)<0) {
-            command.instanceCount=0; break;
-        }
-    }
-    outputDraws[id.x]=command;
+[numthreads(256, 1, 1)]
+void main(uint3 globalID : SV_DispatchThreadID)
+{
+    uint index = globalID.x;
+    if (index >= cullData.count) return;
+    IndirectDrawDataAndMeshData draw = inputIndirectDraws[index];
+    if (draw.instanceCount == 0 || !isVisible(index)) return;
+    uint outputIndex;
+    InterlockedAdd(outputDrawCount[0], 1, outputIndex);
+    outputIndirectDraws[outputIndex] = draw;
 }

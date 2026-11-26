@@ -13,6 +13,7 @@ set(HYDRA_SOURCES
     Session.cpp
     SurfacePrims.cpp
     EngineAdapter.cpp
+    SharedImage.cpp
 )
 
 set(HYDRA_HEADERS
@@ -28,6 +29,7 @@ set(HYDRA_HEADERS
     Session.h
     SurfacePrims.h
     EngineAdapter.h
+    SharedImage.h
 )
 
 add_library(${PROJECT_NAME} SHARED ${HYDRA_SOURCES} ${HYDRA_HEADERS})
@@ -46,7 +48,7 @@ target_link_libraries(${PROJECT_NAME}
         hdsi
         hgi
         hgiInterop
-        hgiVulkan
+        garch
         whazabi_engine
         hio
         work
@@ -117,6 +119,7 @@ add_custom_target(hdWolfiShaderResources
         "${_HD_WOLFI_BUILD_BUNDLE}/resources/engine-shaders")
 install(CODE [[
     file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/culling.comp")
+    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/cullingCompact.slang")
     file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/frame.glsl")
     file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/fullscreen.vert")
     file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/geometry.frag")
@@ -129,7 +132,7 @@ install(CODE [[
     file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/ssao.comp")
     file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/surface.glsl")
 ]] COMPONENT HdWolfiPlugin)
-install(DIRECTORY "${CMAKE_SOURCE_DIR}/src/engine/shaders/"
+install(DIRECTORY "${_HD_WOLFI_BUILD_BUNDLE}/resources/engine-shaders/"
     DESTINATION plugin/usd/hdWolfi/resources/engine-shaders COMPONENT HdWolfiPlugin)
 
 # Engine passes compile Slang at runtime, including SPIR-V optimization.

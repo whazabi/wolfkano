@@ -1,4 +1,3 @@
-// Algorithms from the unmodified mesh example; fixed vertex/resource ABI.
 #include "common.slang"
 
 struct VSOutput {
@@ -23,23 +22,34 @@ struct VSOutput {
 };
 
 [shader("vertex")]
-VSOutput vertexMain(VertexInput vertex) {
-  float4 pos = worldPosition(vertex.position);
-  float4 clipPos = mul(frame.projection, mul(frame.view, pos));
-  float4 prevClipPos = mul(frame.projection, mul(frame.prevView, pos));
+VSOutput vertexMain(uint vertexId: SV_VertexID, uint instanceId: SV_InstanceID,
+                    uint drawId: SV_DrawIndex, uint baseVertex: SV_StartVertexLocation) {
+  // Load indirect draw data to get mesh information
+  IndirectDrawDataAndMeshData meshData = LoadIndirectData(drawId);
+
+  Vertex vertex = LoadVertexFromBuffer(vertexId + baseVertex);
+
+  float3 pos = float3(vertex.posX, vertex.posY, vertex.posZ);
+  float3 normal = float3(vertex.normalX, vertex.normalY, vertex.normalZ);
+  float2 uv = float2(vertex.uvX, vertex.uvY);
+
+  // Matrix multiplication - match GLSL order: MVP.projection * MVP.view * MVP.model * pos
+  float4 clipPos = mul(MVP.projection, mul(MVP.view, mul(MVP.model, float4(pos, 1.0))));
+  float4 prevClipPos = mul(MVP.projection, mul(MVP.prevView, mul(MVP.model, float4(pos, 1.0))));
+
   VSOutput output;
   output.sv_position = clipPos;
-  output.outTexCoord = vertex.uv;
-  output.outflatMeshId = uint(draw.objectId);
-  output.outflatMaterialId = surface.data[2].z != 0 ? 0 : -1;
-  output.outNormal = worldNormal(vertex.normal);
-  float3 t = surface.data[51].xyz*vertex.tangent.x +
-             surface.data[52].xyz*vertex.tangent.y + surface.data[53].xyz*vertex.tangent.z;
-  float det = dot(cross(surface.data[51].xyz,surface.data[52].xyz),surface.data[53].xyz);
-  output.outTangent = float4(t, vertex.tangent.w * (det < 0 ? -1 : 1));
-  output.outModelSpacePos = pos.xyz;
+
+  output.outTexCoord = uv;
+  output.outflatMeshId = meshData.meshId;
+  output.outflatMaterialId = vertex.material;
+  output.outNormal = normal;
+  output.outTangent =
+      float4(vertex.tangentX, vertex.tangentY, vertex.tangentZ, vertex.tangentW);
+  output.outModelSpacePos = pos;
   output.outClipSpacePos = clipPos;
   output.outPrevClipSpacePos = prevClipPos;
+
   return output;
 }
 
@@ -76,36 +86,37 @@ struct FragmentOutput {
   float4 position : SV_Target4;
   [[vk::location(5)]]
   float2 velocity : SV_Target5;
-  [[vk::location(6)]] int primId : SV_Target6;
-  [[vk::location(7)]] int instanceId : SV_Target7;
 };
 
-[shader("fragment")]
-FragmentOutput fragmentMain(FragmentInput input) {
+FragmentOutput shadeGBuffer(FragmentInput input) {
   int basecolorIndex = -1;
   int normalIndex = -1;
   int metallicRoughnessIndex = -1;
   int emissiveIndex = -1;
 
-
+  uint samplerIndex = 0;
+  SamplerState defaultSampler = BindlessSampler[samplerIndex];
 
   float metallicFactor = 1.0;
   float roughnessFactor = 1.0;
 
   if (input.materialId != -1) {
-    basecolorIndex = surface.data[15].y != 0 ? 0 : -1;
-    normalIndex = surface.data[18].y != 0 ? 0 : -1;
-    metallicRoughnessIndex = surface.data[2].w != 0 ? 0 : -1;
-    emissiveIndex = surface.data[19].y != 0 ? 0 : -1;
-    metallicFactor = surface.data[2].x;
-    roughnessFactor = surface.data[1].w;
+    MaterialData mat = LoadMaterialData(input.materialId);
+
+    basecolorIndex = mat.basecolorIndex;
+    normalIndex = mat.normalIndex;
+    metallicRoughnessIndex = mat.metallicRoughnessIndex;
+    emissiveIndex = mat.emissiveIndex;
+    metallicFactor = mat.metallicFactor;
+    roughnessFactor = mat.roughnessFactor;
   }
 
   FragmentOutput output;
 
   // Base Color
   if (basecolorIndex != -1) {
-    output.baseColor = baseMap.Sample(input.texCoord);
+    Texture2D tex = BindlessImage2D[basecolorIndex];
+    output.baseColor = tex.Sample(defaultSampler, input.texCoord);
   } else {
     output.baseColor = float4(0.5, 0.5, 0.5, 1.0);
   }
@@ -116,7 +127,8 @@ FragmentOutput fragmentMain(FragmentInput input) {
   float3 b = normalize(cross(n, t) * input.tangent.w);
 
   if (normalIndex != -1) {
-    float4 normalTexSampled = normalMap.Sample(input.texCoord);
+    Texture2D tex = BindlessImage2D[normalIndex];
+    float4 normalTexSampled = tex.Sample(defaultSampler, input.texCoord);
 
     float3 normalTan = normalTexSampled.xyz;
     normalTan.y = 1.0f - normalTan.y;
@@ -133,7 +145,8 @@ FragmentOutput fragmentMain(FragmentInput input) {
 
   // Metallic / Roughness
   if (metallicRoughnessIndex != -1) {
-    float4 mrSample = roughMetalMap.Sample(input.texCoord);
+    Texture2D tex = BindlessImage2D[metallicRoughnessIndex];
+    float4 mrSample = tex.Sample(defaultSampler, input.texCoord);
 
     float specular = mrSample.b;
     float roughness = mrSample.g;
@@ -149,7 +162,8 @@ FragmentOutput fragmentMain(FragmentInput input) {
 
   // Emissive
   if (emissiveIndex != -1) {
-    float4 emissiveSample = emissiveMap.Sample(input.texCoord);
+    Texture2D tex = BindlessImage2D[emissiveIndex];
+    float4 emissiveSample = tex.Sample(defaultSampler, input.texCoord);
     output.emissive = float4(emissiveSample.rgb, 1.0);
   } else {
     output.emissive = float4(0.0, 0.0, 0.0, 1.0);
@@ -170,7 +184,43 @@ FragmentOutput fragmentMain(FragmentInput input) {
     output.velocity = (a - b);
   }
 
-  output.primId = int(input.meshId);
-  output.instanceId = draw.instanceId;
+  return output;
+}
+
+[shader("fragment")]
+FragmentOutput fragmentMain(FragmentInput input) {
+  return shadeGBuffer(input);
+}
+
+[[vk::binding(1, 3)]] StructuredBuffer<int2> pickingIds;
+
+struct PickingOutput {
+  float4 baseColor : SV_Target0;
+  float4 worldNormal : SV_Target1;
+  float4 emissive : SV_Target2;
+  float4 specular : SV_Target3;
+  float4 position : SV_Target4;
+  float2 velocity : SV_Target5;
+  int primId : SV_Target6;
+  int instanceId : SV_Target7;
+};
+
+// The deferred geometry pass writes the six standard G-buffer values plus the
+// visible primitive and instance IDs. Hydra exposes the ID images as render
+// outputs, and the selection pass reads them to highlight selected pixels.
+[shader("fragment")]
+PickingOutput fragmentWithPicking(FragmentInput input) {
+  FragmentOutput surface = shadeGBuffer(input);
+  // The mesh ID stays with the draw record when culling compacts the draw list.
+  int2 ids = pickingIds[input.meshId];
+  PickingOutput output;
+  output.baseColor = surface.baseColor;
+  output.worldNormal = surface.worldNormal;
+  output.emissive = surface.emissive;
+  output.specular = surface.specular;
+  output.position = surface.position;
+  output.velocity = surface.velocity;
+  output.primId = ids.x;
+  output.instanceId = ids.y;
   return output;
 }

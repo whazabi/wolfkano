@@ -1,21 +1,24 @@
 #include <cstring>
 #include <glm/gtc/matrix_transform.hpp>
 #include <iostream>
+#include <string_view>
 
 #include "core/Texture.h"
 #include "engine/RenderModel.h"
 #include "engine/Renderer.h"
 
 using namespace whzengine;
-int main(int argc, char**) {
+int main(int argc, char** argv) {
+  bool validate = false;
+  for (int i = 1; i < argc; ++i) validate |= std::string_view(argv[i]) == "--validate";
   // Own a native offscreen device. This test uses no USD, Hgi or Hydra APIs.
-  auto host = std::make_shared<whzcore::Context>(
+  auto context = std::make_shared<whzcore::Context>(
       nullptr,
-      argc > 1 ? std::vector<std::string>{"VK_LAYER_KHRONOS_validation"}
+      validate ? std::vector<std::string>{"VK_LAYER_KHRONOS_validation"}
                : std::vector<std::string>{},
       std::vector<std::string>{}, std::vector<std::string>{},
       VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT);
-  auto queue = host->createGraphicsCommandQueue(1, 1);
+  auto queue = context->createGraphicsCommandQueue(1, 1);
   auto submit = [&](const std::function<void(VkCommandBuffer)>& record) {
     auto cmd = queue.getCmdBufferToBegin();
     record(cmd);
@@ -26,13 +29,7 @@ int main(int argc, char**) {
     queue.submit(&info);
     queue.waitForCompletion();
   };
-  whzcore::VulkanDeviceBinding binding{
-      host->instance(), host->physicalDevice().vkPhysicalDevice(), host->device(),
-      host->graphicsQueue(), host->graphicsQueueFamily()};
-  auto device = std::make_shared<whzcore::Context>(binding);
-  auto otherDevice = std::make_shared<whzcore::Context>(binding);
-  otherDevice.reset();
-  RendererCreateInfo info{device, ENGINE_TEST_SHADERS, 2, submit};
+  RendererCreateInfo info{context, ENGINE_TEST_SHADERS, 2, submit};
   auto renderer = std::make_unique<Renderer>(info);
   auto model = std::make_shared<Model>();
   Mesh mesh;
@@ -80,7 +77,7 @@ int main(int argc, char**) {
   frame.visibleMeshes.insert("0");
   frame.clearColor = {.02f, .02f, .02f, 1};
   for (int i = 0; i < 4; ++i) {
-    textures[i] = device->createTexture(
+    textures[i] = context->createTexture(
         VK_IMAGE_TYPE_2D, formats[i], 0,
         (i == 1 ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
                 : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) |
@@ -93,25 +90,25 @@ int main(int argc, char**) {
                         VK_IMAGE_LAYOUT_UNDEFINED};
   }
   auto pixels =
-      device->createReadbackBuffer(32 * 32 * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-  auto render = [&](int slot) {
+      context->createReadbackBuffer(32 * 32 * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+  auto render = [&](int slot, int output = 0) {
     std::shared_ptr<void> lifetime;
     submit([&](VkCommandBuffer cmd) {
       for (int i = 0; i < 4; ++i) {
         auto next = i == 1 ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
                            : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        TransitionExternalImage(*device, cmd, frame.outputs[i], next);
+        TransitionExternalImage(*context, cmd, frame.outputs[i], next);
         frame.outputs[i].layout = next;
       }
       auto result = renderer->Record(cmd, frame, slot);
       lifetime = result.lifetime;
-      TransitionExternalImage(*device, cmd, frame.outputs[0],
+      TransitionExternalImage(*context, cmd, frame.outputs[output],
                               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-      frame.outputs[0].layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+      frame.outputs[output].layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
       VkBufferImageCopy copy{};
       copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
       copy.imageExtent = {32, 32, 1};
-      device->vk().vkCmdCopyImageToBuffer(cmd, frame.outputs[0].image,
+      context->vk().vkCmdCopyImageToBuffer(cmd, frame.outputs[output].image,
                                           VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                                           pixels->vkBuffer(), 1, &copy);
     });
@@ -128,6 +125,8 @@ int main(int argc, char**) {
   const auto uploads = renderer->GetStats().at("surfaceVertexUploads");
   auto hits = renderer->Pick({0, 0, 0}, {0, 0, 1}, {"0"});
   if (hits.empty() || hits.front().primId != 1) return 1;
+  if (renderer->GetStats().at("bindlessRendering") != 1)
+    return 1;
   frame.enableCulling = false;
   render(1);
   color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
@@ -266,6 +265,57 @@ int main(int argc, char**) {
   if (renderer->GetStats().at("surfaceVertexUploads") !=
       beforeEdit.at("surfaceVertexUploads"))
     return 1;
+  // Two textures and picking records in one indirect batch. The closer draw
+  // must win both color and IDs, including when frustum culling is enabled.
+  edits.meshes["0"].material = "a";
+  auto& front = edits.meshes["second"];
+  front.transform = glm::translate(glm::mat4(1), glm::vec3(0, 0, .1f));
+  front.instanceId = 27;
+  ++front.revision;
+  edits.materials["a"].textures[0].file = "red";
+  edits.materials["b"].textures[0].file = "green";
+  ++edits.materials["a"].revision;
+  ++edits.materials["b"].revision;
+  ++edits.meshVersion;
+  ++edits.materialVersion;
+  edits.lights["primary"] = light;
+  edits.lights["primary"].color = glm::vec3(0);
+  edits.lights["primary"].ambientColor = glm::vec3(1);
+  ++edits.lightingVersion;
+  ImageProvider solidTextures;
+  solidTextures.decode = [](const TextureBinding& texture, int) {
+    DecodedImage image;
+    image.bytes = texture.file == "green" ? std::vector<unsigned char>{0, 255, 0, 255}
+                                          : std::vector<unsigned char>{255, 0, 0, 255};
+    return image;
+  };
+  renderer->Sync(edits, solidTextures);
+  frame.visibleMeshes = {"0", "second"};
+  frame.primaryLightId = "primary";
+  frame.enableSSAO = frame.enableShadows = false;
+  frame.enableCulling = true;
+  render(0);
+  color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
+  if (color[0] != 0 || color[1] < 254 || color[2] != 0) return 1;
+  for (int output : {2, 3}) {
+    render(0, output);
+    auto id = static_cast<const int32_t*>(pixels->map())[16 * 32 + 16];
+    if (id != (output == 2 ? 2 : 27)) return 1;
+  }
+  if (renderer->GetStats().at("bindlessBatches") != 1)
+    return 1;
+  frame.visibleMeshes.erase("second");
+  render(1);
+  color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
+  if (color[0] < 254 || color[1] != 0 || color[2] != 0) return 1;
+  // The second draw now moves to slot zero, but must retain its original picking IDs.
+  frame.visibleMeshes = {"second"};
+  for (int output : {2, 3}) {
+    render(1, output);
+    auto id = static_cast<const int32_t*>(pixels->map())[16 * 32 + 16];
+    if (id != (output == 2 ? 2 : 27)) return 1;
+  }
+  frame.visibleMeshes = {"0"};
   renderer.reset();
   // The completion token must retain every resource even if its renderer dies
   // before the command buffer is submitted (including samplers and query pools).
@@ -281,14 +331,6 @@ int main(int argc, char**) {
   queue.submit(&submitted);
   queue.waitForCompletion();
   pending.lifetime.reset();
-  textures = {};
-  pixels.reset();
-  device.reset();
-  // Borrowed renderer destruction must not invalidate the host device.
-  auto buffer = host->createPersistentBuffer(16, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
-  uint32_t value = 42;
-  buffer->copyDataToBuffer(&value, 4);
-  buffer->upload();
-  std::cout << "PASS: native engine without Hydra, borrowed-device lifetime, deferred "
+  std::cout << "PASS: bindless draws, dynamic rendering, frame lifetime, deferred "
                "color, picking, culling/effect toggles and empty clear\n";
 }

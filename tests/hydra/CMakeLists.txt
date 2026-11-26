@@ -13,6 +13,8 @@ endif()
 target_link_libraries(HdWolfiRendererIntegrationTest PRIVATE
     ${HD_WOLFI_HOST_VULKAN} hdWolfi hd hdx hdsi hgi usd)
 add_test(NAME HdWolfiRendererIntegrationTest COMMAND HdWolfiRendererIntegrationTest)
+add_test(NAME HdWolfiHeadlessTest COMMAND HdWolfiRendererIntegrationTest --without-hgi)
+set_tests_properties(HdWolfiHeadlessTest PROPERTIES LABELS "hydra;gpu")
 
 # This target deliberately does not link hdWolfi: discovery must load the
 # generated USD plugin bundle rather than seeing a statically registered type.

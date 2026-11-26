@@ -14,20 +14,8 @@ class PhysicalDevice final {
   explicit PhysicalDevice() {};
   explicit PhysicalDevice(VkPhysicalDevice device, VkSurfaceKHR surface,
                           const std::vector<std::string>& requestedExts,
-                          bool print = false);
+                          const VolkInstanceTable& dispatch, bool print = false);
 
-  PhysicalDevice(VkPhysicalDevice device, uint32_t graphicsFamily,
-                 const VolkInstanceTable& dispatch)
-      : _physicalDevice(device),
-        _gfxFamIdx(graphicsFamily),
-        _computeFamIdx(graphicsFamily),
-        _transferFamIdx(graphicsFamily),
-        _gfxQueueCount(1),
-        _computeQueueCount(1),
-        _transferQueueCount(1) {
-    dispatch.vkGetPhysicalDeviceProperties2(device, &_properties);
-    dispatch.vkGetPhysicalDeviceMemoryProperties2(device, &_memProperties);
-  }
   [[nodiscard]] VkPhysicalDevice vkPhysicalDevice() const;
 
   const VkSurfaceCapabilitiesKHR& surfaceCapabilities() const {
@@ -87,6 +75,7 @@ class PhysicalDevice final {
   void enumerateSurfaceCapabilities(VkSurfaceKHR surface);
   void enumerateSurfacePresentModes(VkSurfaceKHR surface);
 
+  const VolkInstanceTable* _dispatch = nullptr;
   VkPhysicalDevice _physicalDevice = VK_NULL_HANDLE;
   std::vector<std::string> _extensions;
   std::unordered_set<std::string> _enabledExtensions;

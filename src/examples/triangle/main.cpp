@@ -33,7 +33,8 @@ int main(int argc, char** argv) {
                                VK_EXT_DEBUG_UTILS_EXTENSION_NAME,
                                VK_KHR_SHADER_NON_SEMANTIC_INFO_EXTENSION_NAME,
                            },
-                           {VK_KHR_SWAPCHAIN_EXTENSION_NAME}, VK_QUEUE_GRAPHICS_BIT, "", getWindowDisplay());
+                           {VK_KHR_SWAPCHAIN_EXTENSION_NAME}, VK_QUEUE_GRAPHICS_BIT, "",
+                           getWindowDisplay());
 
   // Create the swapchain
   const VkExtent2D extents =
@@ -74,16 +75,15 @@ int main(int argc, char** argv) {
   };
 
   // Create pipeline
-  auto pipeline = context.createGraphicsPipeline(
-      whzcore::Pipeline::GraphicsPipelineDescriptor{
-          .vertexShader = vertexShader,
-          .fragmentShader = fragmentShader,
-          .colorTextureFormats = {swapchainFormat},
-          .frontFace = VK_FRONT_FACE_CLOCKWISE,
-          .viewport = viewport,
-          .depthTestEnabled = false,
-      },
-      renderPass->vkRenderPass());
+  auto pipeline = context.createGraphicsPipeline({
+      .vertexShader = vertexShader,
+      .fragmentShader = fragmentShader,
+      .colorTextureFormats = {swapchainFormat},
+      .frontFace = VK_FRONT_FACE_CLOCKWISE,
+      .viewport = viewport,
+      .depthTestEnabled = false,
+      .renderPass = renderPass->vkRenderPass(),
+  });
 
   // Create command manager
   auto cmdManager = context.createGraphicsCommandQueue(context.swapchain()->imageCount(),

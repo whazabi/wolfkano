@@ -404,3 +404,33 @@ Restart usdview after updating. A pre-update plugin backup is at
 See [checked validation](../../tests/hydra/resources/lighting-ssao-fix-validation-2026-11-16.txt)
 and [Bistro measurements](../../tests/hydra/resources/bistro-lighting-fix-2026-11-16.json).
 No staging or commits performed; original example shaders remain unchanged.
+
+## WOLFI-owned device and shared viewport images
+
+The Linux acceptance run used the stock Python-enabled OpenUSD 26.08 binaries,
+an RTX 4090 Laptop GPU, and NVIDIA driver 615.71.09. The staged WOLFI plugin
+was selected through its resource directory. The viewport regression covered
+default Hgi, HgiVulkan, forced GPU-copy, forced staging, picking, resizing, and
+a switch from WOLFI to Storm and back. The native suite includes AOV rendering
+and readback with no host Hgi. The GPU feature check exposed a requirement for
+`drawIndirectFirstInstance` in the owned device's bindless path.
+
+Bistro used the same scene, camera sequence, and 597 × 540 viewport for each
+run. The figures are elapsed viewport update times in milliseconds, with 60
+samples per phase. The previously installed plugin is a historical comparison
+whose shader and device configuration differ from the new plugin. The forced
+staging and direct runs use the same new build.
+
+| Presentation | Static median | Static p95 | Moving median | Moving p95 |
+| --- | ---: | ---: | ---: | ---: |
+| WOLFI-owned device, direct sharing | 5.02 | 15.49 | 4.83 | 14.62 |
+| WOLFI-owned device, forced staging | 5.97 | 14.27 | 5.98 | 6.38 |
+| Previously installed plugin, host HgiVulkan | 4.87 | 13.15 | 5.07 | 5.47 |
+
+In the direct-sharing Nsight Systems capture, the steady-state segment covered
+24 viewport frames. The trace showed 48 GL semaphore waits and 48 GL semaphore
+signals, with zero Vulkan fence waits or GL texture uploads in that segment.
+WOLFI's presentation counters reported zero GPU image transfers and zero
+staging transfers. The viewport still performed its normal OpenGL drawing and
+framebuffer blits. These sample timings establish observed handoff behavior on
+the tested machine, with mixed frame-time results against the historical build.

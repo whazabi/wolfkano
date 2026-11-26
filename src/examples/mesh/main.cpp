@@ -41,7 +41,6 @@ int main(int argc, char** argv) {
 
   whzcore::Context::enableDefaultFeatures();
   whzcore::Context::enableBufferDeviceAddressFeature();
-  whzcore::Context::enableDynamicRenderingFeature();
 
   whzcore::Context context(windowHandle, validationLayers, instExtension, deviceExtension,
                            0, "", getWindowDisplay());
@@ -184,7 +183,6 @@ int main(int argc, char** argv) {
       .fragmentShader = fragmentShader,
       .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
                         VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE},
-      .useDynamicRendering = true,
       .colorTextureFormats = {swapchainFormat},
       .depthTextureFormat = depthTexture->vkFormat(),
       .sampleCount = VK_SAMPLE_COUNT_1_BIT,
@@ -205,11 +203,11 @@ int main(int argc, char** argv) {
       .fragmentSpecConstants = specializationMapEntries,
       .fragmentSpecializationData = &noTextureSpecialization};
 
-  auto pipelineWithTexture = context.createGraphicsPipeline(
-      gpDesc, VK_NULL_HANDLE, "Pipeline With BaseColorTexture");
+  auto pipelineWithTexture =
+      context.createGraphicsPipeline(gpDesc, "Pipeline With BaseColorTexture");
   noTextureSpecialization = 1;
-  auto pipelineWithoutTexture = context.createGraphicsPipeline(
-      gpDesc, VK_NULL_HANDLE, "Pipeline Without BaseColorTexture");
+  auto pipelineWithoutTexture =
+      context.createGraphicsPipeline(gpDesc, "Pipeline Without BaseColorTexture");
 
   pipelineWithTexture->allocateDescriptors({
       {.set = CAMERA_SET, .count = 3},

@@ -2,6 +2,7 @@
 #include <iostream>
 #include <stdexcept>
 
+#include "core/Buffer.h"
 #include "core/Texture.h"
 #include "engine/HierarchicalDepthBufferPass.h"
 #include "engine/RenderScene.h"

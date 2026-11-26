@@ -3,9 +3,10 @@
 `Renderer` is the shared native deferred renderer used by Hydra and the standalone
 deferred example. Hosts provide a Vulkan context, explicit shader bundle directory,
 upload submission callback, scene snapshot, frame inputs, and four output images
-(color, depth, primitive ID, instance ID). Borrowed contexts retain ownership in
-the host. Keep each returned completion token alive until submission completes,
-and wait for a frame slot's completion before reusing it.
+(color, depth, primitive ID, instance ID). The context creates and owns the Vulkan
+device, and the caller shares the context with the renderer. Keep each returned
+completion token alive until submission completes, and wait for a frame slot's
+completion before reusing it.
 
 All engine shader modules and includes live in `shaders/*.slang`. Runtime lookup
 uses the supplied directory, independent of the executable and working directory.
@@ -13,6 +14,20 @@ Compilation uses SPIR-V 1.3, row-major defaults, explicit matrix qualifiers and
 named entry points. A compiler error reports its module, entry point and diagnostics.
 There is no engine GLSL fallback. Installed bundles include the Slang compiler
 and SPIR-V optimizer library.
+
+The bindless path uses `common.slang`, `gbuffer.slang` and `shadowPass.slang`.
+The renderer packs world-space vertices and builds texture, material and draw
+tables. Each batch records one multi-draw indirect command per pass. The
+`fragmentWithPicking` entry point in `gbuffer.slang` adds primitive and instance
+IDs to the standard G-buffer outputs. The example uses one linear repeat sampler
+for all its material maps.
+
+The renderer requires Vulkan 1.3, dynamic rendering, and bindless draws. Contexts
+enable `dynamicRendering`, `multiDrawIndirect`,
+`drawIndirectFirstInstance`, `shaderDrawParameters`,
+`shaderSampledImageArrayDynamicIndexing`, `runtimeDescriptorArray`, and
+`shaderSampledImageArrayNonUniformIndexing` at device creation. Context creation
+throws if no physical device supports these features.
 
 The algorithms follow the original `examples/mesh/resources/shaders` sources:
 six G-buffer outputs, tangent-space normal reconstruction, metallic/roughness
@@ -59,9 +74,12 @@ their Vulkan allocation requirements across retained slots. Texture loading stay
 bounded and incremental; camera, light and parameter edits retain geometry.
 
 `WhazabiEngineRendererTest` exercises rendering, material defaults, primary-light
-selection/fallback, selection, picking, effects and borrowed-device lifetimes.
+selection/fallback, selection, picking, effects and frame lifetimes.
 `WhazabiEngineShaderReferenceTest` checks numerical G-buffer/lighting/PCF/SSAO
-fixtures. `WhazabiEngineCullingTest` covers both output modes with five workgroups;
+fixtures. The deferred renderer and the mesh example use `culling.slang` to
+pack visible indirect commands and their metadata. Each batch's GPU counter
+supplies the draw count to `vkCmdDrawIndexedIndirectCount`.
+`WhazabiEngineCullingTest` checks compacted output across five workgroups.
 `WhazabiEngineDepthPyramidTest` covers odd/1D/multilevel and regenerated pyramids.
 Each native test accepts `--validate`. `WhazabiSlangShaderInterfaceTest` compiles
-all 14 entry points and checks reflection against the native ABI.
+all engine entry points and checks reflection against the native ABI.

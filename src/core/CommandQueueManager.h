@@ -30,6 +30,8 @@ class CommandQueueManager {
 
   void goToNextCmdBuffer();
 
+  bool hasPendingCommands() const;
+
   void waitForCompletion();
 
   void waitForAllCompletions();

@@ -232,9 +232,11 @@ T Stat(const VtDictionary& stats, const char* name) {
 
 }  // namespace
 
-int main() {
-  HgiUniquePtr hgi = Hgi::CreateNamedHgi(HgiTokens->Vulkan);
-  if (!hgi || !hgi->IsBackendSupported()) {
+int main(int argc, char** argv) {
+  const bool headless = argc > 1 && std::string_view(argv[1]) == "--without-hgi";
+  HgiUniquePtr hgi;
+  if (!headless) hgi = Hgi::CreateNamedHgi(HgiTokens->Vulkan);
+  if (!headless && (!hgi || !hgi->IsBackendSupported())) {
     std::cout << "SKIP: Vulkan Hgi is unavailable\n";
     return 77;
   }
@@ -265,6 +267,12 @@ int main() {
   HdWolfiRenderer renderer(sceneIndex, args);
   HdLegacyRenderControlInterface* control = renderer.GetLegacyRenderControl();
   control->Execute({kTaskPath});
+  auto stats = control->GetRenderStats();
+  if (!stats["wolfiOwnsVulkanDevice"].IsHolding<bool>() ||
+      !stats["wolfiOwnsVulkanDevice"].UncheckedGet<bool>()) {
+    std::cerr << "Headless render did not use a WOLFI-owned Vulkan device\n";
+    return 1;
+  }
   // Disabled presentation must work without any GL context. AOV-input
   // selection must replace (and clear) task-context textures in task order.
   const SdfPath inputPath("/tasks/input"), presentPath("/tasks/present");

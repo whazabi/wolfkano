@@ -150,7 +150,7 @@ int main(int argc, char** argv) {
               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)},
       }};
 
-  const whzcore::Pipeline::GraphicsPipelineDescriptor gpDesc = {
+  whzcore::Pipeline::GraphicsPipelineDescriptor gpDesc = {
       .sets = setLayout,
       .vertexShader = vertexShader,
       .fragmentShader = fragmentShader,
@@ -180,8 +180,8 @@ int main(int argc, char** argv) {
         nullptr, nullptr, "swapchain framebuffer " + std::to_string(framebuffers.size()));
   }
 
-  auto pipeline =
-      context.createGraphicsPipeline(gpDesc, renderPass->vkRenderPass(), "main");
+  gpDesc.renderPass = renderPass->vkRenderPass();
+  auto pipeline = context.createGraphicsPipeline(gpDesc, "main");
   pipeline->allocateDescriptors({
       {.set = CAMERA_SET, .count = 3},
       {.set = TEXTURES_AND_SAMPLER_SET, .count = 1},

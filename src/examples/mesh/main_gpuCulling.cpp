@@ -51,7 +51,8 @@ int main(int argc, char** argv) {
 
   whzcore::Context context(
       windowHandle, validationLayers, instExtension, deviceExtension,
-      VkQueueFlags(VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT), "", getWindowDisplay());
+      VkQueueFlags(VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT),
+      "", getWindowDisplay());
 
   const VkExtent2D extents =
       getSwapchainExtent(window, context.physicalDevice().surfaceCapabilities());
@@ -215,7 +216,7 @@ int main(int argc, char** argv) {
               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)},
       }};
 
-  const whzcore::Pipeline::GraphicsPipelineDescriptor gpDesc = {
+  whzcore::Pipeline::GraphicsPipelineDescriptor gpDesc = {
       .sets = setLayout,
       .vertexShader = vertexShader,
       .fragmentShader = fragmentShader,
@@ -245,10 +246,12 @@ int main(int argc, char** argv) {
         nullptr, nullptr, "swapchain framebuffer " + std::to_string(framebuffers.size()));
   }
 
-  cullingPass.init(&context, &camera, *scene.get(), buffers[3],
-      (utils::getExecutablePath().parent_path()/"resources/engine-shaders").string());
+  cullingPass.init(
+      &context, &camera, *scene.get(), buffers[3],
+      (utils::getExecutablePath().parent_path() / "resources/engine-shaders").string());
   cullingPass.upload(cmdMgr);
-  pipeline = context.createGraphicsPipeline(gpDesc, renderPass->vkRenderPass(), "main");
+  gpDesc.renderPass = renderPass->vkRenderPass();
+  pipeline = context.createGraphicsPipeline(gpDesc, "main");
   pipeline->allocateDescriptors({
       {.set = CAMERA_SET, .count = framesInFlight},
       {.set = TEXTURES_SET, .count = 1},
@@ -260,9 +263,10 @@ int main(int argc, char** argv) {
     pipeline->bindResource(CAMERA_SET, BINDING_0, i, camBuffer.buffer(i), 0,
                            sizeof(UniformTransforms), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
   }
-  pipeline->bindResource(STORAGE_BUFFER_SET, BINDING_0, 0,
-                         {buffers[0], buffers[1], buffers[3], buffers[2]},
-                         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+  pipeline->bindResource(
+      STORAGE_BUFFER_SET, BINDING_0, 0,
+      {buffers[0], buffers[1], cullingPass.culledIndirectDrawBuffer(), buffers[2]},
+      VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
   pipeline->bindResource(TEXTURES_SET, BINDING_0, 0, {textures.begin(), textures.end()});
   pipeline->bindResource(SAMPLER_SET, BINDING_0, 0, {samplers.begin(), 1});
 
@@ -300,11 +304,7 @@ int main(int argc, char** argv) {
 
     auto commandBuffer = cmdMgr.getCmdBufferToBegin();
 
-    cullingPass.cull(commandBuffer, index);
-    cullingPass.addBarrierForCulledBuffers(
-        commandBuffer, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
-        context.physicalDevice().computeFamilyIndex().value(),
-        context.physicalDevice().computeFamilyIndex().value());
+    cullingPass.cull(commandBuffer, frame % framesInFlight);
     const VkRenderPassBeginInfo renderpassInfo = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
         .renderPass = renderPass->vkRenderPass(),
@@ -354,7 +354,7 @@ int main(int argc, char** argv) {
     pipeline->updateDescriptorSets();
     vkCmdBindIndexBuffer(commandBuffer, buffers[1]->vkBuffer(), 0, VK_INDEX_TYPE_UINT32);
 
-    vkCmdDrawIndexedIndirectCount(
+    context.vk().vkCmdDrawIndexedIndirectCount(
         commandBuffer, cullingPass.culledIndirectDrawBuffer()->vkBuffer(), 0,
         cullingPass.culledIndirectDrawCountBuffer()->vkBuffer(), 0, numMeshes,
         sizeof(whzengine::IndirectDrawAndMeshData));

@@ -1,4 +1,5 @@
 #include <cmath>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -10,7 +11,6 @@
 #include "engine/AsyncDataUploader.h"
 #include "engine/Camera.h"
 #include "engine/CullingComputePass.h"
-#include "engine/FullScreenPass.h"
 #include "engine/GLFWUtils.h"
 #include "engine/GLTFLoader.h"
 #include "engine/Light.h"
@@ -19,7 +19,6 @@
 #include "engine/Renderer.h"
 #include "engine/RingBuffer.h"
 #include "engine/SSAOPass.h"
-#include "engine/ShadowPass.h"
 
 GLFWwindow* window = nullptr;
 whzengine::Camera camera(glm::vec3(-1000.f, -200.f, -200.f),
@@ -62,31 +61,26 @@ int main(int argc, char** argv) {
   validationLayers.push_back("VK_LAYER_KHRONOS_validation");
 #endif
 
-  whzcore::Context::enableDefaultFeatures();
-  whzcore::Context::enableIndirectRenderingFeature();
   whzcore::Context::enableSynchronization2Feature();
   whzcore::Context::enableBufferDeviceAddressFeature();
   whzcore::Context::enableSwapchainMaintenance1Feature();
 
-  whzcore::Context context(
+  auto context = std::make_shared<whzcore::Context>(
       windowHandle, validationLayers, instExtension, deviceExtension,
       VkQueueFlags(VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT),
       "", getWindowDisplay());
 
   // init swapchain
   const VkExtent2D extents =
-      getSwapchainExtent(window, context.physicalDevice().surfaceCapabilities());
+      getSwapchainExtent(window, context->physicalDevice().surfaceCapabilities());
   const VkFormat swapchainFormat = VK_FORMAT_B8G8R8A8_UNORM;
 
-  context.createSwapchain(swapchainFormat, VK_COLORSPACE_SRGB_NONLINEAR_KHR,
-                          VK_PRESENT_MODE_MAILBOX_KHR, extents);
+  context->createSwapchain(swapchainFormat, VK_COLORSPACE_SRGB_NONLINEAR_KHR,
+                           VK_PRESENT_MODE_MAILBOX_KHR, extents);
 
-  auto cmdMgr = context.createGraphicsCommandQueue(1, 1, "shared deferred engine");
-  // The application supplies only device ownership, scene data, frame inputs and
-  // presentation.
-  auto borrowedContext = std::shared_ptr<whzcore::Context>(&context, [](auto*) {});
+  auto cmdMgr = context->createGraphicsCommandQueue(1, 1, "shared deferred engine");
   whzengine::RendererCreateInfo info;
-  info.context = borrowedContext;
+  info.context = context;
   info.shaderDirectory =
       (utils::getExecutablePath().parent_path() / "resources" / "engine-shaders")
           .string();
@@ -119,7 +113,7 @@ int main(int argc, char** argv) {
   renderer.Sync(scene, whzengine::MakeImageProvider(model));
   std::array<std::shared_ptr<whzcore::Texture>, 3> attachments;
   for (int i = 0; i < 3; ++i)
-    attachments[i] = context.createTexture(
+    attachments[i] = context->createTexture(
         VK_IMAGE_TYPE_2D, i ? VK_FORMAT_R32_SINT : VK_FORMAT_D32_SFLOAT, 0,
         (i ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
            : VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) |
@@ -142,7 +136,7 @@ int main(int argc, char** argv) {
       light.cam.setNotDirty();
     }
     cmdMgr.waitForCompletion();
-    auto color = context.swapchain()->acquireImage();
+    auto color = context->swapchain()->acquireImage();
     auto cmd = cmdMgr.getCmdBufferToBegin();
     frame.view = camera.viewMatrix();
     frame.projection = camera.projectionMatrix();
@@ -160,24 +154,24 @@ int main(int argc, char** argv) {
     for (int i = 0; i < 4; ++i) {
       auto layout = i == 1 ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
                            : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-      whzengine::TransitionExternalImage(context, cmd, frame.outputs[i], layout);
+      whzengine::TransitionExternalImage(*context, cmd, frame.outputs[i], layout);
       frame.outputs[i].layout = layout;
     }
     auto result = renderer.Record(cmd, frame, 0);
     auto output = frame.outputs[0];
     output.layout = result.layouts[0];
-    whzengine::TransitionExternalImage(context, cmd, output,
+    whzengine::TransitionExternalImage(*context, cmd, output,
                                        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     color->setImageLayout(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     for (int i = 0; i < 3; ++i) attachments[i]->setImageLayout(result.layouts[i + 1]);
     cmdMgr.endCmdBuffer(cmd);
     VkPipelineStageFlags stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    auto submit = context.swapchain()->createSubmitInfo(&cmd, &stage);
+    auto submit = context->swapchain()->createSubmitInfo(&cmd, &stage);
     cmdMgr.submit(&submit);
     cmdMgr.waitForCompletion();
-    context.swapchain()->present();
+    context->swapchain()->present();
     glfwPollEvents();
   }
-  context.vk().vkDeviceWaitIdle(context.device());
+  context->vk().vkDeviceWaitIdle(context->device());
   return 0;
 }

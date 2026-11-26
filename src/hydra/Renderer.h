@@ -85,7 +85,11 @@ class HD_WOLFI_API HdWolfiRenderer final : public HdRenderer {
   HdRenderSettingsMap _settings;
   double _snapshotMs = 0, _resourceSyncMs = 0, _drawMs = 0;
   std::unique_ptr<HdWolfiEngineAdapter> _engine;
+  std::unique_ptr<Hgi> _ownedPresentationHgi;
   HgiInterop _interop;
+  std::string _presentationMode = "none";
+  int64_t _presentationCopies = 0, _presentationStaging = 0;
+  std::map<std::string, SdfPath> _outputPaths;
   std::set<std::string> _unsupportedTasks;
   LegacyRenderControl _legacyRenderControl;
 };

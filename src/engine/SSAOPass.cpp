@@ -1,18 +1,23 @@
 #include "SSAOPass.h"
 
-#include "OffscreenPass.h"
-
 namespace whzengine {
-void SSAOPass::initOffscreen(whzcore::Context& context, const std::string& directory,
-                             VkFormat output, VkFormat depth) {
-  _offscreen = std::make_shared<OffscreenPass>(context);
-  using B = OffscreenPass::Binding;
-  _offscreen->InitCompute(
-      directory + "/ssao.slang",
-      {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT},
-       {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT},
-       {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_SHADER_STAGE_COMPUTE_BIT},
-       {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_COMPUTE_BIT},
-       {4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT}}, 80);
+void SSAOPass::initPipeline(whzcore::Context& context, const std::string& directory,
+                            VkFormat output, VkFormat depth) {
+  constexpr auto compute = VK_SHADER_STAGE_COMPUTE_BIT;
+  const auto shader =
+      context.createSlangShaderModule(directory + "/ssao.slang", compute, "main");
+  _pipeline = context.createComputePipeline({
+      .sets = {{0,
+                {
+                    {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, compute},
+                    {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, compute},
+                    {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, compute},
+                    {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, compute},
+                    {4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, compute},
+                }}},
+      .computeShader = shader,
+      .pushConstants = {{compute, 0, 80}},
+      .descriptorSetMode = whzcore::Pipeline::DescriptorSetMode::Recyclable,
+  });
 }
 }  // namespace whzengine

@@ -90,7 +90,7 @@ HdRendererCreateArgsSchema CreateArgs(bool gpuEnabled, Hgi* hgi = nullptr) {
           .Build());
 }
 
-bool CheckSupportRejections(const HdRendererPluginHandle& plugin) {
+bool CheckSupport(const HdRendererPluginHandle& plugin) {
   SupportProbeHgi vulkan(HgiTokens->Vulkan, true);
   SupportProbeHgi openGL(HgiTokens->OpenGL, true);
   SupportProbeHgi unsupportedVulkan(HgiTokens->Vulkan, false);
@@ -103,20 +103,16 @@ bool CheckSupportRejections(const HdRendererPluginHandle& plugin) {
     }
     return true;
   };
-  if (!rejects(CreateArgs(false, &vulkan), "GPU disabled") ||
-      !rejects(CreateArgs(true), "null Hgi") ||
-      !rejects(HdRendererCreateArgsSchema(
-                   HdRendererCreateArgsSchema::Builder()
-                       .SetGpuEnabled(HdRetainedTypedSampledDataSource<bool>::New(true))
-                       .Build()),
-               "missing drivers") ||
-      !rejects(CreateArgs(true, &openGL), "non-Vulkan backend") ||
-      !rejects(CreateArgs(true, &unsupportedVulkan), "unsupported Vulkan")) {
-    return false;
-  }
-  if (!plugin->IsSupported(CreateArgs(true, &vulkan))) {
-    std::cerr << "Support check rejected a supported Vulkan driver\n";
-    return false;
+  if (!rejects(CreateArgs(false, &vulkan), "GPU disabled")) return false;
+  const auto noDrivers = HdRendererCreateArgsSchema(
+      HdRendererCreateArgsSchema::Builder()
+          .SetGpuEnabled(HdRetainedTypedSampledDataSource<bool>::New(true)).Build());
+  for (const auto& args : {CreateArgs(true), noDrivers, CreateArgs(true, &openGL),
+                           CreateArgs(true, &unsupportedVulkan), CreateArgs(true, &vulkan)}) {
+    if (!plugin->IsSupported(args)) {
+      std::cerr << "WOLFI support depended on the host Hgi driver\n";
+      return false;
+    }
   }
   std::cout << "PASS: plugin support checks (no GPU required)\n";
   return true;
@@ -139,7 +135,7 @@ int main(int argc, char** argv) {
     std::cerr << "HdWolfiPlugin could not be instantiated\n";
     return 1;
   }
-  if (!CheckSupportRejections(plugin)) {
+  if (!CheckSupport(plugin)) {
     return 1;
   }
   if (supportOnly) {

@@ -2,16 +2,16 @@
 
 WOLFI implements OpenUSD 26.08's native Hydra 2.0 `HdRenderer` interface.
 Scene-index notices populate a renderer-owned session through batching and prim
-observers. The renderer uses an application-owned Vulkan Hgi, which must outlive
-it. The plugin adapts scene data and host tasks to `whzengine::Renderer`; the
-engine borrows that device through `whzcore::Context` and owns all scene-rendering
-resources and passes. No render-delegate implementation is involved. `HdLegacyRenderControlInterface` supplies the transitional task/AOV,
-settings, convergence, and picking interface.
+observers. WOLFI owns a headless Vulkan device, queue, and render targets through
+`whzcore::Context`. The Hydra plugin translates scene data and host tasks for
+`whzengine::Renderer`. `HdLegacyRenderControlInterface` supplies task execution,
+AOVs, settings, convergence, and picking.
 
 Implemented primitives include meshes, cameras, render settings, instancers,
 basis curves, Preview Surface materials, face subsets, and basic scene lights.
-Rendering exposes color, depth, prim ID, and instance ID as Hgi textures; CPU readback happens on `Map()`. Backplates and LOD remain unsupported;
-material/light support and its limits are described below.
+Color, depth, prim ID, and instance ID render on WOLFI's device. Explicit
+`Map()` calls read them back, and explicit requests for Hgi textures populate
+host-compatible textures on demand.
 
 ## Reproducible Linux build
 
@@ -39,13 +39,11 @@ custom options need to be supplied again.
 
 ## Tests
 
-- `HdWolfiPluginSupportTest` (`cpu`): discovers and loads the plugin, tests GPU
-  disabled, missing/null Hgi, non-Vulkan backend, unsupported Vulkan backend,
-  and supported Vulkan arguments. The Hgi probe aborts on any resource access;
-  this test needs no graphics context or device.
-- `HdWolfiPluginDiscoveryTest` (`gpu`): checks support and creates the native
-  renderer through the discovered plugin and its lifetime handle. It deliberately
-  does not link against `hdWolfi`.
+- `HdWolfiPluginSupportTest` (`cpu`) checks discovery and the support contract
+  with GPU rendering disabled, no Hgi, and both OpenGL and Vulkan Hgi probes.
+- `HdWolfiPluginDiscoveryTest` (`gpu`) loads the native plugin through USD's
+  registry. It links against USD directly and resolves `hdWolfi` at runtime.
+- `HdWolfiHeadlessTest` (`gpu`) renders and reads AOVs without a host Hgi.
 - `HdWolfiSceneSnapshotTest` (`cpu`): verifies immutable geometry sharing, old
   snapshot lifetime, concurrent snapshots, instance edits and replacement ownership.
 - `HdWolfiRendererIntegrationTest` (`gpu`): directly constructs the renderer and
@@ -83,15 +81,19 @@ for regression gaps and platform/host validation still outstanding.
 
 ## Native viewport presentation
 
-The native renderer processes render, AOV-input and presentation task parameters
-in the supplied order. AOV-input selects the viewport color/depth textures and
-clears stale bindings. Presentation honors `enabled`, destination API,
-framebuffer, and region using `HgiInterop`; it introduces no scene delegate,
-render delegate or legacy render index. Vulkan output can therefore be displayed
-in usdview's OpenGL widget without changing WOLFI's rendering backend.
-Executions bracket Hgi frames even when presentation is disabled or absent.
-The application must keep its Hgi and presentation context alive until renderer
-and interop resources have been destroyed.
+The renderer processes render, AOV-input, and presentation tasks in order.
+With stock Linux `usdview`, the present task composites into the OpenGL viewport.
+On compatible GPU and driver pairs, it samples color and depth rendered into
+Vulkan allocations imported by GL. Binary semaphores order each handoff and
+return ownership to Vulkan. The GPU-copy path uses one image copy per output
+that needs a separate importable allocation. The staging path reads back and
+uploads the outputs when GPU sharing is unavailable.
+
+Use `WOLFI_FORCE_GPU_COPY=1` or `WOLFI_FORCE_STAGING=1` to test the respective
+fallback. The render stats expose `wolfiOwnsVulkanDevice`,
+`wolfiDynamicRendering`, `wolfiPresentationMode`, `wolfiPresentationCopies`,
+`wolfiPresentationStaging`, and `wolfiPresentationWaits`. When all presentation
+command slots are busy, submission waits on the oldest slot's fence.
 
 Color correction/OCIO, bounding-box overlays, selection postprocessing and
 non-color AOV visualization are not implemented by this task bridge. Unsupported
@@ -104,8 +106,9 @@ presentation support, not complete support for every Hdx task.
 context and AOV selection/stale-binding removal. The separate GUI regression
 `tests/hydra/UsdviewPresentationTest.py` runs with a Python-enabled matching USD
 26.08 installation using `testusdview --renderer WOLFI --testScript SCRIPT SCENE`,
-where SCENE is `tests/hydra/resources/viewport-quad.usda`. Set
-`HGI_ENABLE_VULKAN=1`, select the rebuilt plugin resource directory directly via
+where SCENE is `tests/hydra/resources/viewport-quad.usda`. Leave
+`HGI_ENABLE_VULKAN` unset for the stock GL host test. Repeat with
+`HGI_ENABLE_VULKAN=1` on a Vulkan-enabled OpenUSD build. Select the rebuilt plugin directly via
 `PXR_PLUGINPATH_NAME`, and use matching Python/library paths. Installed launchers
 may prepend their installed plugin and accidentally test an older binary.
 The GUI test checks blue mesh pixels away from axes/HUD, then resizes and checks
@@ -171,9 +174,10 @@ material/subset changes and shared lighting update their own GPU resources;
 local-space vertex buffers survive camera, transform and visibility changes.
 Deferred geometry writes the G-buffer, depth and both integer IDs together,
 using the reference opaque material evaluation. Engine lighting resolves the G-buffer into the host
-color target; engine curves preserve scene depth. GPU frustum culling uses
-fixed-count indirect draws. Two completion-protected frame slots avoid waiting
-at the end of every render. Opaque geometry needs no CPU depth sort.
+color target; engine curves preserve scene depth. GPU frustum culling packs
+visible draws and supplies the indirect draw count per batch. Two
+completion-protected frame slots avoid waiting at the end of every render.
+Opaque geometry needs no CPU depth sort.
 
 Render stats expose cumulative `wolfiSurfaceVertexUploads`,
 `wolfiSurfaceParameterUploads`, `wolfiLightingUploads`, `wolfiBindingUpdates` and
@@ -209,10 +213,10 @@ This optimizes the plugin while retaining the matching existing USD libraries.
 The imported-config fallback also supports Python/loader targets that expose
 only release or configuration-independent locations.
 
-`UsdviewPerformanceTest.py` records startup separately from three stationary and
-three camera-tumble samples and asserts no camera-driven vertex/parameter/binding
-rebuilds. Set `WOLFI_BENCHMARK_OUTPUT` for the JSON result. Use the direct Python
-runtime with matching `PYTHONPATH`/`LD_LIBRARY_PATH`, `HGI_ENABLE_VULKAN=1`, and
+`UsdviewPerformanceTest.py` records startup separately from its stationary and
+camera-tumble samples and checks for camera-driven vertex, parameter, or binding
+rebuilds. It defaults to 60 samples per phase. Set `WOLFI_BENCHMARK_OUTPUT` for the JSON result. Use the direct Python
+runtime with matching `PYTHONPATH`/`LD_LIBRARY_PATH` and
 `PXR_PLUGINPATH_NAME` pointing at
 `wolfi-perf/plugin/usd/RelWithDebInfo/hdWolfi/resources`. The installed launchers
 can prepend an older plugin; select the test bundle directly. See the validation
@@ -286,19 +290,16 @@ Camera/light changes retain geometry resources; geometry sharing also survives
 instances. Texture/UV-layout changes rebuild only the affected resources. Picking
 is an engine geometry query; the adapter maps returned identities to Hydra hits.
 
-The graphics bridge borrows the host instance/device/queue, obtains recording
-command buffers from HgiVulkan, hands borrowed output images to the engine, and
-reconciles final layouts before presentation/readback. Completion tokens retain
-passes, descriptors, samplers, buffers, frame targets and timestamp pools even
-if the engine renderer is destroyed before submission. The engine never owns
-or destroys the host device. Its allocator and device dispatch tables are local
-to the borrowed context. GPU operations remain on the host thread.
+The graphics bridge records on WOLFI's queue with its own device dispatch.
+Frame completion retains passes, descriptors, render targets, and timestamps.
+The owned device enables the Vulkan features required for bindless draws,
+indirect draw counts and dynamic rendering.
 
 Settings are exposed through the existing renderer settings interface:
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
-| `wolfi:enableCulling` | true | GPU frustum culling; disabled draws remain zero-instance commands |
+| `wolfi:enableCulling` | true | GPU frustum culling compacts visible draws per batch |
 | `wolfi:enableSSAO` | false | Engine screen-space ambient occlusion |
 | `wolfi:enableShadows` | false | One 1024-square shadow map for the selected positional light |
 | `wolfi:enableCameraLight` | true | Automatic camera spotlight when no eligible positional light is selected; disable for scene lights/emission only |
@@ -322,8 +323,7 @@ projects column vectors with the viewport Y convention, and compares closer
 geometry against hemisphere samples with a bias. Background is identified by
 the G-buffer validity channel. Noise remains stable between frames; the pass
 retains sixteen samples, radius/bias and magnitude/contrast settings.
-OpenGL/Metal Hgi hosts remain unsupported;
-usdview's OpenGL viewport continues to display Vulkan output via HgiInterop.
+Stock usdview uses the OpenGL viewport presenter with either HgiGL or HgiVulkan.
 
 Engine shaders are installed beside the plugin in `resources/engine-shaders`.
 The install component includes the Slang compiler and SPIR-V optimizer runtime.

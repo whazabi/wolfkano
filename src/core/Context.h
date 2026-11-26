@@ -3,8 +3,8 @@
 #include <any>
 #include <array>
 #include <glm/glm.hpp>
-#include <memory>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_set>
@@ -56,16 +56,6 @@ class VkFeatureChain {
   void* _firstNext = VK_NULL_HANDLE;
 };
 
-struct VulkanDeviceBinding {
-  VkInstance instance = VK_NULL_HANDLE;
-  VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
-  VkDevice device = VK_NULL_HANDLE;
-  VkQueue graphicsQueue = VK_NULL_HANDLE;
-  uint32_t graphicsQueueFamily = 0;
-  uint32_t apiVersion = VK_API_VERSION_1_1;
-  VkPhysicalDeviceFeatures enabledFeatures{};
-};
-
 class Context final {
  public:
   Context(const Context&) = delete;
@@ -77,22 +67,19 @@ class Context final {
                    const std::vector<std::string>& requestedInstanceExts,
                    const std::vector<std::string>& requestedDeviceExts,
                    VkQueueFlags requestedQueueTypes, const std::string& name = "",
-                   void* nativeDisplay = nullptr);
+                   void* nativeDisplay = nullptr,
+                   const std::function<bool(VkPhysicalDevice, const VolkInstanceTable&)>&
+                       preferredDevice = {});
 
-  explicit Context(const VulkanDeviceBinding& binding);
   ~Context();
   const VolkDeviceTable& vk() const { return _deviceDispatch; }
   const VolkInstanceTable& instanceVk() const { return _instanceDispatch; }
-  VkInstance instance() const { return _instance; }
-  bool ownsDevice() const { return _ownsDevice; }
   uint32_t graphicsQueueFamily() const { return _graphicsQueueFamily; }
-  const VkPhysicalDeviceFeatures& enabledFeatures() const { return _enabledFeatures; }
+  bool drawIndirectCountEnabled() const { return _drawIndirectCountEnabled; }
 
   static bool _enableMultiViewFlag;
   static void enableDefaultFeatures();
   static void enableMultiView();
-
-  static void enableDynamicRenderingFeature();
 
   static void enableBufferDeviceAddressFeature();
 
@@ -117,8 +104,6 @@ class Context final {
   Swapchain* swapchain() const;
 
   VkQueue graphicsQueue(int idx = 0) const { return _gfxQueues[idx]; }
-
-
 
   std::shared_ptr<Buffer> createBuffer(size_t size, VkBufferUsageFlags flags,
                                        VmaMemoryUsage memoryUsage,
@@ -200,10 +185,10 @@ class Context final {
                                          const std::string& name = "") const;
 
   std::shared_ptr<Pipeline> createGraphicsPipeline(
-      const Pipeline::GraphicsPipelineDescriptor& desc, VkRenderPass renderPass,
-      const std::string& name = "");
+      const Pipeline::GraphicsPipelineDescriptor& desc, const std::string& name = "") const;
   std::shared_ptr<Pipeline> createComputePipeline(
-      const Pipeline::ComputePipelineDescriptor& desc, const std::string& name = "");
+      const Pipeline::ComputePipelineDescriptor& desc, const std::string& name = "") const;
+
   template <typename T>
   void setVkObjectName(T handle, VkObjectType type, const std::string& name) const {
     (void)handle;
@@ -219,6 +204,8 @@ class Context final {
   void createMemoryAllocator();
 
  private:
+  void destroyVulkan();
+
   [[nodiscard]] static std::vector<std::string> enumerateInstanceLayers(
       bool print = false);
 
@@ -237,12 +224,10 @@ class Context final {
       .applicationVersion = VK_MAKE_VERSION(0, 0, 1),
       .apiVersion = VK_API_VERSION_1_4,
   };
-  bool _ownsDevice = true;
   uint32_t _graphicsQueueFamily = 0;
-  uint32_t _apiVersion = VK_API_VERSION_1_1;
+  bool _drawIndirectCountEnabled = false;
   VolkDeviceTable _deviceDispatch{};
   VolkInstanceTable _instanceDispatch{};
-  VkPhysicalDeviceFeatures _enabledFeatures{};
   VkInstance _instance = VK_NULL_HANDLE;
   PhysicalDevice _physicalDevice;
   VkDevice _device = VK_NULL_HANDLE;

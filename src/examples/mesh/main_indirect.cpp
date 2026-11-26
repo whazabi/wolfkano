@@ -52,7 +52,8 @@ int main(int argc, char** argv) {
   whzcore::Context::enableFragmentDensityMapFeatures();
 
   whzcore::Context context(windowHandle, validationLayers, instExtension, deviceExtension,
-                           VkQueueFlags(VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_TRANSFER_BIT), "", getWindowDisplay());
+                           VkQueueFlags(VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_TRANSFER_BIT),
+                           "", getWindowDisplay());
 
   const VkExtent2D extents =
       getSwapchainExtent(window, context.physicalDevice().surfaceCapabilities());
@@ -274,7 +275,7 @@ int main(int argc, char** argv) {
               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)},
       }};
 
-  const whzcore::Pipeline::GraphicsPipelineDescriptor gpDesc = {
+  whzcore::Pipeline::GraphicsPipelineDescriptor gpDesc = {
       .sets = setLayout,
       .vertexShader = vertexShader,
       .fragmentShader = fragmentShader,
@@ -305,7 +306,8 @@ int main(int argc, char** argv) {
         nullptr, nullptr, "swapchain framebuffer " + std::to_string(framebuffers.size()));
   }
 
-  pipeline = context.createGraphicsPipeline(gpDesc, renderPass->vkRenderPass(), "main");
+  gpDesc.renderPass = renderPass->vkRenderPass();
+  pipeline = context.createGraphicsPipeline(gpDesc, "main");
   pipeline->allocateDescriptors({
       {.set = CAMERA_SET, .count = 3},
       {.set = TEXTURES_SET, .count = 1},
