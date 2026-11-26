@@ -10,9 +10,9 @@ void LightingPass::initPipeline(whzcore::Context& context, const std::string& di
   bindings.push_back(
       {8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT});
 
-  const auto vertexShader = context.createSlangShaderModule(
+  const auto vertexShader = context.createShaderModule(
       directory + "/fullscreen.slang", VK_SHADER_STAGE_VERTEX_BIT, "vertexMain");
-  const auto fragmentShader = context.createSlangShaderModule(
+  const auto fragmentShader = context.createShaderModule(
       directory + "/lighting.slang", VK_SHADER_STAGE_FRAGMENT_BIT, "fragmentMain");
   _pipeline = context.createGraphicsPipeline({
       .sets = {{0, std::move(bindings)}},

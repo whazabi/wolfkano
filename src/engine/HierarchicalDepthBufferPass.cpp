@@ -33,7 +33,7 @@ void HierarchicalDepthBufferPass::init(whzcore::Context* ctx,
           VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
       _depthTexture->vkExtents(), 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, true);
   constexpr auto compute = VK_SHADER_STAGE_COMPUTE_BIT;
-  const auto shader = ctx->createSlangShaderModule(
+  const auto shader = ctx->createShaderModule(
       shaderDirectory + "/hierarchicaldepthgen.slang", compute, "main");
   _pipeline = ctx->createComputePipeline({
       .sets = {{0,

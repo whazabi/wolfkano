@@ -45,15 +45,12 @@ int main(int argc, char** argv) {
   const VkRect2D renderArea = {.offset = {.x = 0, .y = 0}, .extent = extents};
 
   // Create shader modules
-  const auto executablePath = utils::getExecutablePath();
-  const auto executableDir = executablePath.parent_path();
-  const auto shadersPath = executableDir / "resources/shaders";
-  const auto vertexShaderPath = shadersPath / "triangle.vert";
-  const auto fragmentShaderPath = shadersPath / "triangle.frag";
-  const auto vertexShader =
-      context.createShaderModule(vertexShaderPath.string(), VK_SHADER_STAGE_VERTEX_BIT);
-  const auto fragmentShader = context.createShaderModule(fragmentShaderPath.string(),
-                                                         VK_SHADER_STAGE_FRAGMENT_BIT);
+  const auto shader = utils::getExecutablePath().parent_path() /
+                      "resources/shaders/Triangle/triangle.slang";
+  const auto vertexShader = context.createShaderModule(
+      shader.string(), VK_SHADER_STAGE_VERTEX_BIT, "vertexMain");
+  const auto fragmentShader = context.createShaderModule(
+      shader.string(), VK_SHADER_STAGE_FRAGMENT_BIT, "fragmentMain");
 
   // Create framebuffers
   std::vector<std::shared_ptr<whzcore::FrameBuffer>> framebuffers(

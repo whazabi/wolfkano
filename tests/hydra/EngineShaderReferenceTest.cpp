@@ -164,9 +164,9 @@ int main(int argc, char**) {
                  {VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32_SINT, VK_FORMAT_R32_SINT});
   const std::string shaders = ENGINE_TEST_SHADERS;
   const std::string gbufferShader = shaders + "/gbuffer.slang";
-  const auto geometryVertex = ctx->createSlangShaderModule(gbufferShader, vertexStage, "vertexMain");
+  const auto geometryVertex = ctx->createShaderModule(gbufferShader, vertexStage, "vertexMain");
   const auto geometryFragment =
-      ctx->createSlangShaderModule(gbufferShader, fragmentStage, "fragmentWithPicking");
+      ctx->createShaderModule(gbufferShader, fragmentStage, "fragmentWithPicking");
   auto geometry = ctx->createGraphicsPipeline({
       .sets = {
           {0, {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, vertexStage}}},

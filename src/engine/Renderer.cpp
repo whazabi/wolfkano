@@ -575,8 +575,8 @@ struct Renderer::Impl {
     };
 
     const auto lines = info.shaderDirectory + "/lines.slang";
-    const auto lineVertex = context->createSlangShaderModule(lines, vertex, "vertexMain");
-    const auto lineFragment = context->createSlangShaderModule(lines, fragment, "fragmentMain");
+    const auto lineVertex = context->createShaderModule(lines, vertex, "vertexMain");
+    const auto lineFragment = context->createShaderModule(lines, fragment, "fragmentMain");
     linePass = context->createGraphicsPipeline({
         .sets = {{0, {}}},
         .vertexShader = lineVertex,
@@ -600,9 +600,9 @@ struct Renderer::Impl {
         .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
     });
 
-    const auto selectionVertex = context->createSlangShaderModule(
+    const auto selectionVertex = context->createShaderModule(
         info.shaderDirectory + "/fullscreen.slang", vertex, "vertexMain");
-    const auto selectionFragment = context->createSlangShaderModule(
+    const auto selectionFragment = context->createShaderModule(
         info.shaderDirectory + "/selection.slang", fragment, "fragmentMain");
     selectionPass = context->createGraphicsPipeline({
         .sets = {{0, {

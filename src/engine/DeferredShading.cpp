@@ -15,8 +15,8 @@ void DeferredShading::initPipeline(whzcore::Context& context,
   const auto shader = directory + (shadow ? "/shadowPass.slang" : "/gbuffer.slang");
   constexpr auto vertex = VK_SHADER_STAGE_VERTEX_BIT;
   constexpr auto fragment = VK_SHADER_STAGE_FRAGMENT_BIT;
-  const auto vertexShader = context.createSlangShaderModule(shader, vertex, "vertexMain");
-  const auto fragmentShader = context.createSlangShaderModule(
+  const auto vertexShader = context.createShaderModule(shader, vertex, "vertexMain");
+  const auto fragmentShader = context.createShaderModule(
       shader, fragment, shadow ? "fragmentMain" : "fragmentWithPicking");
 
   _pipeline = context.createGraphicsPipeline({

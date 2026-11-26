@@ -9,8 +9,6 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Find packages through vcpkg
 find_package(Vulkan REQUIRED)
-find_package(glslang REQUIRED)
-find_package(unofficial-spirv-reflect REQUIRED)
 find_package(volk REQUIRED)
 find_package(VulkanMemoryAllocator REQUIRED)
 find_package(glm REQUIRED)
@@ -50,21 +48,6 @@ endif()
 
 # Include directories (most are handled automatically by find_package)
 include_directories(${slang_SOURCE_DIR}/include)
-
-set(RequiredVulkanSDKLIBS 
-    debug OSDependent optimized OSDependent
-    debug MachineIndependent optimized MachineIndependent
-    debug GenericCodeGen optimized GenericCodeGen
-    debug glslang optimized glslang
-    debug SPIRV optimized SPIRV
-    debug SPIRV-Tools optimized SPIRV-Tools
-    debug SPIRV-Tools-opt optimized SPIRV-Tools-opt
-    debug glslang-default-resource-limits optimized glslang-default-resource-limits
-    debug spirv-cross-core optimized spirv-cross-core
-    debug spirv-cross-glsl optimized spirv-cross-glsl
-    debug spirv-cross-reflect optimized spirv-cross-reflect
-    debug msvcrtd optimized msvcrt)
-
 
 add_subdirectory(src/core)
 add_subdirectory(src/engine)

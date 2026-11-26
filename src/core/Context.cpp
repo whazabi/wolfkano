@@ -314,7 +314,7 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
   VkPhysicalDeviceVulkan12Features supported12{
       VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
   VkPhysicalDeviceFeatures2 supported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-                                     &supported12};
+                                      &supported12};
   _instanceDispatch.vkGetPhysicalDeviceFeatures2(_physicalDevice.vkPhysicalDevice(),
                                                  &supported);
   auto features12 = _enable12Features;
@@ -719,29 +719,31 @@ std::vector<std::string> Context::enumerateInstanceLayers(bool print) {
 
 std::shared_ptr<ShaderModule> Context::createShaderModule(const std::string& filePath,
                                                           VkShaderStageFlagBits stages,
-                                                          const std::string& name) {
-  return std::make_shared<ShaderModule>(this, filePath, stages, name);
-}
+                                                          const std::string& entryPoint) {
+  if (std::filesystem::path(filePath).extension() != ".slang" || entryPoint.empty())
+    throw std::invalid_argument("A .slang module path and entry point are required");
 
-std::shared_ptr<ShaderModule> Context::createSlangShaderModule(
-    const std::string& filePath, VkShaderStageFlagBits stages,
-    const std::string& entryPoint) {
-  // Slang sessions cache modules, so serialize compilation within a context.
-  std::lock_guard<std::mutex> lock(_slangMutex);
   const auto path = std::filesystem::canonical(filePath);
   const auto directory = path.parent_path().string();
+
+  // Slang sessions cache modules, so serialize compilation within a context.
+  std::lock_guard<std::mutex> lock(_slangMutex);
   if (!_slangGlobalSession &&
       SLANG_FAILED(slang::createGlobalSession(_slangGlobalSession.writeRef())))
     throw std::runtime_error("Cannot initialize Slang for " + path.string());
+
   auto& session = _slangSessions[directory];
   if (!session) {
     slang::TargetDesc target{};
     target.format = SLANG_SPIRV;
     target.profile = _slangGlobalSession->findProfile("spirv_1_3");
-    slang::CompilerOptionEntry option{};
-    option.name = slang::CompilerOptionName::VulkanUseEntryPointName;
-    option.value.kind = slang::CompilerOptionValueKind::Int;
-    option.value.intValue0 = 1;
+    target.flags = SLANG_TARGET_FLAG_GENERATE_SPIRV_DIRECTLY;
+    const slang::CompilerOptionEntry options[] = {
+        {slang::CompilerOptionName::VulkanUseEntryPointName,
+         {slang::CompilerOptionValueKind::Int, 1}},
+        {slang::CompilerOptionName::Optimization,
+         {slang::CompilerOptionValueKind::Int, SLANG_OPTIMIZATION_LEVEL_DEFAULT}},
+    };
     const char* searchPath = directory.c_str();
     slang::SessionDesc desc{};
     desc.targets = &target;
@@ -749,26 +751,13 @@ std::shared_ptr<ShaderModule> Context::createSlangShaderModule(
     desc.defaultMatrixLayoutMode = SLANG_MATRIX_LAYOUT_ROW_MAJOR;
     desc.searchPaths = &searchPath;
     desc.searchPathCount = 1;
-    desc.compilerOptionEntries = &option;
-    desc.compilerOptionEntryCount = 1;
+    desc.compilerOptionEntries = options;
+    desc.compilerOptionEntryCount = std::size(options);
     if (SLANG_FAILED(_slangGlobalSession->createSession(desc, session.writeRef())))
       throw std::runtime_error("Cannot create Slang session for " + directory);
   }
-  return std::make_shared<ShaderModule>(this, session, path.string(), stages, entryPoint);
-}
-
-std::shared_ptr<ShaderModule> Context::createShaderModule(const std::string& filePath,
-                                                          const std::string& entryPoint,
-                                                          VkShaderStageFlagBits stages,
-                                                          const std::string& name) {
-  return std::make_shared<ShaderModule>(this, filePath, entryPoint, stages, name);
-}
-
-std::shared_ptr<ShaderModule> Context::createShaderModule(const std::vector<char>& shader,
-                                                          const std::string& entryPoint,
-                                                          VkShaderStageFlagBits stages,
-                                                          const std::string& name) {
-  return std::make_shared<ShaderModule>(this, shader, entryPoint, stages, name);
+  return std::shared_ptr<ShaderModule>(
+      new ShaderModule(this, *session, path.string(), stages, entryPoint));
 }
 
 std::shared_ptr<Texture> Context::createTexture(

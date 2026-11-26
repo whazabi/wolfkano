@@ -99,7 +99,7 @@ void CullingComputePass::initPipeline(whzcore::Context& context,
   _context = &context;
   constexpr auto compute = VK_SHADER_STAGE_COMPUTE_BIT;
   constexpr auto storage = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-  const auto shader = context.createSlangShaderModule(
+  const auto shader = context.createShaderModule(
       (std::filesystem::path(directory) / "culling.slang").string(), compute, "main");
   _pipeline = context.createComputePipeline({
       .sets = {

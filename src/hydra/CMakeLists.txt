@@ -118,22 +118,12 @@ add_custom_target(hdWolfiShaderResources
         "${CMAKE_SOURCE_DIR}/src/engine/shaders"
         "${_HD_WOLFI_BUILD_BUNDLE}/resources/engine-shaders")
 install(CODE [[
-    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/culling.comp")
-    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/cullingCompact.slang")
-    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/frame.glsl")
-    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/fullscreen.vert")
-    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/geometry.frag")
-    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/geometry.vert")
-    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/lighting.frag")
-    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/lines.frag")
-    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/lines.vert")
-    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/shadow.frag")
-    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/shadow.vert")
-    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/ssao.comp")
-    file(REMOVE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders/surface.glsl")
+    file(REMOVE_RECURSE
+        "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/engine-shaders")
 ]] COMPONENT HdWolfiPlugin)
-install(DIRECTORY "${_HD_WOLFI_BUILD_BUNDLE}/resources/engine-shaders/"
-    DESTINATION plugin/usd/hdWolfi/resources/engine-shaders COMPONENT HdWolfiPlugin)
+install(DIRECTORY "${CMAKE_SOURCE_DIR}/src/engine/shaders/"
+    DESTINATION plugin/usd/hdWolfi/resources/engine-shaders COMPONENT HdWolfiPlugin
+    FILES_MATCHING PATTERN "*.slang")
 
 # Engine passes compile Slang at runtime, including SPIR-V optimization.
 # Bundle the imported runtime so an installed plugin has no build-tree dependency.

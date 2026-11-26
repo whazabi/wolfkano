@@ -59,6 +59,8 @@ struct MeshBboxData {
   float4 extents;
 };
 
+#ifndef MESH_TYPES_ONLY
+
 // --- BINDINGS ---
 
 [[vk::binding(0, 0)]]
@@ -97,5 +99,7 @@ MaterialData LoadMaterialData(int materialIndex) {
   return bindlessBuffers[MATERIAL_DATA_INDEX].Load<MaterialData>(materialIndex *
                                                                  sizeof(MaterialData));
 }
+
+#endif  // MESH_TYPES_ONLY
 
 #endif 

@@ -14,10 +14,6 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
     volk::volk
     GPUOpen::VulkanMemoryAllocator
     glm::glm
-    glslang::glslang
-    glslang::glslang-default-resource-limits
-    glslang::SPIRV
-    unofficial::spirv-reflect
 )
 
 # Link shader-slang from vcpkg

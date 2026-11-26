@@ -5,7 +5,7 @@ void SSAOPass::initPipeline(whzcore::Context& context, const std::string& direct
                             VkFormat output, VkFormat depth) {
   constexpr auto compute = VK_SHADER_STAGE_COMPUTE_BIT;
   const auto shader =
-      context.createSlangShaderModule(directory + "/ssao.slang", compute, "main");
+      context.createShaderModule(directory + "/ssao.slang", compute, "main");
   _pipeline = context.createComputePipeline({
       .sets = {{0,
                 {

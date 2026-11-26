@@ -237,12 +237,12 @@ int main(int argc, char** argv) {
   }
 #endif
   const auto exePath = utils::getExecutablePath();
-  const auto shaderDir = exePath.parent_path() / "resources/shaders/";
+  const auto shaderDir = exePath.parent_path() / "resources/shaders/MeshIndirect";
+  const auto shader = shaderDir / "indirect.slang";
   const auto vertexShader = context.createShaderModule(
-      (shaderDir / "indirect.vert").string(), VK_SHADER_STAGE_VERTEX_BIT, "main vertex");
-  const auto fragmentShader =
-      context.createShaderModule((shaderDir / "indirect.frag").string(),
-                                 VK_SHADER_STAGE_FRAGMENT_BIT, "main fragment");
+      shader.string(), VK_SHADER_STAGE_VERTEX_BIT, "vertexMain");
+  const auto fragmentShader = context.createShaderModule(
+      shader.string(), VK_SHADER_STAGE_FRAGMENT_BIT, "fragmentMain");
   const std::vector<whzcore::Pipeline::SetDescriptor> setLayout = {
       {
           .set = CAMERA_SET,  // set number

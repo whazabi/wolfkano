@@ -121,16 +121,16 @@ int main(int argc, char** argv) {
                             },
                             1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false,
                             VK_SAMPLE_COUNT_1_BIT, "depth buffer");
-  const auto shaderDir = exePath.parent_path() / "resources/shaders/";
+  const auto shaderDir = exePath.parent_path() / "resources/shaders/Mesh";
   constexpr uint32_t CAMERA_SET = 0;
   constexpr uint32_t TEXTURES_AND_SAMPLER_SET = 1;
   constexpr uint32_t BINDING_0 = 0;
   constexpr uint32_t BINDING_1 = 1;
+  const auto shader = shaderDir / "bindful.slang";
   const auto vertexShader = context.createShaderModule(
-      (shaderDir / "bindfull.vert").string(), VK_SHADER_STAGE_VERTEX_BIT, "main vertex");
-  const auto fragmentShader =
-      context.createShaderModule((shaderDir / "bindfull.frag").string(),
-                                 VK_SHADER_STAGE_FRAGMENT_BIT, "main fragment");
+      shader.string(), VK_SHADER_STAGE_VERTEX_BIT, "vertexMain");
+  const auto fragmentShader = context.createShaderModule(
+      shader.string(), VK_SHADER_STAGE_FRAGMENT_BIT, "fragmentMain");
 
   const std::vector<whzcore::Pipeline::SetDescriptor> setLayout = {
       {

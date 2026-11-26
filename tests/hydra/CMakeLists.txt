@@ -85,6 +85,9 @@ target_compile_definitions(WhazabiEngineShaderReferenceTest PRIVATE
 add_test(NAME WhazabiEngineShaderReferenceTest COMMAND WhazabiEngineShaderReferenceTest)
 set_tests_properties(WhazabiEngineShaderReferenceTest PROPERTIES LABELS "engine;gpu" TIMEOUT 60)
 
+if(SLANGC_EXECUTABLE AND NOT Python3_EXECUTABLE)
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+endif()
 if(SLANGC_EXECUTABLE AND Python3_EXECUTABLE)
     add_test(NAME WhazabiSlangShaderInterfaceTest
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/SlangShaderInterfaceTest.py"

@@ -151,18 +151,7 @@ class Context final {
 
   std::shared_ptr<ShaderModule> createShaderModule(const std::string& filePath,
                                                    VkShaderStageFlagBits stages,
-                                                   const std::string& name = "");
-  std::shared_ptr<ShaderModule> createSlangShaderModule(
-      const std::string& filePath, VkShaderStageFlagBits stages,
-      const std::string& entryPoint = "");
-  std::shared_ptr<ShaderModule> createShaderModule(const std::string& filePath,
-                                                   const std::string& entryPoint,
-                                                   VkShaderStageFlagBits stages,
-                                                   const std::string& name = "");
-  std::shared_ptr<ShaderModule> createShaderModule(const std::vector<char>& shader,
-                                                   const std::string& entryPoint,
-                                                   VkShaderStageFlagBits stages,
-                                                   const std::string& name = "");
+                                                   const std::string& entryPoint);
 
   std::shared_ptr<Texture> createTexture(
       VkImageType type, VkFormat format, VkImageCreateFlags createFlags,
@@ -185,9 +174,11 @@ class Context final {
                                          const std::string& name = "") const;
 
   std::shared_ptr<Pipeline> createGraphicsPipeline(
-      const Pipeline::GraphicsPipelineDescriptor& desc, const std::string& name = "") const;
+      const Pipeline::GraphicsPipelineDescriptor& desc,
+      const std::string& name = "") const;
   std::shared_ptr<Pipeline> createComputePipeline(
-      const Pipeline::ComputePipelineDescriptor& desc, const std::string& name = "") const;
+      const Pipeline::ComputePipelineDescriptor& desc,
+      const std::string& name = "") const;
 
   template <typename T>
   void setVkObjectName(T handle, VkObjectType type, const std::string& name) const {

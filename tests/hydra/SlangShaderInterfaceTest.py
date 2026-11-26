@@ -1,4 +1,4 @@
-"""Compile the complete engine bundle and verify the native Vulkan ABI."""
+"""Compile the engine and example shaders and verify their Vulkan interfaces."""
 import json
 from pathlib import Path
 import struct
@@ -11,9 +11,145 @@ def fields(parameter):
     return {f['name']: f for f in parameter['type']['elementType']['fields']}
 
 
+def compile_shader(compiler, path, name, work):
+    reflection = work / 'reflection.json'
+    binary = work / 'shader.spv'
+    subprocess.run([
+        compiler, str(path), '-entry', name, '-target', 'spirv', '-profile', 'spirv_1_3',
+        '-emit-spirv-directly', '-O1', '-matrix-layout-row-major', '-fvk-use-entrypoint-name',
+        '-reflection-json', str(reflection), '-o', str(binary),
+    ], check=True)
+    data = json.loads(reflection.read_text())
+    parameters = {p['name']: p for p in data['parameters']}
+    entry = data['entryPoints'][0]
+    assert entry['name'] == name
+
+    instructions = []
+    words = [word for (word,) in struct.iter_unpack('<I', binary.read_bytes())]
+    assert words[:2] == [0x07230203, 0x00010300], path
+    i = 5
+    while i < len(words):
+        count, opcode = words[i] >> 16, words[i] & 0xffff
+        assert 0 < count <= len(words) - i
+        instructions.append((opcode, words[i + 1:i + count]))
+        i += count
+    return parameters, entry, instructions
+
+
+def descriptor_bindings(parameters):
+    return {
+        name: (p['binding'].get('space', 0), p['binding']['index'])
+        for name, p in parameters.items() if p['binding']['kind'] == 'descriptorTableSlot'
+    }
+
+
+def varyings(parameter):
+    layout = {}
+    for field in parameter['type']['fields']:
+        if 'binding' in field:
+            data_type = field['type']
+            scalar = data_type.get('elementType', data_type)['scalarType']
+            layout[field['name']] = (field['binding']['index'], scalar,
+                                     data_type.get('elementCount', 1))
+    return layout
+
+
+def check_examples(compiler, examples, work):
+    bindings = {
+        'triangle': {},
+        'bindful': {'MVP': (0, 0), 'baseColorMap': (1, 0), 'baseColorSampler': (1, 1)},
+        'direct': {'MVP': (0, 0), 'BindlessImage2D': (1, 0), 'BindlessSampler': (1, 1),
+                   'vertexBuffer': (2, 0), 'indexBuffer': (2, 1), 'materials': (3, 0)},
+        'indirect': {'MVP': (0, 0), 'BindlessImage2D': (1, 0), 'BindlessSampler': (2, 0),
+                     'bindlessBuffers': (3, 0)},
+    }
+    varyings_by_module = {
+        'triangle': {'color': (0, 'float32', 4)},
+        'bindful': {'uv': (0, 'float32', 2), 'normal': (1, 'float32', 2),
+                    'tangent': (2, 'float32', 2)},
+        'direct': {'uv': (0, 'float32', 2), 'objectPosition': (1, 'float32', 4),
+                   'materialId': (2, 'int32', 1)},
+        'indirect': {'uv': (0, 'float32', 2), 'meshId': (1, 'uint32', 1),
+                     'materialId': (2, 'int32', 1)},
+    }
+    for module, expected_bindings in bindings.items():
+        example = 'triangle' if module == 'triangle' else 'mesh'
+        path = examples / example / 'resources' / 'shaders' / (module + '.slang')
+        for name in ('vertexMain', 'fragmentMain'):
+            parameters, entry, instructions = compile_shader(compiler, path, name, work)
+            assert descriptor_bindings(parameters) == expected_bindings, (module, name)
+            if 'MVP' in parameters:
+                transforms = parameters['MVP']
+                assert transforms['type']['elementVarLayout']['binding']['size'] == 320
+                assert {k: v['binding']['offset'] for k, v in fields(transforms).items()} == {
+                    'model': 0, 'view': 64, 'projection': 128, 'prevView': 192, 'jitterMat': 256,
+                }
+            if name == 'vertexMain':
+                assert varyings(entry['result']) == varyings_by_module[module]
+                if module == 'bindful':
+                    assert varyings(entry['parameters'][0]) == {
+                        'position': (0, 'float32', 3), 'normal': (1, 'float32', 3),
+                        'tangent': (2, 'float32', 3), 'uv': (3, 'float32', 2),
+                        'uv1': (4, 'float32', 2), 'material': (5, 'int32', 1),
+                    }
+                else:
+                    semantics = {p['semanticName'] for p in entry['parameters']}
+                    expected = {'SV_VERTEXID'}
+                    if module in ('direct', 'indirect'):
+                        expected.add('SV_STARTVERTEXLOCATION')
+                    if module == 'indirect':
+                        expected.add('SV_DRAWINDEX')
+                    assert semantics == expected
+            else:
+                assert varyings(entry['parameters'][0]) == varyings_by_module[module]
+                assert entry['result']['binding']['index'] == 0
+
+            if module == 'bindful' and name == 'fragmentMain':
+                no_textures = parameters['noTextures']
+                assert no_textures['binding'] == {'kind': 'specializationConstant', 'index': 0}
+                assert no_textures['type']['scalarType'] == 'uint32'
+                # OpDecorate SpecId and OpSpecConstant (default zero).
+                spec_ids = {args[0]: args[2] for op, args in instructions if op == 71 and args[1] == 1}
+                spec_defaults = {args[1]: args[2] for op, args in instructions if op == 50}
+                assert len(spec_ids) == 1 and {sid: spec_defaults[key] for key, sid in spec_ids.items()} == {0: 0}
+            if module == 'direct':
+                buffer = parameters['vertexBuffer' if name == 'vertexMain' else 'materials']
+                assert buffer['type']['baseShape'] == 'structuredBuffer'
+                offsets = {f['name']: f['binding']['offset']
+                           for f in buffer['type']['resultType']['fields']}
+                if name == 'vertexMain':
+                    assert offsets == dict(zip((
+                        'posX', 'posY', 'posZ', 'normalX', 'normalY', 'normalZ',
+                        'tangentX', 'tangentY', 'tangentZ', 'tangentW', 'uvX', 'uvY',
+                        'uvX1', 'uvY1', 'material', '_padding',
+                    ), range(0, 64, 4)))
+                else:
+                    assert offsets == {
+                        'basecolorIndex': 0, 'basecolorSamplerIndex': 4,
+                        'metallicRoughnessIndex': 8, 'metallicRoughnessSamplerIndex': 12,
+                        'normalIndex': 16, 'normalSamplerIndex': 20,
+                        'emissiveIndex': 24, 'emissiveSamplerIndex': 28,
+                        'metallicFactor': 32, 'roughnessFactor': 36, 'padding': 40, 'basecolor': 48,
+                    }
+                # OpDecorate ArrayStride.
+                assert 64 in {args[2] for op, args in instructions if op == 71 and args[1] == 6}
+            if module == 'indirect':
+                buffers = parameters['bindlessBuffers']['type']
+                assert buffers['elementCount'] == 4
+                assert buffers['elementType']['baseShape'] == 'byteAddressBuffer'
+                # Check byte address strides after lowering the shared Load<T> calls.
+                constants = {args[1]: args[2] for op, args in instructions if op == 43 and len(args) == 3}
+                strides = {constants.get(args[3]) for op, args in instructions if op == 132}
+                strides.update(1 << constants[args[3]] for op, args in instructions
+                               if op == 196 and args[3] in constants and constants[args[3]] < 32)
+                assert ({64, 28} if name == 'vertexMain' else {64}) <= strides
+            print('PASS:', module, name)
+
+
 def check(compiler, directory):
     shaders = Path(directory)
-    example = shaders.parents[1] / 'examples' / 'mesh' / 'resources' / 'shaders'
+    examples = shaders.parents[1] / 'examples'
+    example = examples / 'mesh' / 'resources' / 'shaders'
     for name in ('common.slang', 'shadowPass.slang', 'culling.slang'):
         assert (shaders / name).read_bytes() == (example / name).read_bytes(), name
     entries = {
@@ -26,19 +162,11 @@ def check(compiler, directory):
         'hierarchicaldepthgen': ('main',),
     }
     with tempfile.TemporaryDirectory(prefix='wolfi-slang-') as work:
+        work = Path(work)
         for module, names in entries.items():
             for name in names:
-                reflection, binary = Path(work)/'reflection.json', Path(work)/'shader.spv'
-                subprocess.run([
-                    compiler, str(Path(directory)/(module+'.slang')), '-entry', name,
-                    '-target', 'spirv', '-profile', 'spirv_1_3',
-                    '-matrix-layout-row-major', '-fvk-use-entrypoint-name',
-                    '-reflection-json', str(reflection), '-o', str(binary),
-                ], check=True)
-                data = json.loads(reflection.read_text())
-                parameters = {p['name']: p for p in data['parameters']}
-                entry = data['entryPoints'][0]
-                assert entry['name'] == name
+                parameters, entry, instructions = compile_shader(
+                    compiler, shaders / (module + '.slang'), name, work)
                 if 'frame' in parameters:
                     frame = parameters['frame']
                     assert frame['binding']['index'] == (8 if module == 'lighting' else 4 if module == 'ssao' else 7)
@@ -86,15 +214,11 @@ def check(compiler, directory):
                     assert {k: v['binding']['offset'] for k, v in fields(parameters['mip']).items()} == {
                         'currMipDimensions': 0, 'prevMipDimensions': 8, 'mipLevelIndex': 16}
                 # Require descriptor/draw features only from the bindless path.
-                words = struct.unpack('<'+'I'*(binary.stat().st_size//4), binary.read_bytes())
-                i = 5
-                while i < len(words):
-                    count, opcode = words[i] >> 16, words[i] & 0xffff
-                    assert count > 0
-                    if opcode == 17 and words[i+1] in (4427, 5302):
+                for opcode, args in instructions:
+                    if opcode == 17 and args[0] in (4427, 5302):
                         assert module in ('gbuffer', 'shadowPass'), (module, name)
-                    i += count
                 print('PASS:', module, name)
+        check_examples(compiler, examples, work)
 
 
 if __name__ == '__main__':
