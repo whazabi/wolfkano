@@ -106,9 +106,11 @@ bool CheckSupport(const HdRendererPluginHandle& plugin) {
   if (!rejects(CreateArgs(false, &vulkan), "GPU disabled")) return false;
   const auto noDrivers = HdRendererCreateArgsSchema(
       HdRendererCreateArgsSchema::Builder()
-          .SetGpuEnabled(HdRetainedTypedSampledDataSource<bool>::New(true)).Build());
-  for (const auto& args : {CreateArgs(true), noDrivers, CreateArgs(true, &openGL),
-                           CreateArgs(true, &unsupportedVulkan), CreateArgs(true, &vulkan)}) {
+          .SetGpuEnabled(HdRetainedTypedSampledDataSource<bool>::New(true))
+          .Build());
+  for (const auto& args :
+       {CreateArgs(true), noDrivers, CreateArgs(true, &openGL),
+        CreateArgs(true, &unsupportedVulkan), CreateArgs(true, &vulkan)}) {
     if (!plugin->IsSupported(args)) {
       std::cerr << "WOLFI support depended on the host Hgi driver\n";
       return false;
@@ -121,8 +123,17 @@ bool CheckSupport(const HdRendererPluginHandle& plugin) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  const bool supportOnly = argc > 1 && std::string_view(argv[1]) == "--support-only";
-  const char* pluginRoot = argc > 1 && !supportOnly ? argv[1] : HD_WOLFI_TEST_PLUGIN_ROOT;
+  bool supportOnly = false, headless = false;
+  const char* pluginRoot = HD_WOLFI_TEST_PLUGIN_ROOT;
+  for (int i = 1; i < argc; ++i) {
+    const std::string_view arg(argv[i]);
+    if (arg == "--support-only")
+      supportOnly = true;
+    else if (arg == "--without-hgi")
+      headless = true;
+    else
+      pluginRoot = argv[i];
+  }
   PlugRegistry::GetInstance().RegisterPlugins(pluginRoot);
   if (TfType::FindByName("HdWolfiPlugin").IsUnknown()) {
     std::cerr << "HdWolfiPlugin was not discovered\n";
@@ -141,15 +152,16 @@ int main(int argc, char** argv) {
   if (supportOnly) {
     return 0;
   }
-  HgiUniquePtr hgi = Hgi::CreateNamedHgi(HgiTokens->Vulkan);
-  if (!hgi || !hgi->IsBackendSupported()) {
+  HgiUniquePtr hgi;
+  if (!headless) hgi = Hgi::CreateNamedHgi(HgiTokens->Vulkan);
+  if (!headless && (!hgi || !hgi->IsBackendSupported())) {
     std::cout << "SKIP: Vulkan Hgi is unavailable\n";
     return 77;
   }
   const HdRendererCreateArgsSchema args = CreateArgs(true, hgi.get());
   std::string reason;
   if (!plugin->IsSupported(args, &reason)) {
-    std::cerr << "HdWolfiPlugin rejected Vulkan Hgi: " << reason << '\n';
+    std::cerr << "HdWolfiPlugin rejected the renderer arguments: " << reason << '\n';
     return 1;
   }
   HdPluginRendererUniqueHandle renderer =
@@ -158,6 +170,7 @@ int main(int argc, char** argv) {
     std::cerr << "HdWolfiPlugin did not create its native renderer\n";
     return 1;
   }
-  std::cout << "PASS: Vulkan plugin renderer created\n";
+  std::cout << "PASS: WOLFI renderer created "
+            << (headless ? "without host Hgi" : "with Vulkan Hgi") << '\n';
   return 0;
 }

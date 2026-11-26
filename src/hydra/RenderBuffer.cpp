@@ -1,19 +1,54 @@
 #include "RenderBuffer.h"
 
+#include <pxr/imaging/garch/glApi.h>
 #include <pxr/imaging/hd/aov.h>
 #include <pxr/imaging/hdx/hgiConversions.h>
 #include <pxr/imaging/hgi/blitCmds.h>
 #include <pxr/imaging/hgi/blitCmdsOps.h>
 #include <pxr/imaging/hgi/hgi.h>
+#include <pxr/imaging/hgi/tokens.h>
 #include <pxr/imaging/hgi/types.h>
 
 #include <algorithm>
 
 #include "EngineAdapter.h"
+#include "GLContext.h"
 #include "SharedImage.h"
 #include "core/Texture.h"
 
 PXR_NAMESPACE_OPEN_SCOPE
+
+namespace {
+// HgiGL sets unpack alignment for its upload and assumes client memory.
+class UnpackState {
+ public:
+  explicit UnpackState(bool openGL) : _openGL(openGL) {
+    if (!_openGL) return;
+    glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &_buffer);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    for (size_t i = 0; i < _parameters.size(); ++i) {
+      glGetIntegerv(_parameters[i], &_values[i]);
+      glPixelStorei(_parameters[i], i == 0 ? 1 : 0);
+    }
+  }
+
+  ~UnpackState() {
+    if (!_openGL) return;
+    for (size_t i = 0; i < _parameters.size(); ++i)
+      glPixelStorei(_parameters[i], _values[i]);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, _buffer);
+  }
+
+ private:
+  static constexpr std::array<GLenum, 7> _parameters{
+      GL_UNPACK_ALIGNMENT,   GL_UNPACK_ROW_LENGTH, GL_UNPACK_IMAGE_HEIGHT,
+      GL_UNPACK_SKIP_PIXELS, GL_UNPACK_SKIP_ROWS,  GL_UNPACK_SKIP_IMAGES,
+      GL_UNPACK_SWAP_BYTES};
+  std::array<GLint, _parameters.size()> _values{};
+  GLint _buffer = 0;
+  bool _openGL;
+};
+}  // namespace
 
 HdWolfiRenderBuffer::HdWolfiRenderBuffer(HdWolfiEngineAdapter& engine, Hgi* hgi,
                                          const SdfPath& id, const TfToken& aovName)
@@ -23,6 +58,13 @@ HdWolfiRenderBuffer::~HdWolfiRenderBuffer() { _Deallocate(); }
 
 bool HdWolfiRenderBuffer::Allocate(const GfVec3i& dimensions, HdFormat format,
                                    bool multiSampled) {
+  const auto context = _allocationGLContext;
+  return Allocate(dimensions, format, multiSampled, context);
+}
+
+bool HdWolfiRenderBuffer::Allocate(const GfVec3i& dimensions, HdFormat format,
+                                   bool multiSampled,
+                                   const std::shared_ptr<HdWolfiGLContext>& glContext) {
   if (dimensions[0] <= 0 || dimensions[1] <= 0 || dimensions[2] != 1 || multiSampled) {
     _Deallocate();
     return false;
@@ -53,14 +95,19 @@ bool HdWolfiRenderBuffer::Allocate(const GfVec3i& dimensions, HdFormat format,
     _Deallocate();
     return false;
   }
-  const auto* glContext =
-      format == HdFormatInt32 ? nullptr : HdWolfiSharedImage::CurrentGLContext();
-  if (_image && dimensions == _dimensions && format == _format &&
-      (!_shared || _shared->IsUsable()) &&
-      (!glContext || glContext == _allocationGLContext))
-    return true;
+  if (glContext != _allocationGLContext || dimensions != _dimensions ||
+      format != _format) {
+    _Deallocate();
+    if (glContext != _allocationGLContext) _sharingFailed = false;
+    _allocationGLContext = glContext;
+    _dimensions = dimensions;
+    _format = format;
+  }
+  _activeSlot = _engine.NextFrameSlot();
+  auto& slot = _slots[_activeSlot];
+  if (slot.image && (!slot.shared || slot.shared->IsUsable())) return true;
 
-  _Deallocate();
+  slot = {};
   const auto target = HdAovHasDepthSemantic(_aovName)
                           ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
                           : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
@@ -73,22 +120,32 @@ bool HdWolfiRenderBuffer::Allocate(const GfVec3i& dimensions, HdFormat format,
   desc.usage = HgiTextureUsageBitsShaderRead |
                (HdAovHasDepthSemantic(_aovName) ? HgiTextureUsageBitsDepthTarget
                                                 : HgiTextureUsageBitsColorTarget);
-  if (format != HdFormatInt32)
-    _shared = HdWolfiSharedImage::Create(_engine.Context(), vkFormat, usage, desc);
-  if (_shared)
-    _image = std::shared_ptr<whzcore::Texture>(_shared, &_shared->Image());
+  const bool trySharing = glContext && format != HdFormatInt32 && !_sharingFailed;
+  if (trySharing)
+    slot.shared = HdWolfiSharedImage::Create(_engine.Context(), glContext, vkFormat,
+                                             usage, desc, false, slot.reason);
+  else if (_sharingFailed)
+    slot.reason = "shared semaphore rejected; using staging for this OpenGL context";
+  else if (format == HdFormatInt32)
+    slot.reason = "integer AOV";
   else
-    _image = _engine.Context()->createTexture(
+    slot.reason = "no current OpenGL context";
+  if (slot.shared)
+    slot.image = std::shared_ptr<whzcore::Texture>(slot.shared, &slot.shared->Image());
+  else
+    slot.image = _engine.Context()->createTexture(
         VK_IMAGE_TYPE_2D, vkFormat, 0, usage,
         {uint32_t(dimensions[0]), uint32_t(dimensions[1]), 1}, 1, 1,
         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-  if (!_shared && format != HdFormatInt32)
-    _shared = HdWolfiSharedImage::Create(
-        _engine.Context(), vkFormat,
-        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, desc, true);
-  _allocationGLContext = glContext;
-  _dimensions = dimensions;
-  _format = format;
+  if (!slot.shared && trySharing) {
+    std::string copyReason;
+    slot.shared = HdWolfiSharedImage::Create(
+        _engine.Context(), glContext, vkFormat,
+        VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, desc, true,
+        copyReason);
+    if (copyReason != slot.reason) slot.reason += "; GPU copy: " + copyReason;
+  }
+  if (slot.shared) _engine.NoteSharedImageImport();
   return true;
 }
 
@@ -101,11 +158,11 @@ HdFormat HdWolfiRenderBuffer::GetFormat() const { return _format; }
 bool HdWolfiRenderBuffer::IsMultiSampled() const { return false; }
 
 void* HdWolfiRenderBuffer::Map() {
-  if (!_image || !_converged) return nullptr;
+  if (!GetImage() || !_converged) return nullptr;
   if (!_mapCount.load()) {
     _readback.resize(
         HgiGetDataSize(HdxHgiConversions::GetHgiFormat(_format), _dimensions));
-    _engine.Readback(*_image, _readback);
+    _engine.Readback(*GetImage(), _readback);
   }
   _mapCount.fetch_add(1);
   return _readback.data();
@@ -119,10 +176,15 @@ void HdWolfiRenderBuffer::Unmap() {
 bool HdWolfiRenderBuffer::IsMapped() const { return _mapCount.load() > 0; }
 void HdWolfiRenderBuffer::Resolve() {}
 bool HdWolfiRenderBuffer::IsConverged() const { return _converged; }
-HgiTextureHandle HdWolfiRenderBuffer::GetTexture(Hgi* hgi) const {
-  if (!hgi || !_image || !_converged) return {};
+HgiTextureHandle HdWolfiRenderBuffer::GetTexture(
+    Hgi* hgi, const HdWolfiGLContext* glContext, bool* uploaded) const {
+  if (uploaded) *uploaded = false;
+  if (!hgi || !GetImage() || !_converged) return {};
+  const bool openGL = hgi->GetAPIName() == HgiTokens->OpenGL;
+  if (openGL && (!glContext || !glContext->IsCurrent())) return {};
   auto& output = _textures[hgi];
   if (output.current) return output.texture;
+  const UnpackState unpack(openGL);
   HgiTextureDesc desc;
   desc.debugName = "WOLFI " + _aovName.GetString();
   desc.dimensions = _dimensions;
@@ -133,7 +195,7 @@ HgiTextureHandle HdWolfiRenderBuffer::GetTexture(Hgi* hgi) const {
   if (!output.texture) output.texture = hgi->CreateTexture(desc);
   if (!output.texture) return {};
   std::vector<uint8_t> bytes(HgiGetDataSize(desc.format, desc.dimensions));
-  _engine.Readback(*_image, bytes);
+  _engine.Readback(*GetImage(), bytes);
   auto cmds = hgi->CreateBlitCmds();
   HgiTextureCpuToGpuOp upload;
   upload.cpuSourceBuffer = bytes.data();
@@ -142,21 +204,45 @@ HgiTextureHandle HdWolfiRenderBuffer::GetTexture(Hgi* hgi) const {
   cmds->CopyTextureCpuToGpu(upload);
   hgi->SubmitCmds(cmds.get(), HgiSubmitWaitTypeWaitUntilCompleted);
   output.current = true;
+  if (uploaded) *uploaded = true;
   return output.texture;
 }
 
-VtValue HdWolfiRenderBuffer::GetResource(bool) const { return VtValue(GetTexture(_hgi)); }
+VtValue HdWolfiRenderBuffer::GetResource(bool) const {
+  return VtValue(GetTexture(_hgi, _allocationGLContext.get()));
+}
 
 void HdWolfiRenderBuffer::Invalidate() {
   for (auto& [hgi, output] : _textures) output.current = false;
+}
+
+void HdWolfiRenderBuffer::ClearGLTextures() {
+  std::erase_if(_textures, [](auto& entry) {
+    auto& [hgi, output] = entry;
+    if (hgi->GetAPIName() != HgiTokens->OpenGL) return false;
+    auto texture = output.texture;
+    if (texture) hgi->DestroyTexture(&texture);
+    return true;
+  });
+}
+
+void HdWolfiRenderBuffer::RetireFailedPresentation() {
+  const auto& active = _slots[_activeSlot];
+  if (!active.shared || active.shared->IsUsable()) return;
+  if (active.image.get() == &active.shared->Image()) _converged = false;
+  _sharingFailed = true;
+  for (auto& slot : _slots) {
+    if (slot.shared && slot.image.get() == &slot.shared->Image()) slot.image.reset();
+    slot.shared.reset();
+    slot.reason = "shared semaphore rejected; using staging for this OpenGL context";
+  }
 }
 
 void HdWolfiRenderBuffer::_Deallocate() {
   for (auto& [hgi, output] : _textures)
     if (output.texture) hgi->DestroyTexture(&output.texture);
   _textures.clear();
-  _image.reset();
-  _shared.reset();
+  _slots = {};
   _dimensions = GfVec3i(0);
   _format = HdFormatInvalid;
   _converged = false;

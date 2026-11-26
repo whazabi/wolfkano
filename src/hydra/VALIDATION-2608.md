@@ -434,3 +434,57 @@ WOLFI's presentation counters reported zero GPU image transfers and zero
 staging transfers. The viewport still performed its normal OpenGL drawing and
 framebuffer blits. These sample timings establish observed handoff behavior on
 the tested machine, with mixed frame-time results against the historical build.
+
+## Owned Vulkan presentation acceptance — 2026-11-26
+
+The updated plugin was staged separately and exercised with stock, Python-enabled
+OpenUSD 26.08 on Linux, an RTX 4090 Laptop GPU, and NVIDIA driver 615.71.09.
+All 14 native tests passed. A second OpenUSD 26.08 build with Vulkan disabled
+passed plugin discovery, headless drawing and readback, and the native OpenGL
+presentation and context recreation test.
+
+- Stock `testusdview` passed with OpenGL and Vulkan host Hgi. Direct sharing,
+  GPU-copy, and staging all preserved foreground and background depth in the
+  viewport overlay test. Picking, repeated resize, import reuse, renderer
+  switching, materials, and renderer settings passed.
+- Vulkan synchronization validation reported no errors in the presentation
+  runs, including GL context recreation and teardown and injected external
+  memory import, semaphore wait, and semaphore signal failures. The failed
+  import test checked that open file descriptors stayed bounded across resizes.
+  The native test also checked GL state restoration and actual color data from
+  `UsdImagingGLEngine::GetAovTexture()` after context replacement. Presenting the
+  same frame to two framebuffers passed in direct and staging modes and reused
+  the existing staging upload.
+- The headless suite covered omitted AOVs and offscreen rendering without
+  presentation work. The command queue wrapped while the oldest fence was
+  pending in the native run. The dynamic-rendering comparison used identical
+  draws with legacy and dynamic render passes and read back byte-identical
+  color, depth, and integer ID images after clear, load, and depth testing.
+
+The Nsight Systems trace measured 24 static and 24 moving frames after warmup.
+Each interval had 48 GL semaphore waits and 48 signals across color and depth.
+The trace showed no presentation copies, CPU readbacks, GL uploads, new imports,
+or blocking Vulkan fence or GL client waits. OpenGL continued to draw, blit the
+viewport framebuffer, and swap the window buffers.
+
+Bistro used the same RelWithDebInfo build, scene, renderer settings, and
+one-degree camera tumble for direct sharing and forced staging. The table shows
+median and p95 viewport update time in milliseconds from 90 samples per phase.
+Setup, shader compilation, asset upload, and screenshot capture were outside
+the measured intervals.
+
+| Viewport | Presentation | Static median / p95 | Moving median / p95 | Staged outputs |
+| --- | --- | ---: | ---: | ---: |
+| 597 × 540 | Direct | 4.17 / 4.45 | 4.12 / 4.42 | 0 |
+| 597 × 540 | Forced staging | 6.06 / 6.73 | 6.70 / 7.38 | 360 |
+| 800 × 480 | Direct | 4.14 / 4.66 | 4.14 / 4.42 | 0 |
+| 800 × 480 | Forced staging | 6.04 / 6.81 | 6.08 / 6.41 | 360 |
+
+The Debug build from `f23bf58` provides a baseline for the handoff hardening
+with the same rendering source and settings. At 597 × 540, static median/p95
+was 5.63/5.91 ms before and 5.95/6.43 ms after. Moving median/p95 was 6.01/6.52 ms
+before and 6.18/6.42 ms after. The older borrowed-device build used different
+shaders, so it remains a historical comparison. The same-build staging baseline
+isolates the cost of the pixel transfer.
+
+[Raw Bistro samples and API trace counts](../../tests/hydra/resources/owned-vulkan-results-2026-11-26.json)

@@ -156,8 +156,8 @@ HdWolfiEngineAdapter::HdWolfiEngineAdapter() {
       nullptr, std::vector<std::string>{}, std::vector<std::string>{}, extensions,
       VK_QUEUE_GRAPHICS_BIT, "WOLFI", nullptr, HdWolfiSharedImage::MatchesCurrentGL);
   _commands = std::make_unique<whzcore::CommandQueueManager>(
-      *_context, _context->device(), 2, 2, _context->graphicsQueueFamily(),
-      _context->graphicsQueue());
+      *_context, _context->device(), FrameSlotCount, FrameSlotCount,
+      _context->graphicsQueueFamily(), _context->graphicsQueue());
   whzengine::RendererCreateInfo info;
   info.context = _context;
   info.shaderDirectory = ShaderDirectory();
@@ -199,11 +199,11 @@ void Transition(const whzcore::Context& context, VkCommandBuffer cmd,
                                     nullptr, 1, &barrier);
 }
 }  // namespace
-void HdWolfiEngineAdapter::PresentShared(std::span<const PresentationImage> images,
+bool HdWolfiEngineAdapter::PresentShared(std::span<const PresentationImage> images,
                                          const std::function<void()>& composite) {
   if (images.empty()) {
     composite();
-    return;
+    return true;
   }
   if (!_presentationCommands) {
     const auto count = static_cast<uint32_t>(_presentationImages.size());
@@ -279,11 +279,10 @@ void HdWolfiEngineAdapter::PresentShared(std::span<const PresentationImage> imag
   };
 
   submit(images, true);
-  std::array<bool, 2> waited{};
   bool allWaited = true;
-  for (size_t i = 0; i < images.size(); ++i) {
-    waited[i] = images[i].shared->WaitGL();
-    allWaited &= waited[i];
+  for (const auto& image : images) {
+    image.shared->ReleasedToGL();
+    allWaited &= image.shared->WaitGL();
   }
   std::exception_ptr failure;
   if (allWaited) {
@@ -295,12 +294,15 @@ void HdWolfiEngineAdapter::PresentShared(std::span<const PresentationImage> imag
   }
   std::array<PresentationImage, 2> returned;
   size_t returnCount = 0;
-  for (size_t i = 0; i < images.size(); ++i)
-    if (waited[i] && images[i].shared->ReleaseGL()) returned[returnCount++] = images[i];
-  if (returnCount) submit(std::span(returned.data(), returnCount), false);
-  if (returnCount != images.size())
-    throw std::runtime_error("OpenGL rejected a shared frame semaphore");
+  for (const auto& image : images)
+    if (image.shared->ReleaseGL()) returned[returnCount++] = image;
+  if (returnCount) {
+    const auto returning = std::span(returned.data(), returnCount);
+    submit(returning, false);
+    for (const auto& image : returning) image.shared->Reacquired();
+  }
   if (failure) std::rethrow_exception(failure);
+  return returnCount == images.size();
 }
 
 void HdWolfiEngineAdapter::Readback(whzcore::Texture& texture, std::span<uint8_t> bytes) {
@@ -454,6 +456,7 @@ void HdWolfiEngineAdapter::Sync(const HdWolfiSceneSnapshot& snapshot) {
 void HdWolfiEngineAdapter::Render(whzengine::FrameRequest request,
                                   const std::array<HdWolfiRenderBuffer*, 4>& outputs) {
   const uint32_t slot = _nextSlot;
+  if (_commands->hasPendingCommands()) ++_renderWaits;
   auto cmd = _commands->startRecordCommands();
   _inFlight[slot].reset();
   using Images = std::array<std::shared_ptr<whzcore::Texture>, 4>;
@@ -494,8 +497,12 @@ std::vector<whzengine::PickHit> HdWolfiEngineAdapter::Pick(
 }
 void HdWolfiEngineAdapter::GetStats(VtDictionary* output) const {
   (*output)["wolfiPresentationWaits"] = VtValue(_presentationWaits);
+  (*output)["wolfiRenderSlotWaits"] = VtValue(_renderWaits);
+  (*output)["wolfiSharedImageImports"] = VtValue(_sharedImageImports);
   (*output)["wolfiDynamicRendering"] = VtValue(true);
   (*output)["wolfiOwnsVulkanDevice"] = VtValue(true);
+  (*output)["wolfiVulkanDevice"] =
+      VtValue(std::string(_context->physicalDevice().properties().properties.deviceName));
   static const std::map<std::string, std::string> names = {
       {"surfaceVertexUploads", "wolfiSurfaceVertexUploads"},
       {"surfaceParameterUploads", "wolfiSurfaceParameterUploads"},

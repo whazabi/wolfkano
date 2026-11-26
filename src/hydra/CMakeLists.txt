@@ -13,6 +13,7 @@ set(HYDRA_SOURCES
     Session.cpp
     SurfacePrims.cpp
     EngineAdapter.cpp
+    GLContext.cpp
     SharedImage.cpp
 )
 
@@ -29,6 +30,7 @@ set(HYDRA_HEADERS
     Session.h
     SurfacePrims.h
     EngineAdapter.h
+    GLContext.h
     SharedImage.h
 )
 
@@ -107,6 +109,9 @@ install(FILES "${CMAKE_CURRENT_BINARY_DIR}/plugInfo.install.json"
 )
 
 if(UNIX AND NOT APPLE)
+    find_package(OpenGL REQUIRED COMPONENTS OpenGL GLX)
+    find_package(X11 REQUIRED)
+    target_link_libraries(${PROJECT_NAME} PRIVATE OpenGL::GLX X11::X11)
     set_target_properties(${PROJECT_NAME} PROPERTIES
         INSTALL_RPATH "$ORIGIN/../../../lib"
     )

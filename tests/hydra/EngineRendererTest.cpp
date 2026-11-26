@@ -8,6 +8,35 @@
 #include "engine/Renderer.h"
 
 using namespace whzengine;
+
+namespace {
+void ExerciseBusyCommandSlots(whzcore::Context& context) {
+  const auto& vk = context.vk();
+  auto queue = context.createGraphicsCommandQueue(2, 2);
+  std::array<std::shared_ptr<whzcore::Buffer>, 2> scratch;
+  for (auto& buffer : scratch)
+    buffer = context.createBuffer(64 * 1024 * 1024, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                  VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
+  for (const auto& buffer : scratch) {
+    const auto cmd = queue.startRecordCommands();
+    vk.vkCmdFillBuffer(cmd, buffer->vkBuffer(), 0, VK_WHOLE_SIZE, 0);
+    queue.endRecordCommands(cmd);
+    const VkSubmitInfo submit{.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                              .commandBufferCount = 1,
+                              .pCommandBuffers = &cmd};
+    queue.submit(&submit);
+    queue.goToNextCmdBuffer();
+  }
+  const bool oldestBusy = queue.hasPendingCommands();
+  const auto reused = queue.startRecordCommands();
+  queue.endRecordCommands(reused);
+  queue.goToNextCmdBuffer();
+  queue.waitForCompletion();
+  std::cout << "Command slots wrapped with oldest fence "
+            << (oldestBusy ? "pending" : "already complete") << '\n';
+}
+}  // namespace
+
 int main(int argc, char** argv) {
   bool validate = false;
   for (int i = 1; i < argc; ++i) validate |= std::string_view(argv[i]) == "--validate";
@@ -18,6 +47,7 @@ int main(int argc, char** argv) {
                : std::vector<std::string>{},
       std::vector<std::string>{}, std::vector<std::string>{},
       VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT);
+  ExerciseBusyCommandSlots(*context);
   auto queue = context->createGraphicsCommandQueue(1, 1);
   auto submit = [&](const std::function<void(VkCommandBuffer)>& record) {
     auto cmd = queue.getCmdBufferToBegin();
@@ -109,8 +139,8 @@ int main(int argc, char** argv) {
       copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
       copy.imageExtent = {32, 32, 1};
       context->vk().vkCmdCopyImageToBuffer(cmd, frame.outputs[output].image,
-                                          VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                          pixels->vkBuffer(), 1, &copy);
+                                           VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                           pixels->vkBuffer(), 1, &copy);
     });
     pixels->invalidate();
   };
@@ -125,8 +155,7 @@ int main(int argc, char** argv) {
   const auto uploads = renderer->GetStats().at("surfaceVertexUploads");
   auto hits = renderer->Pick({0, 0, 0}, {0, 0, 1}, {"0"});
   if (hits.empty() || hits.front().primId != 1) return 1;
-  if (renderer->GetStats().at("bindlessRendering") != 1)
-    return 1;
+  if (renderer->GetStats().at("bindlessRendering") != 1) return 1;
   frame.enableCulling = false;
   render(1);
   color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
@@ -302,8 +331,7 @@ int main(int argc, char** argv) {
     auto id = static_cast<const int32_t*>(pixels->map())[16 * 32 + 16];
     if (id != (output == 2 ? 2 : 27)) return 1;
   }
-  if (renderer->GetStats().at("bindlessBatches") != 1)
-    return 1;
+  if (renderer->GetStats().at("bindlessBatches") != 1) return 1;
   frame.visibleMeshes.erase("second");
   render(1);
   color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;

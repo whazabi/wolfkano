@@ -29,11 +29,27 @@ target_link_libraries(HdWolfiPluginDiscoveryTest PRIVATE
     $<$<PLATFORM_ID:Linux>:-Wl,--as-needed>)
 add_dependencies(HdWolfiPluginDiscoveryTest hdWolfi)
 add_test(NAME HdWolfiPluginDiscoveryTest COMMAND HdWolfiPluginDiscoveryTest)
+add_test(NAME HdWolfiHeadlessDiscoveryTest COMMAND HdWolfiPluginDiscoveryTest --without-hgi)
 add_test(NAME HdWolfiPluginSupportTest
     COMMAND HdWolfiPluginDiscoveryTest --support-only)
 set_tests_properties(HdWolfiRendererIntegrationTest HdWolfiPluginDiscoveryTest
     PROPERTIES SKIP_RETURN_CODE 77 LABELS "hydra;gpu")
-set_tests_properties(HdWolfiPluginSupportTest PROPERTIES LABELS "hydra;cpu")
+set_tests_properties(HdWolfiPluginSupportTest HdWolfiHeadlessDiscoveryTest PROPERTIES LABELS "hydra;cpu")
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(OpenGL REQUIRED COMPONENTS OpenGL GLX)
+    add_executable(HdWolfiPresentationContextTest PresentationContextTest.cpp)
+    target_compile_features(HdWolfiPresentationContextTest PRIVATE cxx_std_20)
+    target_compile_definitions(HdWolfiPresentationContextTest PRIVATE
+        HD_WOLFI_TEST_PLUGIN_ROOT="${CMAKE_BINARY_DIR}/plugin/usd/$<CONFIG>/hdWolfi/resources"
+        HD_WOLFI_TEST_SCENE="${CMAKE_CURRENT_SOURCE_DIR}/resources/viewport-quad.usda")
+    target_link_libraries(HdWolfiPresentationContextTest PRIVATE
+        ${HD_WOLFI_HOST_VULKAN} usdImagingGL usd hd hdx hgi garch plug OpenGL::GLX X11::X11)
+    add_dependencies(HdWolfiPresentationContextTest hdWolfi)
+    add_test(NAME HdWolfiPresentationContextTest COMMAND HdWolfiPresentationContextTest)
+    set_tests_properties(HdWolfiPresentationContextTest PROPERTIES
+        SKIP_RETURN_CODE 77 LABELS "hydra;gpu;viewport" TIMEOUT 45)
+endif()
 
 find_package(Threads REQUIRED)
 add_executable(HdWolfiSceneSnapshotTest SceneSnapshotTest.cpp)
@@ -60,6 +76,14 @@ target_compile_definitions(WhazabiEngineRendererTest PRIVATE
     ENGINE_TEST_SHADERS="${CMAKE_SOURCE_DIR}/src/engine/shaders")
 add_test(NAME WhazabiEngineRendererTest COMMAND WhazabiEngineRendererTest)
 set_tests_properties(WhazabiEngineRendererTest PROPERTIES LABELS "engine;gpu" TIMEOUT 60)
+
+add_executable(WhazabiDynamicRenderingParityTest DynamicRenderingParityTest.cpp)
+target_include_directories(WhazabiDynamicRenderingParityTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(WhazabiDynamicRenderingParityTest PRIVATE whazabi_engine)
+target_compile_definitions(WhazabiDynamicRenderingParityTest PRIVATE
+    PARITY_SHADER="${CMAKE_CURRENT_SOURCE_DIR}/resources/render-pass-parity.slang")
+add_test(NAME WhazabiDynamicRenderingParityTest COMMAND WhazabiDynamicRenderingParityTest)
+set_tests_properties(WhazabiDynamicRenderingParityTest PROPERTIES LABELS "engine;gpu" TIMEOUT 30)
 
 add_executable(WhazabiEngineDepthPyramidTest EngineDepthPyramidTest.cpp)
 target_include_directories(WhazabiEngineDepthPyramidTest PRIVATE ${CMAKE_SOURCE_DIR}/src)

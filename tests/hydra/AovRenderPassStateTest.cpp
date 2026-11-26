@@ -162,13 +162,15 @@ HdContainerDataSourceHandle RenderBufferDataSource(HdFormat format, int width = 
           .Build());
 }
 
-HdContainerDataSourceHandle TaskDataSource(int width = kWidth, int height = kHeight) {
+HdContainerDataSourceHandle TaskDataSource(int width = kWidth, int height = kHeight,
+                                           bool colorOnly = false) {
   HdxRenderTaskParams params;
   params.camera = kCameraPath;
   params.framing =
       CameraUtilFraming(GfRect2i(GfVec2i(0), GfVec2i(width - 1, height - 1)));
   for (const TfToken& name : {HdAovTokens->color, HdAovTokens->depth, HdAovTokens->primId,
                               HdAovTokens->instanceId}) {
+    if (colorOnly && name != HdAovTokens->color) continue;
     HdRenderPassAovBinding binding;
     binding.aovName = name;
     binding.renderBufferId = kAovScope.AppendChild(name);
@@ -309,6 +311,25 @@ int main(int argc, char** argv) {
   if (!control->AreTasksConverged({kTaskPath})) {
     std::cerr << "render did not converge\n";
     return 1;
+  }
+
+  if (headless) {
+    sceneIndex->AddPrims(
+        {{kTaskPath, HdPrimTypeTokens->task, TaskDataSource(kWidth, kHeight, true)}});
+    for (int frame = 0; frame < 12; ++frame) control->Execute({kTaskPath});
+    VtValue removed;
+    auto burstStats = control->GetRenderStats();
+    if (control->GetTaskContextData(HdAovTokens->depth, &removed) ||
+        control->GetTaskContextData(HdAovTokens->primId, &removed) ||
+        control->GetTaskContextData(HdAovTokens->instanceId, &removed) ||
+        !control->AreTasksConverged({kTaskPath}) ||
+        burstStats["wolfiSharedImageImports"].UncheckedGet<int64_t>() != 0 ||
+        burstStats["wolfiPresentationWaits"].UncheckedGet<int64_t>() != 0) {
+      std::cerr << "offscreen burst retained stale AOVs or submitted presentation work\n";
+      return 1;
+    }
+    sceneIndex->AddPrims({{kTaskPath, HdPrimTypeTokens->task, TaskDataSource()}});
+    control->Execute({kTaskPath});
   }
 
   for (const auto& [name, format] : std::array<std::pair<TfToken, HdFormat>, 4>{
@@ -482,9 +503,10 @@ int main(int argc, char** argv) {
   const float expectedNearDepth = beforeDepth ? beforeDepth[center / 4] : -99;
   depth->Unmap();
   const auto* beforeColor = static_cast<const unsigned char*>(color->Map());
-  const GfVec3i expectedNearColor = beforeColor
-      ? GfVec3i(beforeColor[center], beforeColor[center + 1], beforeColor[center + 2])
-      : GfVec3i(-1);
+  const GfVec3i expectedNearColor =
+      beforeColor
+          ? GfVec3i(beforeColor[center], beforeColor[center + 1], beforeColor[center + 2])
+          : GfVec3i(-1);
   color->Unmap();
   // A farther mesh drawn later must not overwrite nearest color/ID output.
   const SdfPath backPath("/zBack");

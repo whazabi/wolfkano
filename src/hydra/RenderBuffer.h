@@ -4,11 +4,14 @@
 #include <pxr/imaging/hd/renderBuffer.h>
 #include <pxr/imaging/hgi/texture.h>
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <vector>
+
+#include "EngineAdapter.h"
 
 namespace whzcore {
 class Texture;
@@ -17,7 +20,7 @@ class Texture;
 PXR_NAMESPACE_OPEN_SCOPE
 
 class Hgi;
-class HdWolfiEngineAdapter;
+class HdWolfiGLContext;
 class HdWolfiSharedImage;
 
 // WOLFI owns the render image. Hgi textures are populated on demand.
@@ -28,6 +31,8 @@ class HdWolfiRenderBuffer final : public HdRenderBuffer {
   ~HdWolfiRenderBuffer() override;
 
   bool Allocate(const GfVec3i& dimensions, HdFormat format, bool multiSampled) override;
+  bool Allocate(const GfVec3i& dimensions, HdFormat format, bool multiSampled,
+                const std::shared_ptr<HdWolfiGLContext>& glContext);
   unsigned int GetWidth() const override;
   unsigned int GetHeight() const override;
   unsigned int GetDepth() const override;
@@ -40,9 +45,13 @@ class HdWolfiRenderBuffer final : public HdRenderBuffer {
   bool IsConverged() const override;
   VtValue GetResource(bool multiSampled) const override;
 
-  const auto& GetImage() const { return _image; }
-  HgiTextureHandle GetTexture(Hgi* hgi) const;
-  const auto& GetSharedImage() const { return _shared; }
+  const auto& GetImage() const { return _slots[_activeSlot].image; }
+  const auto& GetSharedImage() const { return _slots[_activeSlot].shared; }
+  const auto& GetPresentationReason() const { return _slots[_activeSlot].reason; }
+  HgiTextureHandle GetTexture(Hgi* hgi, const HdWolfiGLContext* glContext,
+                              bool* uploaded = nullptr) const;
+  void ClearGLTextures();
+  void RetireFailedPresentation();
   void Invalidate();
   const TfToken& GetAovName() const { return _aovName; }
   void SetConverged(bool converged) { _converged = converged; }
@@ -56,14 +65,20 @@ class HdWolfiRenderBuffer final : public HdRenderBuffer {
   TfToken _aovName;
   GfVec3i _dimensions{0};
   HdFormat _format = HdFormatInvalid;
-  std::shared_ptr<whzcore::Texture> _image;
-  std::shared_ptr<HdWolfiSharedImage> _shared;
+  struct Allocation {
+    std::shared_ptr<whzcore::Texture> image;
+    std::shared_ptr<HdWolfiSharedImage> shared;
+    std::string reason;
+  };
+  std::array<Allocation, HdWolfiEngineAdapter::FrameSlotCount> _slots;
+  size_t _activeSlot = 0;
   struct HostTexture {
     HgiTextureHandle texture;
     bool current = false;
   };
   mutable std::map<Hgi*, HostTexture> _textures;
-  const void* _allocationGLContext = nullptr;
+  std::shared_ptr<HdWolfiGLContext> _allocationGLContext;
+  bool _sharingFailed = false;
   bool _converged = false;
   std::atomic<uint32_t> _mapCount{0};
   std::vector<uint8_t> _readback;

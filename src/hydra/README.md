@@ -91,9 +91,19 @@ uploads the outputs when GPU sharing is unavailable.
 
 Use `WOLFI_FORCE_GPU_COPY=1` or `WOLFI_FORCE_STAGING=1` to test the respective
 fallback. The render stats expose `wolfiOwnsVulkanDevice`,
-`wolfiDynamicRendering`, `wolfiPresentationMode`, `wolfiPresentationCopies`,
-`wolfiPresentationStaging`, and `wolfiPresentationWaits`. When all presentation
-command slots are busy, submission waits on the oldest slot's fence.
+`wolfiVulkanDevice`, `wolfiDynamicRendering`, and `wolfiPresentationMode`.
+`wolfiPresentationOutputs` reports the mode and selection reason for color and
+depth individually. `wolfiPresentationCopies`, `wolfiPresentationStaging`,
+`wolfiPresentationWaits`, and `wolfiSharedImageImports` count transfers, fence
+waits, and successful imports.
+
+Each of the two render slots imports color and depth once for its allocation
+generation. The four presentation command slots retain the images through
+release and reacquire. A command waits on the oldest slot's fence when the
+ring is full. GL submits the return signal before Vulkan queues its wait. A
+rejected wait or signal retires the affected allocations and selects staging for
+that output on the next render. A shared GLX cleanup context lets WOLFI delete
+interop objects after the viewport context has been replaced or destroyed.
 
 Color correction/OCIO, bounding-box overlays, selection postprocessing and
 non-color AOV visualization are not implemented by this task bridge. Unsupported
@@ -111,8 +121,13 @@ where SCENE is `tests/hydra/resources/viewport-quad.usda`. Leave
 `HGI_ENABLE_VULKAN=1` on a Vulkan-enabled OpenUSD build. Select the rebuilt plugin directly via
 `PXR_PLUGINPATH_NAME`, and use matching Python/library paths. Installed launchers
 may prepend their installed plugin and accidentally test an older binary.
-The GUI test checks blue mesh pixels away from axes/HUD, then resizes and checks
-again. It is deliberately separate from GPU tests that need no window system.
+The GUI test checks viewport color, picking, foreground and background depth
+compositing, repeated resize, and import reuse. `WOLFI_TEST_RENDERER_SWITCH=1`
+also switches to Storm and back. `HdWolfiPresentationContextTest` exercises
+public `GetAovTexture()`, a caller-provided framebuffer, GL state preservation,
+presenting one frame to two framebuffers, and repeated destruction and
+recreation of the GL context. See the
+[acceptance record](VALIDATION-2608.md#owned-vulkan-presentation-acceptance--2026-11-26).
 
 ## Materials and lights
 
