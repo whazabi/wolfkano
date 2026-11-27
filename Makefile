@@ -3,7 +3,7 @@
 CONFIG ?= Debug
 GENERATOR ?= auto
 
-.PHONY: all configure build clean rebuild debug release vcpkg-config install \
+.PHONY: all configure build hydra clean rebuild debug release vcpkg-config install \
 	test test-hydra update-hydra-golden \
 	run-triangle run-mesh run-mesh-direct run-mesh-indirect run-gpu-culling run-deferred help
 
@@ -13,6 +13,8 @@ CMAKE ?= cmake
 CTEST ?= ctest
 BUILD_DIR ?= build
 JOBS ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+# vcpkg can build dependencies during CMake configuration.
+export VCPKG_MAX_CONCURRENCY ?= $(JOBS)
 CMAKE_ARGS ?=
 CTEST_ARGS ?=
 
@@ -45,6 +47,9 @@ configure:
 
 build: configure
 	$(CMAKE) --build "$(BUILD_DIR)" --config "$(CONFIG)" --parallel $(JOBS)
+
+hydra: configure
+	$(CMAKE) --build "$(BUILD_DIR)" --config "$(CONFIG)" --target hdWolfi --parallel $(JOBS)
 
 # Clean compiled outputs without deleting the cache or installed dependencies.
 # A failed configure can leave a cache/build.ninja without its companion files.
@@ -100,6 +105,7 @@ run-triangle run-mesh run-mesh-direct run-mesh-indirect run-gpu-culling run-defe
 help:
 	@echo "WHAZABI Renderer build targets"
 	@echo "  all/build, configure, clean, rebuild, debug, release, vcpkg-config"
+	@echo "  hydra builds the hdWolfi plugin (e.g. make hydra CONFIG=Release)"
 	@echo "  vcpkg-config resets the CMake cache and configures with vcpkg"
 	@echo "  install, test, test-hydra"
 	@echo "  run-triangle, run-mesh, run-mesh-direct, run-mesh-indirect"
@@ -108,4 +114,5 @@ help:
 	@echo "Configuration: CONFIG=Debug|Release (default: Debug)"
 	@echo "Unix: GENERATOR=auto|ninja|make (or a full CMake generator name)"
 	@echo "Unix: BUILD_DIR=build, JOBS=<cores>, VCPKG_ROOT=<path>"
+	@echo "Unix: VCPKG_MAX_CONCURRENCY defaults to JOBS for vcpkg dependencies"
 	@echo "Unix: CMAKE_ARGS, CTEST_ARGS, INSTALL_ARGS pass extra tool arguments"

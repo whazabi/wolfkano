@@ -166,6 +166,7 @@ function Show-Help {
     Write-Host "  all (default) - Configure and build the project"
     Write-Host "  configure     - Configure the build system with CMake"
     Write-Host "  build         - Build the project"
+    Write-Host "  hydra         - Build the hdWolfi plugin"
     Write-Host "  clean         - Clean compiled outputs, retaining dependencies"
     Write-Host "  rebuild       - Clean and rebuild"
     Write-Host "  debug         - Build with Debug configuration"
@@ -192,6 +193,7 @@ function Show-Help {
     Write-Host "  .\make.ps1                              # Build with default settings"
     Write-Host "  .\make.ps1 release                      # Build release configuration"
     Write-Host "  .\make.ps1 -Config Release              # Alternative release build"
+    Write-Host "  .\make.ps1 hydra -Config Release        # Build the Hydra plugin (default: Debug)"
     Write-Host "  .\make.ps1 -Generator ninja             # Use Ninja generator"
     Write-Host "  .\make.ps1 run-deferred -Generator ninja # Run with Ninja"
     Write-Host "  .\make.ps1 clean                        # Clean build directory"
@@ -675,6 +677,9 @@ switch ($Target.ToLower()) {
     }
     "test" {
         Invoke-Test
+    }
+    "hydra" {
+        Invoke-BuildTarget "hdWolfi"
     }
     "test-hydra" {
         Invoke-HydraTest
