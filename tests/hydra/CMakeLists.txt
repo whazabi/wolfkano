@@ -42,9 +42,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_compile_features(HdWolfiPresentationContextTest PRIVATE cxx_std_20)
     target_compile_definitions(HdWolfiPresentationContextTest PRIVATE
         HD_WOLFI_TEST_PLUGIN_ROOT="${CMAKE_BINARY_DIR}/plugin/usd/$<CONFIG>/hdWolfi/resources"
-        HD_WOLFI_TEST_SCENE="${CMAKE_CURRENT_SOURCE_DIR}/resources/viewport-quad.usda")
+        HD_WOLFI_TEST_SCENE="${CMAKE_CURRENT_SOURCE_DIR}/resources/viewport-quad.usda"
+        HD_WOLFI_TEST_Z_UP_SCENE="${CMAKE_CURRENT_SOURCE_DIR}/resources/viewport-quad-z-up.usda")
     target_link_libraries(HdWolfiPresentationContextTest PRIVATE
-        ${HD_WOLFI_HOST_VULKAN} usdImagingGL usd hd hdx hgi garch plug OpenGL::GLX X11::X11)
+        ${HD_WOLFI_HOST_VULKAN} usdImagingGL usdGeom usd hd hdx hgi garch plug OpenGL::GLX X11::X11)
     add_dependencies(HdWolfiPresentationContextTest hdWolfi)
     add_test(NAME HdWolfiPresentationContextTest COMMAND HdWolfiPresentationContextTest)
     set_tests_properties(HdWolfiPresentationContextTest PROPERTIES

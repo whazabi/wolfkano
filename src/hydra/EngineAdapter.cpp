@@ -455,6 +455,11 @@ void HdWolfiEngineAdapter::Sync(const HdWolfiSceneSnapshot& snapshot) {
 }
 void HdWolfiEngineAdapter::Render(whzengine::FrameRequest request,
                                   const std::array<HdWolfiRenderBuffer*, 4>& outputs) {
+  // Hydra expects bottom-first AOV rows. Reflect clip-space Y to compensate
+  // for the engine's negative-height Vulkan viewport.
+  for (int column = 0; column < request.projection.length(); ++column)
+    request.projection[column][1] = -request.projection[column][1];
+
   const uint32_t slot = _nextSlot;
   if (_commands->hasPendingCommands()) ++_renderWaits;
   auto cmd = _commands->startRecordCommands();

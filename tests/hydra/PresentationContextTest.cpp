@@ -12,12 +12,15 @@
 #include <pxr/imaging/hd/retainedSceneIndex.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hdx/aovInputTask.h>
+#include <pxr/imaging/hdx/pickTask.h>
 #include <pxr/imaging/hdx/presentTask.h>
 #include <pxr/imaging/hdx/renderSetupTask.h>
 #include <pxr/imaging/hgi/hgi.h>
 #include <pxr/imaging/hgi/tokens.h>
 #include <pxr/usd/usd/prim.h>
 #include <pxr/usd/usd/stage.h>
+#include <pxr/usd/usdGeom/metrics.h>
+#include <pxr/usd/usdGeom/tokens.h>
 #include <pxr/usdImaging/usdImagingGL/engine.h>
 #include <pxr/usdImaging/usdImagingGL/renderParams.h>
 
@@ -131,10 +134,16 @@ void VerifyContext(UsdImagingGLEngine& engine, const UsdPrim& root,
   const auto color = engine.GetAovTexture(HdAovTokens->color);
   Require(bool(color), "GetAovTexture() returned no host OpenGL texture");
   std::vector<unsigned char> pixels(width * height * 4);
-  const size_t center = (width * (height / 2) + width / 2) * 4;
+  constexpr size_t upper = width * (3 * height / 4) + width / 2;
+  constexpr size_t lower = width * (height / 4) + width / 2;
+  const auto isBackground = [&](size_t index) {
+    return std::all_of(&pixels[index * 4], &pixels[index * 4] + 3,
+                       [](unsigned char channel) { return channel == 0; });
+  };
   glGetTextureImage(color->GetRawResource(), 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.size(),
                     pixels.data());
-  Require(IsQuad(pixels, center), "GetAovTexture() did not contain the rendered quad");
+  Require(IsQuad(pixels, upper * 4) && isBackground(lower),
+          "GetAovTexture() did not place the quad above the camera center");
 
   engine.SetEnablePresentation(true);
   for (int i = 0; i < 4; ++i) {
@@ -161,13 +170,25 @@ void VerifyContext(UsdImagingGLEngine& engine, const UsdPrim& root,
 
   glGetTextureImage(textures[0], 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.size(),
                     pixels.data());
-  Require(IsQuad(pixels, center),
-          "presentation did not draw into the target framebuffer");
+  Require(IsQuad(pixels, upper * 4) && isBackground(lower),
+          "presentation did not place the quad above the camera center");
   std::vector<float> depth(width * height);
   glGetTextureImage(textures[1], 0, GL_DEPTH_COMPONENT, GL_FLOAT,
                     depth.size() * sizeof(float), depth.data());
-  Require(depth[center / 4] > 0.0f && depth[center / 4] < 1.0f && depth[0] == 1.0f,
+  Require(depth[upper] > 0.0f && depth[upper] < 1.0f && depth[lower] == 1.0f,
           "presentation lost the foreground or background depth");
+
+  for (const double y : {0.5, -0.5}) {
+    const auto pick = camera.ComputeNarrowedFrustum({0, y}, {0.01, 0.01});
+    UsdImagingGLEngine::IntersectionResultVector hits;
+    const bool hit = engine.TestIntersection(
+        {HdxPickTokens->resolveNearestToCenter}, pick.ComputeViewMatrix(),
+        pick.ComputeProjectionMatrix(), root, params, &hits);
+    Require(y > 0 ? hit && !hits.empty() &&
+                        hits.front().hitPrimPath == SdfPath("/World/Quad")
+                  : !hit,
+            "pick result did not match the quad's viewport position");
+  }
 
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
   glDeleteFramebuffers(1, &framebuffer);
@@ -271,13 +292,20 @@ int main(int argc, char** argv) {
     auto engine = std::make_unique<UsdImagingGLEngine>(setup);
     Require(engine->GetCurrentRendererId() == setup.rendererPluginId,
             "WOLFI did not load");
-    const auto stage = UsdStage::Open(HD_WOLFI_TEST_SCENE);
-    Require(bool(stage), "could not open the viewport fixture");
-    GfFrustum camera;
-    camera.SetPosition({0, 0, 4});
-    camera.SetPerspective(45.0, double(width) / height, 0.1, 20.0);
+    const auto yUpStage = UsdStage::Open(HD_WOLFI_TEST_SCENE);
+    const auto zUpStage = UsdStage::Open(HD_WOLFI_TEST_Z_UP_SCENE);
+    Require(yUpStage && zUpStage, "could not open the viewport fixtures");
     for (int generation = 0; generation < 3; ++generation) {
-      std::cout << "Verifying GL context generation " << generation << std::endl;
+      const auto& stage = generation == 1 ? zUpStage : yUpStage;
+      const auto upAxis = UsdGeomGetStageUpAxis(stage);
+      const GfRotation rotation(GfVec3d::XAxis(), upAxis == UsdGeomTokens->z ? 90.0 : 0.0);
+      GfFrustum camera;
+      // Aim below the quad so an upside-down AOV cannot pass a center-pixel check.
+      camera.SetPosition(rotation.TransformDir(GfVec3d(0, -0.75, 4)));
+      camera.SetRotation(rotation);
+      camera.SetPerspective(45.0, double(width) / height, 0.1, 20.0);
+      std::cout << "Verifying " << upAxis << "-up stage in GL context generation "
+                << generation << std::endl;
       VerifyContext(*engine, stage->GetPseudoRoot(), camera);
       if (generation < 2) {
         gl.reset();
@@ -288,8 +316,8 @@ int main(int argc, char** argv) {
     VerifyRepeatedPresentation();
     gl.reset();
     engine.reset();
-    std::cout << "PASS: public AOV texture contents, GL state, depth, context recreation "
-                 "and teardown, repeated presentation\n";
+    std::cout << "PASS: Y-up and Z-up AOV orientation, picking, GL state, depth, "
+                 "context recreation and teardown, repeated presentation\n";
     return 0;
   } catch (const std::exception& failure) {
     std::cerr << failure.what() << '\n';
