@@ -1,13 +1,13 @@
 #include <string>
 #include <vector>
 
+#include "MeshUpload.h"
 #include "core/Context.h"
 #include "core/DynamicRendering.h"
 #include "core/RenderPass.h"
 #include "core/Texture.h"
 #include "engine/Camera.h"
 #include "engine/GLFWUtils.h"
-#include "engine/GLTFLoader.h"
 #include "engine/RingBuffer.h"
 
 GLFWwindow* window = nullptr;
@@ -68,9 +68,6 @@ int main(int argc, char** argv) {
 
   whzengine::RingBuffer camBuffer(framesInFlight, context, sizeof(UniformTransforms));
 
-  uint32_t numMeshes = 0;
-  std::shared_ptr<whzengine::Model> scene;
-
   const auto cmdBuffer = cmdMgr.getCmdBufferToBegin();
 
   samplers.emplace_back(context.createSampler(
@@ -84,10 +81,15 @@ int main(int argc, char** argv) {
       //   exePath.parent_path() /
       //   "resources/models/black_dragon_with_idle_animation.glb";
       exePath.parent_path() / "resources/models/Bistro.glb";
-  scene = gltfLoader.load(modelPath.string());
-  std::cout << "Loaded GLTF model" << modelPath.string() << std::endl;
-  gltfLoader.convert1MeshPerBuffer(context, cmdMgr, cmdBuffer, *scene.get(), buffers,
-                                   textures, samplers);
+  std::vector<int32_t> baseColorTextures;
+  {
+    auto asset = gltfLoader.loadForRendering(modelPath.string());
+    if (!asset) return 1;
+    const whzexample::MeshUpload meshUpload(asset->scene);
+    meshUpload.UploadPerMesh(context, cmdMgr, cmdBuffer, buffers);
+    whzexample::UploadTextures(*asset, context, cmdMgr, cmdBuffer, textures);
+    baseColorTextures = meshUpload.BaseColorTextures();
+  }
 
   if (textures.size() == 0) {
     textures.push_back(context.createTexture(
@@ -102,7 +104,7 @@ int main(int argc, char** argv) {
         1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false, VK_SAMPLE_COUNT_1_BIT,
         "Default Texture"));
   }
-  numMeshes = buffers.size() >> 1;
+  const auto numMeshes = baseColorTextures.size();
 
   cmdMgr.endCmdBuffer(cmdBuffer);
   const VkPipelineStageFlags flags = VK_PIPELINE_STAGE_TRANSFER_BIT;
@@ -324,14 +326,11 @@ int main(int argc, char** argv) {
     camBuffer.buffer()->copyDataToBuffer(&transform, sizeof(UniformTransforms));
 
     for (uint32_t meshId = 0; meshId < numMeshes; ++meshId) {
-      whzengine::Material mat;
-      if (scene->meshes[meshId].material != -1) {
-        mat = scene->materials[scene->meshes[meshId].material];
-      }
+      const auto textureId = baseColorTextures[meshId];
 
       auto pipeline = pipelineWithTexture;
 
-      if (mat.baseColorTextureId == -1) {
+      if (textureId == -1) {
         pipeline = pipelineWithoutTexture;
       }
 
@@ -347,7 +346,7 @@ int main(int argc, char** argv) {
               {.set = CAMERA_SET, .bindIdx = static_cast<uint32_t>(index)},
               {.set = TEXTURES_AND_SAMPLER_SET,
                .bindIdx = static_cast<uint32_t>(
-                   mat.baseColorTextureId == -1 ? 0 : mat.baseColorTextureId)},
+                   textureId == -1 ? 0 : textureId)},
           });
 
       const auto vertexCount = buffers[indexBufferIdx]->size() / sizeof(uint32_t);

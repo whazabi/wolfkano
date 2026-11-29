@@ -10,15 +10,17 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <iostream>
 #include <iterator>
-#include <sstream>
+#include <numeric>
+#include <tuple>
 #include <stdexcept>
 #include <type_traits>
 
 #include "CullingComputePass.h"
 #include "DeferredShading.h"
 #include "LightingPass.h"
-#include "Model.h"
 #include "SSAOPass.h"
+#include "SurfaceBatch.h"
+#include "SurfaceGeometry.h"
 #include "TextureLoadQueue.h"
 #include "core/Buffer.h"
 #include "core/DynamicRendering.h"
@@ -26,6 +28,26 @@
 #include "core/Texture.h"
 
 namespace whzengine {
+
+void TransitionExternalImage(whzcore::Context& c, VkCommandBuffer cmd,
+                             const ExternalImageDesc& image, VkImageLayout next) {
+  VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+  b.oldLayout = image.layout;
+  b.newLayout = next;
+  b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  b.image = image.image;
+  b.subresourceRange = {VkImageAspectFlags(image.format == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_ASPECT_DEPTH_BIT
+                                                             : VK_IMAGE_ASPECT_COLOR_BIT),
+                        0, 1, 0, 1};
+  b.srcAccessMask = image.layout == VK_IMAGE_LAYOUT_UNDEFINED
+                        ? 0
+                        : VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+  b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+  c.vk().vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
+                              nullptr, 1, &b);
+}
+
 namespace {
 using whzcore::DynamicRendering;
 using whzcore::Pipeline;
@@ -90,11 +112,7 @@ struct Image {
   std::shared_ptr<whzcore::Texture> texture;
   std::shared_ptr<whzcore::Sampler> sampler;
 };
-struct Geometry {
-  std::vector<Vertex> corners;
-  std::shared_ptr<const RenderGeometry> owner;
-  glm::vec3 center{0}, extents{0};
-};
+using detail::Geometry;
 struct Group {
   std::string object, material;
   uint64_t materialRevision = 0;
@@ -106,31 +124,16 @@ struct Group {
   bool selected = false, visible = true;
   int primId = 0, instanceId = -1;
 };
-// ByteAddressBuffer loads in the example use these exact byte strides.
-struct DrawRecord {
-  VkDrawIndexedIndirectCommand command;
-  uint32_t meshId;
-  int32_t materialIndex;
-};
-struct MaterialRecord {
-  int32_t baseColor, baseSampler, roughMetal, roughMetalSampler;
-  int32_t normal, normalSampler, emissive, emissiveSampler;
-  float metallicFactor, roughnessFactor;
-  glm::vec2 padding{};
-  glm::vec4 color{1};
-};
 struct ExampleTransforms {
   glm::mat4 model{1}, view{1}, projection{1}, prevView{1}, jitter{1};
 };
-static_assert(sizeof(DrawRecord) == 28 && offsetof(DrawRecord, meshId) == 20);
-static_assert(sizeof(MaterialRecord) == 64 && offsetof(MaterialRecord, metallicFactor) == 32);
 static_assert(sizeof(ExampleTransforms) == 320);
 
 struct BindlessBatch {
   std::array<std::shared_ptr<whzcore::Buffer>, 4> buffers;
   std::shared_ptr<whzcore::Buffer> pickingIds;
   std::vector<Image> textures;
-  std::vector<DrawRecord> commands;
+  std::vector<IndirectDrawAndMeshData> commands;
   std::vector<size_t> groups;
 };
 using BindlessBatches = std::vector<BindlessBatch>;
@@ -226,6 +229,7 @@ void ImageBarrier(whzcore::Context& c, VkCommandBuffer cmd, whzcore::Texture& t,
 }  // namespace
 struct Renderer::Impl {
   RendererCreateInfo info;
+  detail::GeometryWorkers workers;
   std::shared_ptr<whzcore::Context> context;
   std::vector<std::shared_ptr<FrameSlot>> slots;
   DeferredShading deferred, deferredShadow;
@@ -240,7 +244,6 @@ struct Renderer::Impl {
   uint32_t frameIndex = 0;
   bool haveHistory = false;
   std::map<std::string, Image> textures;
-  std::map<std::string, std::weak_ptr<Geometry>> geometries;
   std::vector<std::shared_ptr<Group>> groups;
   std::shared_ptr<BindlessBatches> batches;
   uint32_t textureCapacity = 0;
@@ -254,7 +257,9 @@ struct Renderer::Impl {
   size_t pendingBytes = 0;
   void FlushCopies() {
     if (pendingCopies.empty()) return;
-    info.submitImmediate([&](VkCommandBuffer cmd) {
+    const auto start = Clock::now();
+    const auto& submit = info.submitBufferCopies ? info.submitBufferCopies : info.submitImmediate;
+    submit([&](VkCommandBuffer cmd) {
       for (const auto& c : pendingCopies) {
         VkBufferCopy copy{0, 0, c.bytes};
         context->vk().vkCmdCopyBuffer(cmd, c.source->vkBuffer(),
@@ -270,6 +275,9 @@ struct Renderer::Impl {
                                              VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1,
                                          &barrier, 0, nullptr, 0, nullptr);
     });
+    stats["bufferCopySubmitMs"] += Ms(start);
+    stats["bufferCopyFlushes"]++;
+    stats["bufferCopyBytes"] += pendingBytes;
     pendingCopies.clear();
     pendingBytes = 0;
   }
@@ -277,9 +285,11 @@ struct Renderer::Impl {
                                                 VkBufferUsageFlags usage) {
     auto buffer = context->createBuffer(size, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                         VMA_MEMORY_USAGE_GPU_ONLY);
+    const auto stageStart = Clock::now();
     auto staging = context->createStagingBuffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
     staging->copyDataToBuffer(data, size);
     staging->upload();
+    stats["bufferStagingMs"] += Ms(stageStart);
     pendingCopies.push_back({staging, buffer, size});
     pendingBytes += size;
     if (pendingBytes >= 64ull * 1024 * 1024) FlushCopies();
@@ -298,7 +308,7 @@ struct Renderer::Impl {
   uint64_t meshVersion = ~uint64_t(0), materialVersion = ~uint64_t(0),
            subsetVersion = ~uint64_t(0), lightVersion = ~uint64_t(0);
   VkFormat outputFormat = VK_FORMAT_UNDEFINED, depthFormat = VK_FORMAT_UNDEFINED;
-  explicit Impl(RendererCreateInfo i) : info(std::move(i)), context(info.context) {
+  explicit Impl(RendererCreateInfo i) : info(std::move(i)), workers(info.geometryWorkers), context(info.context) {
     if (!context || !info.submitImmediate || !info.frameSlots)
       throw std::invalid_argument(
           "Engine renderer needs context, frame slots and upload submission");
@@ -317,6 +327,7 @@ struct Renderer::Impl {
     textureCapacity = std::min({1024u, limits.maxPerStageDescriptorSampledImages,
                                 limits.maxDescriptorSetSampledImages,
                                 limits.maxPerStageResources - 6});
+    stats["geometryWorkers"] = std::max<size_t>(1, info.geometryWorkers);
     stats["bindlessRendering"] = 1;
     if (limits.maxColorAttachments < 8 || limits.maxFragmentOutputAttachments < 8 ||
         limits.maxFragmentCombinedOutputResources < 8 || limits.maxPerStageDescriptorSamplers < 8 ||
@@ -371,24 +382,22 @@ struct Renderer::Impl {
     stats["curveVertexUploads"] = 0;
     stats["textureWorkingBudgetBytes"] = 512ull * 1024 * 1024;
   }
-  Image Upload(const TextureBinding& t, DecodedImage& pixels) {
+  Image Upload(const TextureBinding& t, const DecodedImage& pixels) {
     auto start = Clock::now();
     Image image;
     const auto format = pixels.floatingPoint ? VK_FORMAT_R32G32B32A32_SFLOAT
                         : t.srgb             ? VK_FORMAT_R8G8B8A8_SRGB
                                              : VK_FORMAT_R8G8B8A8_UNORM;
-    const size_t bytes =
-        pixels.floatingPoint ? pixels.floats.size() * 4 : pixels.bytes.size();
+    const auto bytes = pixels.floatingPoint
+                           ? std::as_bytes(std::span(pixels.floats))
+                           : std::as_bytes(pixels.BytePixels());
     image.texture = context->createTexture(
         VK_IMAGE_TYPE_2D, format, 0,
         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
         {uint32_t(pixels.width), uint32_t(pixels.height), 1}, 1, 1,
         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    auto staging = context->createStagingBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
-    staging->copyDataToBuffer(pixels.floatingPoint
-                                  ? static_cast<const void*>(pixels.floats.data())
-                                  : pixels.bytes.data(),
-                              bytes);
+    auto staging = context->createStagingBuffer(bytes.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    staging->copyDataToBuffer(bytes.data(), bytes.size());
     staging->upload();
     info.submitImmediate([&](VkCommandBuffer cmd) {
       ImageBarrier(*context, cmd, *image.texture, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -405,7 +414,7 @@ struct Renderer::Impl {
         context->createSampler(VK_FILTER_LINEAR, VK_FILTER_LINEAR, Address(t.wrapS),
                                Address(t.wrapT), VK_SAMPLER_ADDRESS_MODE_REPEAT, 0);
     stats["textureLoads"]++;
-    stats["textureBytes"] += bytes;
+    stats["textureBytes"] += bytes.size();
     stats["textureReadMs"] += pixels.readMs;
     stats["textureConvertMs"] += pixels.convertMs;
     stats["textureUploadMs"] += Ms(start);
@@ -438,14 +447,19 @@ struct Renderer::Impl {
       auto slash = key.rfind('/');
       if (sources.contains(key.substr(0, slash))) used.insert(s.material);
     }
-    struct Request {
+    struct Target {
       std::string key;
       TextureBinding texture;
+    };
+    struct Request {
+      Target target;
       int slot;
       size_t weight;
+      std::vector<Target> otherTargets;
     };
     std::vector<Request> requests;
     std::set<std::string> pending;
+    std::map<std::string, size_t> requestsByFile;
     auto start = Clock::now();
     for (const auto& key : used) {
       auto it = input.materials.find(key);
@@ -455,8 +469,15 @@ struct Renderer::Impl {
         const auto& t = material.textures[slot];
         auto k = Key(t, slot);
         if (!t.file.empty() && !textures.contains(k) && pending.insert(k).second) {
+          if (provider.decodeByFile) {
+            auto [request, inserted] = requestsByFile.try_emplace(t.file, requests.size());
+            if (!inserted) {
+              requests[request->second].otherTargets.push_back({std::move(k), t});
+              continue;
+            }
+          }
           size_t weight = provider.estimate ? provider.estimate(t) : 4096;
-          requests.push_back({k, t, slot, weight});
+          requests.push_back({{std::move(k), t}, slot, weight, {}});
           stats["textureLargestWorkingBytes"] =
               std::max(stats["textureLargestWorkingBytes"], double(weight));
         }
@@ -472,80 +493,35 @@ struct Renderer::Impl {
     auto queue = detail::RunTextureLoadQueue(
         requests.size(), workers, 512ull * 1024 * 1024,
         [&](size_t i) { return requests[i].weight; },
-        [&](size_t i) { return provider.decode(requests[i].texture, requests[i].slot); },
+        [&](size_t i) { return provider.decode(requests[i].target.texture, requests[i].slot); },
         [&](size_t i, DecodedImage&& pixels) {
-          textures[requests[i].key] = Upload(requests[i].texture, pixels);
+          const auto& request = requests[i];
+          textures[request.target.key] = Upload(request.target.texture, pixels);
+          pixels.readMs = pixels.convertMs = 0;
+          for (const auto& target : request.otherTargets)
+            textures[target.key] = Upload(target.texture, pixels);
         });
     stats["textureDecodeWallMs"] += queue.decodeSpanMs;
     stats["texturePipelineWallMs"] += Ms(start);
     stats["texturePeakWorkingBytes"] =
         std::max(stats["texturePeakWorkingBytes"], double(queue.peakWorkingBytes));
   }
-  std::shared_ptr<Geometry> BuildGeometry(const RenderMesh& mesh,
-                                          const SurfaceMaterial& material,
-                                          const std::vector<uint32_t>& corners) {
-    std::array<std::span<const glm::vec2>, 2> uvs{};
-    std::ostringstream cache;
-    cache << mesh.geometry.get() << '|';
-    for (size_t slot = 0; slot < uvs.size(); ++slot)
-      cache << material.textures[slot].uvName << '|';
+  struct GeometryRequest {
+    std::shared_ptr<const RenderGeometry> source;
+    std::array<std::string, 2> uvNames;
+    std::vector<uint32_t> corners;
+    std::vector<Group*> consumers;
+    std::shared_ptr<Geometry> result;
+  };
+  using GeometryKey = std::tuple<const RenderGeometry*, std::array<std::string, 2>, uint64_t>;
+  std::map<GeometryKey, std::weak_ptr<Geometry>> geometries;
+
+  static GeometryKey CacheKey(const RenderGeometry* source,
+                              const std::array<std::string, 2>& uvNames,
+                              std::span<const uint32_t> corners) {
     uint64_t hash = 1469598103934665603ull;
     for (auto c : corners) hash = (hash ^ c) * 1099511628211ull;
-    cache << hash;
-    auto& entry = geometries[cache.str()];
-    if (auto old = entry.lock()) return old;
-    auto out = std::make_shared<Geometry>();
-    out->owner = mesh.geometry;
-    const auto& g = *mesh.geometry;
-    for (size_t slot = 0; slot < uvs.size(); ++slot)
-      if (auto it = g.cornerUvs.find(material.textures[slot].uvName);
-          it != g.cornerUvs.end())
-        uvs[slot] = it->second;
-    std::vector<Vertex> vertices;
-    vertices.reserve(corners.size());
-    glm::vec3 lo(1e30f), hi(-1e30f);
-    for (auto i : corners) {
-      Vertex v{};
-      v.position = g.points[g.indices[i]];
-      lo = glm::min(lo, v.position);
-      hi = glm::max(hi, v.position);
-      v.normal = i < g.cornerNormals.size()        ? g.cornerNormals[i]
-                 : g.indices[i] < g.normals.size() ? g.normals[g.indices[i]]
-                                                   : glm::vec3(0, 0, 1);
-      if (i < uvs[0].size()) v.texCoord = uvs[0][i];
-      if (i < uvs[1].size()) v.texCoord1 = uvs[1][i];
-      v.tangent = i < g.cornerTangents.size() ? g.cornerTangents[i]
-          : g.indices[i] < g.tangents.size() ? g.tangents[g.indices[i]] : glm::vec4(0);
-      vertices.push_back(v);
-    }
-    // Preserve valid authored tangents. Generate a stable basis for other corners.
-    for (size_t i = 0; i + 2 < vertices.size(); i += 3) {
-      auto& a = vertices[i]; auto& b = vertices[i+1]; auto& c = vertices[i+2];
-      auto e1 = b.position-a.position, e2 = c.position-a.position;
-      auto d1 = b.texCoord - a.texCoord, d2 = c.texCoord - a.texCoord;
-      float determinant = d1.x*d2.y-d1.y*d2.x;
-      glm::vec3 tangent(0), bitangent(0);
-      if (std::abs(determinant) > 1e-10f) {
-        tangent = (e1*d2.y-e2*d1.y)/determinant;
-        bitangent = (e2*d1.x-e1*d2.x)/determinant;
-      }
-      for (size_t j=0;j<3;++j) {
-        auto& v=vertices[i+j];
-        if (glm::length(glm::vec3(v.tangent)) > 1e-6f && std::abs(v.tangent.w)>0) continue;
-        auto n=glm::normalize(v.normal);
-        auto t=tangent-n*glm::dot(n,tangent);
-        if (glm::length(t)<1e-6f)
-          t=glm::cross(std::abs(n.z)<.9f ? glm::vec3(0,0,1) : glm::vec3(0,1,0),n);
-        t=glm::normalize(t);
-        v.tangent=glm::vec4(t,glm::dot(glm::cross(n,t),bitangent)<0 ? -1 : 1);
-      }
-    }
-    out->corners = std::move(vertices);
-    out->center = (lo + hi) * .5f;
-    out->extents = (hi - lo) * .5f;
-    entry = out;
-    stats["surfaceVertexUploads"]++;
-    return out;
+    return {source, uvNames, hash};
   }
   void PreparePasses(VkFormat color, VkFormat depth) {
     if (geometryPass && color == outputFormat && depth == depthFormat) return;
@@ -623,96 +599,59 @@ struct Renderer::Impl {
         .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
     });
   }
-  void BuildBindlessBatches() {
+  void BuildBindlessBatches(const std::vector<std::shared_ptr<Group>>& nextGroups) {
+    auto planStart = Clock::now();
     auto next = std::make_shared<BindlessBatches>();
     const auto& limits = context->physicalDevice().properties().properties.limits;
     const size_t maxVertices = limits.maxStorageBufferRange / sizeof(Vertex);
     const size_t maxDraws =
         std::min({size_t(limits.maxDrawIndirectCount),
                   size_t(limits.maxComputeWorkGroupCount[0]) * 256,
-                  limits.maxStorageBufferRange / sizeof(MaterialRecord)});
-    constexpr std::array<int, 4> textureSlots{0, 1, 3, 4};
-    BindlessBatch batch;
-    std::vector<Vertex> vertices;
-    std::vector<uint32_t> indices;
-    std::vector<MaterialRecord> materials;
-    std::vector<glm::ivec2> ids;
-    std::map<VkImageView, int32_t> textureIndices;
-    constexpr auto storage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-    auto flush = [&] {
-      if (batch.commands.empty()) return;
-      if (batch.textures.empty()) batch.textures.push_back(defaultImage);
-      if (materials.empty()) materials.emplace_back();
-      batch.buffers = {
-          UploadBuffer(vertices.data(), vertices.size() * sizeof(vertices[0]), storage),
-          UploadBuffer(indices.data(), indices.size() * sizeof(indices[0]),
-                       storage | VK_BUFFER_USAGE_INDEX_BUFFER_BIT),
-          UploadBuffer(batch.commands.data(), batch.commands.size() * sizeof(DrawRecord), storage),
-          UploadBuffer(materials.data(), materials.size() * sizeof(materials[0]), storage),
-      };
-      batch.pickingIds = UploadBuffer(ids.data(), ids.size() * sizeof(ids[0]), storage);
-      next->push_back(std::move(batch));
-      batch = {};
-      vertices.clear();
-      indices.clear();
-      materials.clear();
-      ids.clear();
-      textureIndices.clear();
-    };
-    for (size_t groupIndex = 0; groupIndex < groups.size(); ++groupIndex) {
-      const auto& group = *groups[groupIndex];
-      auto linear = glm::mat3(group.transform);
-      auto normalMatrix = glm::inverseTranspose(linear);
-      float handedness = glm::determinant(linear) < 0 ? -1.f : 1.f;
-      const auto& corners = group.geometry->corners;
-      size_t start = 0;
-      while (start < corners.size()) {
-        std::set<VkImageView> newTextures;
-        for (int slot : textureSlots)
-          if (const auto& image = group.textures[slot]; image.texture &&
-              !textureIndices.contains(image.texture->vkImageView()))
-            newTextures.insert(image.texture->vkImageView());
-        if (batch.commands.size() == maxDraws || maxVertices - vertices.size() < 3 ||
-            textureIndices.size() + newTextures.size() > textureCapacity)
-          flush();
-
-        std::array<int32_t, 4> mapIndices{-1, -1, -1, -1};
-        for (size_t i = 0; i < textureSlots.size(); ++i) {
-          const auto& image = group.textures[textureSlots[i]];
-          if (!image.texture) continue;
-          auto [it, inserted] = textureIndices.try_emplace(image.texture->vkImageView(),
-                                                           batch.textures.size());
-          if (inserted) batch.textures.push_back(image);
-          mapIndices[i] = it->second;
-        }
-        int32_t materialIndex = -1;
-        if (group.materialSupported) {
-          materialIndex = static_cast<int32_t>(materials.size());
-          materials.push_back({mapIndices[0], 0, mapIndices[1], 0, mapIndices[2], 0,
-                               mapIndices[3], 0, group.metallic, group.roughness});
-        }
-        size_t count = std::min(corners.size() - start,
-                                (maxVertices - vertices.size()) / 3 * 3);
-        VkDrawIndexedIndirectCommand command{static_cast<uint32_t>(count), 1,
-                                            static_cast<uint32_t>(indices.size()), 0, 0};
-        batch.commands.push_back({command, static_cast<uint32_t>(ids.size()), materialIndex});
-        ids.emplace_back(group.primId, group.instanceId);
-        batch.groups.push_back(groupIndex);
-        // The example has one model matrix and exports its input position to
-        // lighting. Supply world-space vertices and leave that matrix identity.
-        for (size_t i = start; i < start + count; ++i) {
-          const auto& corner = corners[i];
-          indices.push_back(static_cast<uint32_t>(vertices.size()));
-          vertices.push_back({glm::vec3(group.transform * glm::vec4(corner.position, 1)),
-                              normalMatrix * corner.normal,
-                              glm::vec4(linear * glm::vec3(corner.tangent),
-                                        corner.tangent.w * handedness),
-                              corner.texCoord, corner.texCoord1, materialIndex, 0});
-        }
-        start += count;
-      }
+                  limits.maxStorageBufferRange / sizeof(Material)});
+    constexpr std::array<int, 4> slots{0, 1, 3, 4};
+    std::vector<detail::BatchSource> sources;
+    sources.reserve(nextGroups.size());
+    for (const auto& group : nextGroups) {
+      auto& source = sources.emplace_back();
+      source.corners = group->geometry->corners;
+      source.transform = group->transform;
+      source.linear = glm::mat3(group->transform);
+      source.normalMatrix = glm::inverseTranspose(source.linear);
+      source.handedness = glm::determinant(source.linear) < 0 ? -1.f : 1.f;
+      source.ids = {group->primId, group->instanceId};
+      source.supported = group->materialSupported;
+      source.metallic = group->metallic;
+      source.roughness = group->roughness;
+      for (size_t i = 0; i < slots.size(); ++i)
+        if (const auto& texture = group->textures[slots[i]].texture)
+          source.views[i] = texture->vkImageView();
     }
-    flush();
+    detail::PlanSurfaceBatches(sources, maxVertices, maxDraws, textureCapacity,
+        [&](detail::SurfaceBatchPlan& plan) {
+      stats["batchPlanMs"] += Ms(planStart);
+      const auto fillStart = Clock::now();
+      auto data = detail::FillSurfaceBatch(sources, plan, workers);
+      stats["batchFillMs"] += Ms(fillStart);
+      constexpr auto storage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+      BindlessBatch batch;
+      for (auto [group, slot] : plan.textures)
+        batch.textures.push_back(nextGroups[group]->textures[slots[slot]]);
+      if (batch.textures.empty()) batch.textures.push_back(defaultImage);
+      batch.commands = std::move(plan.commands);
+      batch.groups = std::move(plan.groups);
+      batch.buffers = {
+          UploadBuffer(data.vertices.get(), plan.count * sizeof(Vertex), storage),
+          UploadBuffer(data.indices.get(), plan.count * sizeof(uint32_t),
+                       storage | VK_BUFFER_USAGE_INDEX_BUFFER_BIT),
+          UploadBuffer(batch.commands.data(),
+                       batch.commands.size() * sizeof(IndirectDrawAndMeshData), storage),
+          UploadBuffer(plan.materials.data(), plan.materials.size() * sizeof(Material),
+                       storage),
+      };
+      batch.pickingIds = UploadBuffer(plan.ids.data(), plan.ids.size() * sizeof(glm::ivec2), storage);
+      next->push_back(std::move(batch));
+      planStart = Clock::now();
+    });
     FlushCopies();
     stats["bindlessBatches"] = next->size();
     batches = std::move(next);
@@ -769,7 +708,7 @@ struct Renderer::Impl {
           Pipeline::bufferDescriptorWrite(sets[3], 1, storageBuffer, std::span(&ids, 1))};
       pass.updateDescriptorSets(writes);
 
-      const size_t commandBytes = batch.commands.size() * sizeof(DrawRecord);
+      const size_t commandBytes = batch.commands.size() * sizeof(IndirectDrawAndMeshData);
       draw.commands = context->createPersistentBuffer(commandBytes, storage | indirect);
       draw.bounds = context->createPersistentBuffer(batch.commands.size() * sizeof(Bounds), storage);
       draw.culled = context->createBuffer(commandBytes, storage | indirect,
@@ -932,13 +871,14 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
       r.subsetVersion == input.subsetVersion)
     return;
   r.Prefetch(input, images);
-  for (auto it = r.meshes.begin(); it != r.meshes.end();)
-    if (!input.meshes.contains(it->first))
-      it = r.meshes.erase(it);
-    else
-      ++it;
+  std::map<Impl::GeometryKey, Impl::GeometryRequest> misses;
+  std::map<std::string, Impl::MeshEntry> updates;
+  std::vector<std::shared_ptr<Group>> groups;
+  size_t changedGroups = 0, missingCorners = 0;
   for (const auto& [key, mesh] : input.meshes) {
-    auto& old = r.meshes[key];
+    const Impl::MeshEntry empty;
+    const auto cachedMesh = r.meshes.find(key);
+    const auto& old = cachedMesh == r.meshes.end() ? empty : cachedMesh->second;
     std::map<std::string, uint64_t> dependencies;
     const auto source = mesh.source.empty() ? key : mesh.source;
     for (const auto& [path, subset] : input.subsets)
@@ -947,11 +887,17 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
         dependencies[path] = subset.revision;
     bool rebuild = old.geometry != mesh.geometry || old.dependencies != dependencies ||
                    old.material != mesh.material;
-    if (!rebuild && old.revision == mesh.revision &&
-        r.materialVersion == input.materialVersion)
+    if (cachedMesh != r.meshes.end() && !rebuild && old.revision == mesh.revision &&
+        r.materialVersion == input.materialVersion) {
+      groups.insert(groups.end(), old.groups.begin(), old.groups.end());
       continue;
+    }
     std::map<std::string, std::vector<uint32_t>> corners;
-    if (mesh.geometry) {
+    if (mesh.geometry && dependencies.empty() && !mesh.geometry->indices.empty()) {
+      auto& all = corners[mesh.material];
+      all.resize(mesh.geometry->indices.size());
+      std::iota(all.begin(), all.end(), 0u);
+    } else if (mesh.geometry) {
       std::map<int, std::string> bindings;
       for (const auto& [path, rev] : dependencies) {
         const auto& sub = input.subsets.at(path);
@@ -986,7 +932,21 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
       group->material = materialKey;
       group->materialRevision = material.revision;
       group->materialSupported = material.supported;
-      group->geometry = r.BuildGeometry(mesh, material, list);
+      std::array uvNames{material.textures[0].uvName, material.textures[1].uvName};
+      auto geometryKey = Impl::CacheKey(mesh.geometry.get(), uvNames, list);
+      if (auto hit = r.geometries.find(geometryKey); hit != r.geometries.end())
+        group->geometry = hit->second.lock();
+      if (!group->geometry) {
+        auto [it, inserted] = misses.try_emplace(std::move(geometryKey));
+        auto& request = it->second;
+        if (inserted) {
+          missingCorners += list.size();
+          request.source = mesh.geometry;
+          request.uvNames = std::move(uvNames);
+          request.corners = std::move(list);
+        }
+        request.consumers.push_back(group.get());
+      }
       group->transform = mesh.transform;
       group->selected = mesh.selected;
       group->visible = mesh.visible;
@@ -998,33 +958,50 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
         if (const auto& texture = material.textures[s]; !texture.file.empty())
           group->textures[s] = r.Texture(texture, s, images);
       next.push_back(group);
-      r.stats["surfaceParameterUploads"]++;
-      r.stats["bindingUpdates"]++;
+      ++changedGroups;
     }
-    old.geometry = mesh.geometry;
-    old.dependencies = dependencies;
-    old.material = mesh.material;
-    old.revision = mesh.revision;
-    old.groups = std::move(next);
+    groups.insert(groups.end(), next.begin(), next.end());
+    updates.emplace(key, Impl::MeshEntry{mesh.geometry, mesh.material, mesh.revision,
+                                         std::move(dependencies), std::move(next)});
   }
-  r.FlushCopies();
-  for (auto it = r.geometries.begin(); it != r.geometries.end();)
-    if (it->second.expired())
-      it = r.geometries.erase(it);
-    else
-      ++it;
-  auto previousGroups = std::move(r.groups);
-  r.groups.clear();
-  for (const auto& [key, mesh] : r.meshes)
-    for (const auto& g : mesh.groups) r.groups.push_back(g);
-  std::stable_sort(r.groups.begin(), r.groups.end(), [](const auto& a, const auto& b) {
+  if (!misses.empty()) {
+    const auto prepareStart = Clock::now();
+    std::vector<Impl::GeometryRequest*> jobs;
+    jobs.reserve(misses.size());
+    for (auto& [key, request] : misses) jobs.push_back(&request);
+    r.workers.Run(jobs.size(), missingCorners, [&](size_t i) {
+      auto& job = *jobs[i];
+      job.result = detail::BuildGeometry(job.source, job.uvNames, job.corners);
+      std::vector<uint32_t>().swap(job.corners);
+    });
+    r.stats["geometryPrepareMs"] += Ms(prepareStart);
+    for (auto& [key, request] : misses)
+      for (auto* group : request.consumers) group->geometry = request.result;
+  }
+  std::stable_sort(groups.begin(), groups.end(), [](const auto& a, const auto& b) {
     return a->material < b->material;
   });
-  if (!r.batches || previousGroups != r.groups) {
-    if (!r.groups.empty() && !r.defaultImage.texture)
+  if (!r.batches || groups != r.groups) {
+    if (!groups.empty() && !r.defaultImage.texture)
       r.defaultImage = r.Texture({}, 0, images);
-    r.BuildBindlessBatches();
+    try {
+      r.BuildBindlessBatches(groups);
+    } catch (...) {
+      r.pendingCopies.clear();
+      r.pendingBytes = 0;
+      throw;
+    }
   }
+  r.groups = std::move(groups);
+  std::erase_if(r.meshes, [&](const auto& item) {
+    return !input.meshes.contains(item.first) || updates.contains(item.first);
+  });
+  r.meshes.merge(updates);
+  std::erase_if(r.geometries, [](const auto& item) { return item.second.expired(); });
+  for (const auto& [key, request] : misses) r.geometries[key] = request.result;
+  r.stats["surfaceVertexUploads"] += misses.size();
+  r.stats["surfaceParameterUploads"] += changedGroups;
+  r.stats["bindingUpdates"] += changedGroups;
   r.scene = input;
   r.meshVersion = input.meshVersion;
   r.materialVersion = input.materialVersion;
@@ -1158,7 +1135,7 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
       bindless->frustum->copyDataToBuffer(&frustum, sizeof(frustum));
       bindless->frustum->upload();
     }
-    std::vector<DrawRecord> commands;
+    std::vector<IndirectDrawAndMeshData> commands;
     std::vector<Bounds> boxes;
     for (size_t i = 0; i < r.batches->size(); ++i) {
       const auto& batch = (*r.batches)[i];
@@ -1169,7 +1146,8 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
         commands[j].command.instanceCount =
             group.visible && request.visibleMeshes.contains(group.object) ? 1 : 0;
       }
-      gpu.commands->copyDataToBuffer(commands.data(), commands.size() * sizeof(DrawRecord));
+      gpu.commands->copyDataToBuffer(commands.data(),
+                                     commands.size() * sizeof(IndirectDrawAndMeshData));
       gpu.commands->upload();
       if (!request.enableCulling) continue;
 
@@ -1206,10 +1184,10 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
       if (useCulled)
         v.vkCmdDrawIndexedIndirectCount(cmd, gpu.culled->vkBuffer(), 0,
                                        gpu.drawCount->vkBuffer(), 0, drawCount,
-                                       sizeof(DrawRecord));
+                                       sizeof(IndirectDrawAndMeshData));
       else
         v.vkCmdDrawIndexedIndirect(cmd, gpu.commands->vkBuffer(), 0, drawCount,
-                                   sizeof(DrawRecord));
+                                   sizeof(IndirectDrawAndMeshData));
     }
   };
   stamp(2);
@@ -1388,9 +1366,9 @@ std::vector<PickHit> Renderer::Pick(const glm::vec3& origin, const glm::vec3& di
     if (!m.visible || !m.geometry || !visible.contains(key)) continue;
     const auto& g = *m.geometry;
     for (size_t i = 0; i + 2 < g.indices.size(); i += 3) {
-      glm::vec3 a = m.transform * glm::vec4(g.points[g.indices[i]], 1),
-                b = m.transform * glm::vec4(g.points[g.indices[i + 1]], 1),
-                c = m.transform * glm::vec4(g.points[g.indices[i + 2]], 1);
+      glm::vec3 a = m.transform * glm::vec4(g.point(g.indices[i]), 1),
+                b = m.transform * glm::vec4(g.point(g.indices[i + 1]), 1),
+                c = m.transform * glm::vec4(g.point(g.indices[i + 2]), 1);
       auto e1 = b - a, e2 = c - a, p = glm::cross(direction, e2);
       float det = glm::dot(e1, p), distance = -1;
       if (std::abs(det) > 1e-8f) {

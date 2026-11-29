@@ -49,9 +49,9 @@ class Texture final {
   VkDeviceSize vkDeviceSize() const { return _deviceSize; }
 
   void uploadAndGenMips(VkCommandBuffer cmdBuffer, const Buffer* stagingBuffer,
-                        void* data);
+                        const void* data);
 
-  void uploadOnly(VkCommandBuffer cmdBuffer, const Buffer* stagingBuffer, void* data,
+  void uploadOnly(VkCommandBuffer cmdBuffer, const Buffer* stagingBuffer, const void* data,
                   uint32_t layer = 0);
 
   void addReleaseBarrier(VkCommandBuffer cmdBuffer, uint32_t srcQueueFamIdx,

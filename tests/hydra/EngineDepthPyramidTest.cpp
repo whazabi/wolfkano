@@ -5,7 +5,7 @@
 #include "core/Buffer.h"
 #include "core/Texture.h"
 #include "engine/HierarchicalDepthBufferPass.h"
-#include "engine/RenderScene.h"
+#include "engine/Renderer.h"
 
 int main(int argc, char**) {
   auto context = std::make_shared<whzcore::Context>(

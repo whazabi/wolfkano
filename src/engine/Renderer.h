@@ -1,5 +1,19 @@
 #pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <glm/glm.hpp>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
 #include "RenderScene.h"
+#include "TextureLoading.h"
+#include "core/Context.h"
 
 namespace whzengine {
 struct RendererCreateInfo {
@@ -8,16 +22,60 @@ struct RendererCreateInfo {
   uint32_t frameSlots = 2;
   // Called only by Sync on the host thread; returns after completion.
   std::function<void(const std::function<void(VkCommandBuffer)>&)> submitImmediate;
+  // Includes the calling thread. One runs inline.
+  size_t geometryWorkers = 1;
+  // Optional synchronous buffer-copy submission for hosts tracking upload waits.
+  decltype(submitImmediate) submitBufferCopies;
 };
+
+struct ExternalImageDesc {
+  VkImage image = VK_NULL_HANDLE;
+  VkImageView view = VK_NULL_HANDLE;
+  VkFormat format = VK_FORMAT_UNDEFINED;
+  VkExtent2D extent{};
+  VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+};
+struct FrameRequest {
+  std::array<ExternalImageDesc, 4> outputs;  // color, depth, prim ID, instance ID
+  glm::mat4 view{1}, projection{1};
+  // An explicit previous view overrides engine history (e.g. offline frame evaluation).
+  glm::mat4 previousView{1};
+  bool hasPreviousView = false;
+  std::string cameraId, primaryLightId;
+  glm::vec3 camera{0};
+  glm::vec4 clearColor{0};
+  float clearDepth = 1;
+  int clearPrimId = -1, clearInstanceId = -1;
+  bool enableCulling = true, enableSSAO = false, enableShadows = false;
+  bool enableCameraLight = true;
+  // Convert scene distances to the lighting model's meter convention.
+  // The native example uses millimeter coordinates; Hydra supplies its own scale.
+  float lightDistanceScale = .001f;
+  // Host-specific filtering is resolved before recording; no geometry changes.
+  std::set<std::string> visibleMeshes, visibleCurves;
+};
+struct PickHit {
+  std::string object;
+  int primId = 0, instanceId = -1, elementIndex = -1;
+  glm::vec3 position{0}, normal{0};
+  float distance = 0;
+};
+
 struct FrameResult {
   std::array<VkImageLayout, 4> layouts;
   std::shared_ptr<void> lifetime;
 };
+
+// Native host handoff, also used by the standalone example and engine tests.
+void TransitionExternalImage(whzcore::Context& context, VkCommandBuffer command,
+                             const ExternalImageDesc& image, VkImageLayout next);
+
 class Renderer {
  public:
   explicit Renderer(RendererCreateInfo info);
   ~Renderer();
-  // Host thread only. Revisions govern incremental updates; image decoding may
+  // Host thread only. Revisions govern incremental updates. Mesh preparation
+  // can use geometryWorkers concurrent threads and image decoding may
   // invoke the provider on workers. submitImmediate must finish before returning.
   void Sync(const RenderScene& scene, const ImageProvider& images);
   // The caller owns command recording/submission and borrowed output images.

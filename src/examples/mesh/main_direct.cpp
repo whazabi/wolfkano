@@ -1,13 +1,13 @@
 #include <string>
 #include <vector>
 
+#include "MeshUpload.h"
 #include "core/Context.h"
 #include "core/FrameBuffer.h"
 #include "core/RenderPass.h"
 #include "core/Texture.h"
 #include "engine/Camera.h"
 #include "engine/GLFWUtils.h"
-#include "engine/GLTFLoader.h"
 #include "engine/RingBuffer.h"
 
 GLFWwindow* window = nullptr;
@@ -71,8 +71,6 @@ int main(int argc, char** argv) {
 
   whzengine::RingBuffer camBuffer(framesInFlight, context, sizeof(UniformTransforms));
 
-  uint32_t numMeshes = 0;
-
   const auto cmdBuffer = cmdMgr.getCmdBufferToBegin();
 
   samplers.emplace_back(context.createSampler(
@@ -83,11 +81,13 @@ int main(int argc, char** argv) {
   whzengine::GLTFLoader gltfLoader;
   const auto exePath = utils::getExecutablePath();
   const auto modelDir = exePath.parent_path() / "resources/models/";
-  auto scene = gltfLoader.load((modelDir / "Bistro.glb").string());
-  std::cout << "Loaded GLTF model" << (modelDir / "Bistro.glb").string() << std::endl;
-  gltfLoader.convertModel2SingleBufferOptimized(context, cmdMgr, cmdBuffer, *scene.get(),
-                                                buffers, textures, samplers);
-  numMeshes = scene->meshes.size();
+  {
+    auto asset = gltfLoader.loadForRendering((modelDir / "Bistro.glb").string());
+    if (!asset) return 1;
+    const whzexample::MeshUpload meshUpload(asset->scene);
+    meshUpload.UploadOptimized(context, cmdMgr, cmdBuffer, buffers);
+    whzexample::UploadTextures(*asset, context, cmdMgr, cmdBuffer, textures);
+  }
   cmdMgr.endCmdBuffer(cmdBuffer);
   VkPipelineStageFlags flags = VK_PIPELINE_STAGE_TRANSFER_BIT;
   const auto submitInfo =

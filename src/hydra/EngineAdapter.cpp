@@ -3,6 +3,7 @@
 #include <pxr/base/arch/symbols.h>
 #include <pxr/base/gf/half.h>
 #include <pxr/base/tf/diagnostic.h>
+#include <pxr/base/tf/envSetting.h>
 #include <pxr/base/tf/pyLock.h>
 #include <pxr/base/work/threadLimits.h>
 #include <pxr/imaging/hio/image.h>
@@ -20,6 +21,8 @@
 #include "core/Texture.h"
 
 PXR_NAMESPACE_OPEN_SCOPE
+TF_DEFINE_ENV_SETTING(HD_WOLFI_GEOMETRY_WORKERS, 0,
+                      "Geometry sync concurrency including the renderer thread (0 = automatic)");
 namespace {
 float Linear(float x) {
   return x <= .04045f ? x / 12.92f : std::pow((x + .055f) / 1.055f, 2.4f);
@@ -160,15 +163,26 @@ HdWolfiEngineAdapter::HdWolfiEngineAdapter() {
       _context->graphicsQueueFamily(), _context->graphicsQueue());
   whzengine::RendererCreateInfo info;
   info.context = _context;
+  const size_t hostLimit = std::max<size_t>(1, WorkGetConcurrencyLimit());
+  const int requested = TfGetEnvSetting(HD_WOLFI_GEOMETRY_WORKERS);
+  info.geometryWorkers = std::min<size_t>(hostLimit, requested > 0 ? requested : 8);
   info.shaderDirectory = ShaderDirectory();
   info.submitImmediate = [this](const auto& record) { SubmitImmediate(record); };
+  info.submitBufferCopies = [this](const auto& record) { SubmitImmediate(record, true); };
   _engine = std::make_unique<whzengine::Renderer>(std::move(info));
 }
 HdWolfiEngineAdapter::~HdWolfiEngineAdapter() {
   _context->vk().vkQueueWaitIdle(_context->graphicsQueue());
 }
 void HdWolfiEngineAdapter::SubmitImmediate(
-    const std::function<void(VkCommandBuffer)>& record) {
+    const std::function<void(VkCommandBuffer)>& record, bool bufferCopy) {
+  using Clock = std::chrono::steady_clock;
+  using Milliseconds = std::chrono::duration<double, std::milli>;
+  if (bufferCopy && _commands->hasPendingCommands()) {
+    const auto start = Clock::now();
+    _commands->waitForCompletion();
+    _bufferSlotWaitMs += Milliseconds(Clock::now() - start).count();
+  }
   auto cmd = _commands->startRecordCommands();
   record(cmd);
   _commands->endRecordCommands(cmd);
@@ -176,7 +190,9 @@ void HdWolfiEngineAdapter::SubmitImmediate(
   submit.commandBufferCount = 1;
   submit.pCommandBuffers = &cmd;
   _commands->submit(&submit);
+  const auto start = Clock::now();
   _commands->waitForCompletion();
+  if (bufferCopy) _bufferFenceWaitMs += Milliseconds(Clock::now() - start).count();
 }
 namespace {
 void Transition(const whzcore::Context& context, VkCommandBuffer cmd,
@@ -501,6 +517,8 @@ std::vector<whzengine::PickHit> HdWolfiEngineAdapter::Pick(
   return _engine->Pick(o, d, visible, region);
 }
 void HdWolfiEngineAdapter::GetStats(VtDictionary* output) const {
+  (*output)["wolfiBufferSlotWaitMs"] = VtValue(_bufferSlotWaitMs);
+  (*output)["wolfiBufferFenceWaitMs"] = VtValue(_bufferFenceWaitMs);
   (*output)["wolfiPresentationWaits"] = VtValue(_presentationWaits);
   (*output)["wolfiRenderSlotWaits"] = VtValue(_renderWaits);
   (*output)["wolfiSharedImageImports"] = VtValue(_sharedImageImports);

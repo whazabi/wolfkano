@@ -129,6 +129,24 @@ presenting one frame to two framebuffers, and repeated destruction and
 recreation of the GL context. See the
 [acceptance record](VALIDATION-2608.md#owned-vulkan-presentation-acceptance--2026-11-26).
 
+## Geometry synchronization
+
+HdWolfi uses up to eight CPU threads, including the render thread, to prepare
+uncached geometry and fill bindless batches. Set `HD_WOLFI_GEOMETRY_WORKERS` to
+a positive integer before starting the host to override the default. The OpenUSD
+work concurrency limit caps the effective count. A value of one runs inline.
+Texture decoding has its own concurrency setting.
+
+`GetRenderStats()` reports the configured count as `wolfiGeometryWorkers`.
+`wolfiBatchPlanMs`, `wolfiBatchFillMs`, `wolfiGeometryPrepareMs`, and
+`wolfiBufferStagingMs` accumulate wall time over the renderer's lifetime.
+`wolfiBufferCopySubmitMs` includes recording, submission, and completion.
+`wolfiBufferSlotWaitMs` and `wolfiBufferFenceWaitMs` isolate the waits for
+a reusable command slot and for the submitted copies, respectively.
+`wolfiBufferCopyBytes` and `wolfiBufferCopyFlushes` count geometry buffer
+transfers. Use counter differences to measure a single scene edit. See the
+[Koenigsegg measurements](../../tests/hydra/resources/resource-sync-performance-2026-11-27.md).
+
 ## Materials and lights
 
 The native prim factory handles `material`, `geomSubset`, `distantLight`,

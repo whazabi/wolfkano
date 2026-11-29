@@ -12,7 +12,6 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
     whazabi_core
     PRIVATE
     fastgltf::fastgltf 
-    meshoptimizer::meshoptimizer
     glfw
     imgui::imgui
 )

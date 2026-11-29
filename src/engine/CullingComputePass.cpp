@@ -8,7 +8,7 @@
 namespace whzengine {
 
 void CullingComputePass::init(whzcore::Context* context, Camera* camera,
-                              const Model& model,
+                              std::vector<MeshBBoxBuffer> bounds,
                               std::shared_ptr<whzcore::Buffer> inputIndirectBuffer,
                               const std::string& shaderDirectory) {
   initPipeline(*context, shaderDirectory);
@@ -18,11 +18,7 @@ void CullingComputePass::init(whzcore::Context* context, Camera* camera,
   _camFrustumBuffer =
       std::make_shared<RingBuffer>(frameCount, *_context, sizeof(ViewBuffer));
 
-  _meshesBBoxData.clear();
-  _meshesBBoxData.reserve(model.meshes.size());
-  for (const auto& mesh : model.meshes) {
-    _meshesBBoxData.push_back({glm::vec4(mesh.center, 1), glm::vec4(mesh.extents, 1)});
-  }
+  _meshesBBoxData = std::move(bounds);
 
   _meshBBoxBuffer = _context->createBuffer(
       sizeof(MeshBBoxBuffer) * _meshesBBoxData.size(),

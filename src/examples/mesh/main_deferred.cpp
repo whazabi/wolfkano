@@ -15,7 +15,6 @@
 #include "engine/GLTFLoader.h"
 #include "engine/Light.h"
 #include "engine/LightingPass.h"
-#include "engine/RenderModel.h"
 #include "engine/Renderer.h"
 #include "engine/RingBuffer.h"
 #include "engine/SSAOPass.h"
@@ -97,12 +96,13 @@ int main(int argc, char** argv) {
   };
   whzengine::Renderer renderer(info);
   whzengine::GLTFLoader loader;
-  auto model = loader.load(argc > 1 ? argv[1]
-                                    : (utils::getExecutablePath().parent_path() /
-                                       "resources/models/Bistro.glb")
-                                          .string());
+  auto model = loader.loadForRendering(
+      argc > 1 ? argv[1]
+               : (utils::getExecutablePath().parent_path() / "resources/models/Bistro.glb")
+                     .string());
   if (!model) return 1;
-  auto scene = whzengine::MakeRenderScene(model);
+  auto& scene = model->scene;
+  const auto& images = model->images;
   whzengine::RenderLight sun;
   sun.type = whzengine::RenderLight::Spot;
   sun.transform = glm::inverse(light.cam.viewMatrix());
@@ -110,7 +110,7 @@ int main(int argc, char** argv) {
   sun.color = glm::vec3(light.color);
   sun.ambientColor = glm::vec3(light.ambientColor);
   scene.lights["main"] = sun;
-  renderer.Sync(scene, whzengine::MakeImageProvider(model));
+  renderer.Sync(scene, images);
   std::array<std::shared_ptr<whzcore::Texture>, 3> attachments;
   for (int i = 0; i < 3; ++i)
     attachments[i] = context->createTexture(
@@ -132,7 +132,7 @@ int main(int argc, char** argv) {
       source.ambientColor = glm::vec3(light.ambientColor);
       ++scene.lightingVersion;
       ++scene.sceneVersion;
-      renderer.Sync(scene, whzengine::MakeImageProvider(model));
+      renderer.Sync(scene, images);
       light.cam.setNotDirty();
     }
     cmdMgr.waitForCompletion();

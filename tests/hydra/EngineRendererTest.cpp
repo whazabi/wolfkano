@@ -1,10 +1,10 @@
+#include <atomic>
 #include <cstring>
 #include <glm/gtc/matrix_transform.hpp>
 #include <iostream>
 #include <string_view>
 
 #include "core/Texture.h"
-#include "engine/RenderModel.h"
 #include "engine/Renderer.h"
 
 using namespace whzengine;
@@ -60,19 +60,31 @@ int main(int argc, char** argv) {
     queue.waitForCompletion();
   };
   RendererCreateInfo info{context, ENGINE_TEST_SHADERS, 2, submit};
+  bool rejectCopies = false;
+  info.submitBufferCopies = [&](const auto& record) {
+    if (rejectCopies) throw std::runtime_error("injected copy failure");
+    submit(record);
+  };
   auto renderer = std::make_unique<Renderer>(info);
-  auto model = std::make_shared<Model>();
-  Mesh mesh;
-  for (auto position : std::vector<glm::vec3>{
-           {-.8f, -.8f, .5f}, {.8f, -.8f, .5f}, {.8f, .8f, .5f}, {-.8f, .8f, .5f}}) {
-    Vertex v;
-    v.position = position;
-    v.normal = {0, 0, 1};
-    mesh.vertices.push_back(v);
-  }
-  mesh.indices = {0, 1, 2, 0, 2, 3};
-  model->meshes.push_back(mesh);
-  auto scene = MakeRenderScene(model);
+  auto makeScene = [] {
+    std::vector<Vertex> vertices;
+    for (auto position : std::array<glm::vec3, 4>{
+             {{-.8f, -.8f, .5f}, {.8f, -.8f, .5f}, {.8f, .8f, .5f}, {-.8f, .8f, .5f}}}) {
+      Vertex vertex{};
+      vertex.position = position;
+      vertex.normal = {0, 0, 1};
+      vertices.push_back(vertex);
+    }
+    RenderMesh mesh;
+    mesh.geometry = MakeRenderGeometry(std::move(vertices), {0, 1, 2, 0, 2, 3});
+    mesh.revision = 1;
+    mesh.primId = 1;
+    RenderScene scene;
+    scene.sceneVersion = scene.meshVersion = scene.materialVersion = scene.lightingVersion = 1;
+    scene.meshes.emplace("0", std::move(mesh));
+    return scene;
+  };
+  auto scene = makeScene();
   scene.meshes.at("0").displayColor = {.1f, .2f, 1};
   // Ambient-only illumination makes the reference gray fallback measurable,
   // independent of BRDF attenuation or the ignored display color.
@@ -263,7 +275,7 @@ int main(int argc, char** argv) {
   render(1);
   color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
   if (color[2] > 10) return 1;
-  auto edits = MakeRenderScene(model);
+  auto edits = makeScene();
   SurfaceMaterial a;
   a.supported = true;
   a.revision = 1;
@@ -276,8 +288,26 @@ int main(int argc, char** argv) {
   edits.meshes["second"] = second;
   ++edits.meshVersion;
   ++edits.materialVersion;
+  const auto beforeInstances = renderer->GetStats();
+  rejectCopies = true;
+  try {
+    renderer->Sync(edits, {});
+    throw std::logic_error("Expected the injected copy failure");
+  } catch (const std::runtime_error& error) {
+    if (std::string_view(error.what()) != "injected copy failure") throw;
+  }
+  rejectCopies = false;
+  if (!renderer->Pick({0, 0, 0}, {0, 0, 1}, {"0"}).empty())
+    throw std::runtime_error("Failed sync exposed an unpublished mesh");
   renderer->Sync(edits, {});
   auto beforeEdit = renderer->GetStats();
+  if (beforeEdit.at("surfaceVertexUploads") != beforeInstances.at("surfaceVertexUploads") + 1)
+    throw std::runtime_error("Shared instances should prepare one geometry");
+  ++edits.lightingVersion;
+  renderer->Sync(edits, {});
+  renderer->Sync(edits, {});
+  if (renderer->GetStats().at("batchFillMs") != beforeEdit.at("batchFillMs"))
+    throw std::runtime_error("Unchanged or light-only sync rebuilt batches");
   edits.materials["a"].roughness = .2f;
   ++edits.materials["a"].revision;
   ++edits.materialVersion;
@@ -344,11 +374,40 @@ int main(int argc, char** argv) {
     if (id != (output == 2 ? 2 : 27)) return 1;
   }
   frame.visibleMeshes = {"0"};
+  const auto beforeUv = renderer->GetStats().at("surfaceVertexUploads");
+  edits.materials["b"].textures[0].uvName = "secondary";
+  ++edits.materials["b"].revision;
+  ++edits.materialVersion;
+  renderer->Sync(edits, solidTextures);
+  if (renderer->GetStats().at("surfaceVertexUploads") != beforeUv + 1)
+    throw std::runtime_error("UV binding change reused incompatible geometry");
+
+  auto& linear = edits.materials["a"];
+  auto& srgb = edits.materials["b"];
+  linear.textures[0].file = srgb.textures[0].file = "shared-image";
+  linear.textures[0].srgb = false;
+  srgb.textures[0].srgb = true;
+  ++linear.revision;
+  ++srgb.revision;
+  ++edits.materialVersion;
+  const auto beforeSharedImage = renderer->GetStats().at("textureLoads");
+  std::atomic_uint decodes{0};
+  ImageProvider sharedImage;
+  sharedImage.concurrency = 3;
+  sharedImage.decodeByFile = true;
+  sharedImage.decode = [&](const TextureBinding& binding, int slot) {
+    ++decodes;
+    return solidTextures.decode(binding, slot);
+  };
+  renderer->Sync(edits, sharedImage);
+  if (decodes != 1 || renderer->GetStats().at("textureLoads") != beforeSharedImage + 2)
+    throw std::runtime_error("GPU texture variants did not share the decoded image");
+
   renderer.reset();
   // The completion token must retain every resource even if its renderer dies
   // before the command buffer is submitted (including samplers and query pools).
   auto transient = std::make_unique<Renderer>(info);
-  transient->Sync(MakeRenderScene(model), {});
+  transient->Sync(makeScene(), {});
   auto command = queue.getCmdBufferToBegin();
   auto pending = transient->Record(command, frame, 0);
   transient.reset();

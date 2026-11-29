@@ -129,7 +129,7 @@ VkImageView Texture::vkImageView(uint32_t mipLevel) {
 }
 
 void Texture::uploadAndGenMips(VkCommandBuffer cmdBuffer, const Buffer* stagingBuffer,
-                               void* data) {
+                               const void* data) {
   uploadOnly(cmdBuffer, stagingBuffer, data);
   _context.beginDebugUtilsLabel(cmdBuffer,
                                 "Transition to Shader_Read_Only & Generate mips",
@@ -143,7 +143,7 @@ void Texture::uploadAndGenMips(VkCommandBuffer cmdBuffer, const Buffer* stagingB
 }
 
 void Texture::uploadOnly(VkCommandBuffer cmdBuffer, const Buffer* stagingBuffer,
-                         void* data, uint32_t layer) {
+                         const void* data, uint32_t layer) {
   _context.beginDebugUtilsLabel(cmdBuffer, "Upload Image", {1.0f, 0.0f, 0.0f, 1.0f});
 
   stagingBuffer->copyDataToBuffer(

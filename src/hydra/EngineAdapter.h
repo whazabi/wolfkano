@@ -33,7 +33,8 @@ class HdWolfiEngineAdapter {
   void GetStats(VtDictionary* stats) const;
 
  private:
-  void SubmitImmediate(const std::function<void(VkCommandBuffer)>& record);
+  void SubmitImmediate(const std::function<void(VkCommandBuffer)>& record, bool bufferCopy = false);
+  double _bufferSlotWaitMs = 0, _bufferFenceWaitMs = 0;
   std::shared_ptr<whzcore::Context> _context;
   std::unique_ptr<whzengine::Renderer> _engine;
   whzengine::RenderScene _scene;

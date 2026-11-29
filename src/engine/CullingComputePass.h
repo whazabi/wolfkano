@@ -8,7 +8,6 @@
 #include "core/CommandQueueManager.h"
 #include "core/Context.h"
 #include "engine/Camera.h"
-#include "engine/Model.h"
 #include "engine/RingBuffer.h"
 
 namespace whzengine {
@@ -40,7 +39,7 @@ class CullingComputePass {
 
   CullingComputePass() = default;
 
-  void init(whzcore::Context* context, Camera* camera, const Model& model,
+  void init(whzcore::Context* context, Camera* camera, std::vector<MeshBBoxBuffer> bounds,
             std::shared_ptr<whzcore::Buffer> inputIndirectBuffer,
             const std::string& shaderDirectory);
 

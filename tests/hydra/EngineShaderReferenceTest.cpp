@@ -12,8 +12,8 @@
 #include "core/Texture.h"
 #include "engine/Camera.h"
 #include "engine/LightingPass.h"
-#include "engine/Model.h"
-#include "engine/RenderScene.h"
+#include "engine/MeshData.h"
+#include "engine/Renderer.h"
 #include "engine/SSAOPass.h"
 
 // Numerical fixtures use the original examples' equations and explicitly chosen

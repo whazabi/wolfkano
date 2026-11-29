@@ -20,6 +20,13 @@ foreach(target ${TARGET_NAMES})
         set_example_slang_runtime(${target})
 endforeach()
 
+add_library(whazabi_mesh_upload STATIC MeshUpload.cpp)
+target_link_libraries(whazabi_mesh_upload PUBLIC whazabi_engine
+    PRIVATE meshoptimizer::meshoptimizer)
+foreach(target Mesh MeshDirect MeshIndirect MeshGPUCull)
+        target_link_libraries(${target} PRIVATE whazabi_mesh_upload)
+endforeach()
+
 set(example_shader_dir "${CMAKE_CURRENT_SOURCE_DIR}/resources/shaders")
 set(engine_shader_dir "${CMAKE_SOURCE_DIR}/src/engine/shaders")
 

@@ -3,6 +3,8 @@ def testUsdviewInputFunction(appController):
     from pxr import Sdf, Gf, UsdGeom, UsdShade, UsdLux
     stage = appController._dataModel.stage
     view = appController._stageView
+    # Keep changing frame-time text out of reference images.
+    appController._dataModel.viewSettings.showHUD = False
     appController._dataModel.viewSettings.ambientLightOnly = False
     # Distant lights are excluded by the single positional-light contract.
     point = UsdLux.SphereLight.Define(stage, '/World/Point')

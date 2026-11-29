@@ -1,321 +1,100 @@
 #include "GLTFLoader.h"
 
-#include <meshoptimizer.h>
+// The X11 None macro can conflict with fastgltf enum members.
+#ifdef None
+#undef None
+#endif
+#include <fastgltf/core.hpp>
+#include <fastgltf/tools.hpp>
 
+#define STB_IMAGE_IMPLEMENTATION
+#include <stb_image.h>
+
+#include <chrono>
 #include <filesystem>
+#include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
-#include "Model.h"
-#include "core/Buffer.h"
-#include "core/Context.h"
-#include "core/Sampler.h"
-#include "core/Texture.h"
-#include "core/Utils.h"
-
 namespace whzengine {
-void GLTFLoader::convertModel2SingleBuffer(
-    const whzcore::Context& ctx, whzcore::CommandQueueManager& queueMgr,
-    VkCommandBuffer cmdBuffer, const Model& model,
-    std::vector<std::shared_ptr<whzcore::Buffer>>& buffers,
-    std::vector<std::shared_ptr<whzcore::Sampler>>& samplers) {
-  // Vertex Buffer
-  buffers.emplace_back(ctx.createBuffer(model.verticesSize,
-#if defined(VK_KHR_buffer_device_address)
-                                        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
-#endif
-                                            VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                                        VMA_MEMORY_USAGE_GPU_ONLY, "vertex"));
-
-  // Index buffer
-  buffers.emplace_back(ctx.createBuffer(
-      model.indicesSize,
-#if defined(VK_KHR_buffer_device_address)
-      VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
-#endif
-          VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-          VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
-      VMA_MEMORY_USAGE_GPU_ONLY, "index"));
-
-  uint32_t currentVertexStartingIndex = 0;
-  uint32_t currentIndexStartingIndex = 0;
-  uint32_t firstIndex = 0;
-  uint32_t firstInstance = 0;
-  std::vector<IndirectDrawAndMeshData> indirectDrawData;
-  indirectDrawData.reserve(model.meshes.size());
-  for (uint32_t meshId = 0; const auto& mesh : model.meshes) {
-    size_t verticesSize = sizeof(Vertex) * mesh.vertices.size();
-    ctx.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers[0].get(),
-                          reinterpret_cast<const void*>(mesh.vertices.data()),
-                          verticesSize, currentVertexStartingIndex);
-    currentVertexStartingIndex += verticesSize;
-
-    const auto indicesSize = sizeof(uint32_t) * mesh.indices.size();
-    ctx.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers[1].get(),
-                          reinterpret_cast<const void*>(mesh.indices.data()), indicesSize,
-                          currentIndexStartingIndex);
-    currentIndexStartingIndex += indicesSize;
-
-    indirectDrawData.emplace_back(IndirectDrawAndMeshData{
-        .command =
-            {
-                .indexCount = static_cast<uint32_t>(mesh.indices.size()),
-                .instanceCount = 1,
-                .firstIndex = firstIndex,
-                .vertexOffset = static_cast<int>(firstInstance),
-                .firstInstance = 0,
-            },
-        .meshIndex = static_cast<uint32_t>(meshId),
-        .materialIndex = static_cast<uint32_t>(mesh.material),
-    });
-
-    firstIndex += mesh.indices.size();
-    firstInstance += mesh.vertices.size();
-
-    ++meshId;
+namespace {
+std::optional<fastgltf::Asset> ReadAsset(const std::filesystem::path& path) {
+  auto file = fastgltf::MappedGltfFile::FromPath(path);
+  if (!file) {
+    std::cerr << "Failed to open glTF file " << path << ": "
+              << fastgltf::getErrorName(file.error()) << '\n';
+    return std::nullopt;
   }
-
-  // Material buffer
-  const auto materialSize = sizeof(Material) * model.materials.size();
-
-  buffers.emplace_back(ctx.createBuffer(materialSize,
-#if defined(VK_KHR_buffer_device_address)
-                                        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
-#endif
-                                            VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                                        VMA_MEMORY_USAGE_GPU_ONLY, "materials"));
-
-  ctx.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers[2].get(),
-                        reinterpret_cast<const void*>(model.materials.data()),
-                        materialSize);
-
-  // Indirect draw parameters buffer
-  const auto indirectBufferSize =
-      sizeof(IndirectDrawAndMeshData) * indirectDrawData.size();
-  buffers.emplace_back(ctx.createBuffer(indirectBufferSize,
-#if defined(VK_KHR_buffer_device_address)
-                                        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
-#endif
-                                            VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                                            VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
-                                        VMA_MEMORY_USAGE_GPU_ONLY, "indirect draw"));
-
-  ctx.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers[3].get(),
-                        reinterpret_cast<const void*>(indirectDrawData.data()),
-                        indirectBufferSize);
-}
-void GLTFLoader::convertModel2SingleBufferOptimized(
-    const whzcore::Context& context, whzcore::CommandQueueManager& queueMgr,
-    VkCommandBuffer cmdBuffer, const Model& model,
-    std::vector<std::shared_ptr<whzcore::Buffer>>& buffers,
-    std::vector<std::shared_ptr<whzcore::Texture>>& textures,
-    std::vector<std::shared_ptr<whzcore::Sampler>>& samplers) {
-  std::vector<std::pair<size_t, size_t>> indexOffsets;
-  indexOffsets.reserve(model.meshes.size());
-  std::vector<Vertex> vertexData;
-  for (auto& mesh : model.meshes) {
-    for (auto& index : mesh.indices) {
-      vertexData.emplace_back(mesh.vertices[index]);
-    }
-
-    const size_t newOffset =
-        indexOffsets.empty() ? 0 : indexOffsets.back().first + indexOffsets.back().second;
-    indexOffsets.push_back(std::make_pair(newOffset, mesh.indices.size()));
+  fastgltf::Parser parser;
+  auto asset = parser.loadGltf(file.get(), path.parent_path(),
+                               fastgltf::Options::LoadExternalBuffers);
+  if (!asset) {
+    std::cerr << "Failed to load glTF asset " << path << ": "
+              << fastgltf::getErrorName(asset.error()) << '\n';
+    return std::nullopt;
   }
-  const size_t indexCount = vertexData.size();
-  std::vector<uint32_t> remap(indexCount);
-  size_t vertexCount = meshopt_generateVertexRemap(
-      remap.data(), nullptr, indexCount, vertexData.data(), indexCount, sizeof(Vertex));
-
-  std::vector<Vertex> vertices;
-  vertices.resize(vertexCount);
-  std::vector<unsigned int> indices;
-  indices.resize(indexCount);
-  meshopt_remapIndexBuffer(indices.data(), nullptr, indexCount, &remap[0]);
-  meshopt_remapVertexBuffer(vertices.data(), vertexData.data(), indexCount,
-                            sizeof(Vertex), &remap[0]);
-  meshopt_optimizeVertexCache(indices.data(), indices.data(), indexCount, vertexCount);
-  meshopt_optimizeOverdraw(indices.data(), indices.data(), indexCount,
-                           &vertices[0].position.x, vertexCount, sizeof(Vertex), 1.05f);
-  meshopt_optimizeVertexFetch(vertices.data(), indices.data(), indexCount,
-                              vertices.data(), vertexCount, sizeof(Vertex));
-  // Vertex buffer
-  const auto verticesSize = sizeof(Vertex) * vertices.size();
-  buffers.emplace_back(context.createBuffer(verticesSize,
-#if defined(VK_KHR_buffer_device_address)
-                                            VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
-#endif
-                                                VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                                                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                                            VMA_MEMORY_USAGE_GPU_ONLY, "vertex"));
-
-  // Upload vertices
-  context.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers.back().get(),
-                            reinterpret_cast<const void*>(vertices.data()), verticesSize);
-
-  // Index buffer
-  const auto indicesSize = sizeof(uint32_t) * indices.size();
-  buffers.emplace_back(context.createBuffer(
-      indicesSize,
-#if defined(VK_KHR_buffer_device_address)
-      VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
-#endif
-          VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-          VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
-      VMA_MEMORY_USAGE_GPU_ONLY, "index"));
-
-  // Upload indices
-  context.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers.back().get(),
-                            reinterpret_cast<const void*>(indices.data()), indicesSize);
-
-  // Material buffer
-  const auto materialSize = sizeof(Material) * model.materials.size();
-  buffers.emplace_back(context.createBuffer(materialSize,
-#if defined(VK_KHR_buffer_device_address)
-                                            VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
-#endif
-                                                VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                                                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                                            VMA_MEMORY_USAGE_GPU_ONLY, "materials"));
-
-  // Upload materials
-  context.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers.back().get(),
-                            reinterpret_cast<const void*>(model.materials.data()),
-                            materialSize);
-
-  // Textures
-  for (size_t textureIndex = 0; const auto& texture : model.textures) {
-    textures.emplace_back(context.createTexture(
-        VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, 0,
-        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-            VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-        VkExtent3D{
-            .width = static_cast<uint32_t>(texture->width),
-            .height = static_cast<uint32_t>(texture->height),
-            .depth = 1u,
-        },
-        1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, true, VK_SAMPLE_COUNT_1_BIT,
-        std::to_string(textureIndex)));
-
-    // Upload texture
-    auto uploadStagingBuffer = context.createStagingBuffer(
-        textures.back()->vkDeviceSize(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-        std::to_string(textureIndex));
-
-    textures.back()->uploadAndGenMips(cmdBuffer, uploadStagingBuffer.get(),
-                                      texture->data);
-
-    queueMgr.disposeWhenSubmitCompletes(std::move(uploadStagingBuffer));
-
-    ++textureIndex;
-  }
+  return std::move(asset.get());
 }
 
-void GLTFLoader::convert1MeshPerBuffer(
-    const whzcore::Context& context, whzcore::CommandQueueManager& queueMgr,
-    VkCommandBuffer cmdBuffer, const Model& model,
-    std::vector<std::shared_ptr<whzcore::Buffer>>& buffers,
-    std::vector<std::shared_ptr<whzcore::Texture>>& textures,
-    std::vector<std::shared_ptr<whzcore::Sampler>>& samplers) {
-  convert1MeshPerBuffer(context, queueMgr, cmdBuffer, model, buffers, samplers);
-
-  for (uint32_t textureId = 0; const auto& texture : model.textures) {
-    textures.emplace_back(context.createTexture(
-        VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, 0,
-        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-            VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-        VkExtent3D{
-            .width = static_cast<uint32_t>(texture->width),
-            .height = static_cast<uint32_t>(texture->height),
-            .depth = 1u,
-        },
-        1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, true, VK_SAMPLE_COUNT_1_BIT,
-        std::to_string(textureId)));
-
-    // Upload texture
-    auto textureStagingBuffer = context.createStagingBuffer(
-        textures.back()->vkDeviceSize(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-        std::to_string(textureId));
-
-    textures.back()->uploadAndGenMips(cmdBuffer, textureStagingBuffer.get(),
-                                      texture->data);
-
-    queueMgr.disposeWhenSubmitCompletes(std::move(textureStagingBuffer));
-
-    ++textureId;
-  }
+std::span<const std::byte> MemoryBytes(const fastgltf::DataSource& source) {
+  if (const auto* array = std::get_if<fastgltf::sources::Array>(&source))
+    return {array->bytes.data(), array->bytes.size()};
+  if (const auto* view = std::get_if<fastgltf::sources::ByteView>(&source))
+    return view->bytes;
+  return {};
 }
 
-void GLTFLoader::convert1MeshPerBuffer(
-    const whzcore::Context& context, whzcore::CommandQueueManager& queueMgr,
-    VkCommandBuffer cmdBuffer, const Model& model,
-    std::vector<std::shared_ptr<whzcore::Buffer>>& buffers,
-    std::vector<std::shared_ptr<whzcore::Sampler>>& samplers) {
-  for (uint32_t meshId = 0; const auto& mesh : model.meshes) {
-    const auto verticesSize = sizeof(Vertex) * mesh.vertices.size();
-
-    // Vertex buffer
-    buffers.emplace_back(context.createBuffer(
-        verticesSize,
-        VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
-#if defined(VK_KHR_buffer_device_address)
-            VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
-#endif
-            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-        VMA_MEMORY_USAGE_GPU_ONLY, "Mesh " + std::to_string(meshId) + " vertex buffer"));
-
-    // Upload vertices
-    context.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers.back().get(),
-                              reinterpret_cast<const void*>(mesh.vertices.data()),
-                              verticesSize);
-
-    // Index buffer
-    const auto indicesSize = sizeof(uint32_t) * mesh.indices.size();
-    buffers.emplace_back(context.createBuffer(
-        indicesSize,
-        VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT |
-#if defined(VK_KHR_buffer_device_address)
-            VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
-#endif
-            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-        VMA_MEMORY_USAGE_GPU_ONLY, "Mesh " + std::to_string(meshId) + " index buffer"));
-
-    // Upload indices
-    context.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers.back().get(),
-                              reinterpret_cast<const void*>(mesh.indices.data()),
-                              indicesSize);
-
-    ++meshId;
+template <class Read>
+bool ReadImage(const fastgltf::Asset& asset, size_t index,
+               const std::filesystem::path& directory, Read read) {
+  const auto& source = asset.images.at(index).data;
+  std::span<const std::byte> bytes;
+  fastgltf::MappedGltfFile file;
+  if (const auto* reference = std::get_if<fastgltf::sources::BufferView>(&source)) {
+    const auto& view = asset.bufferViews.at(reference->bufferViewIndex);
+    const auto buffer = MemoryBytes(asset.buffers.at(view.bufferIndex).data);
+    if (view.byteOffset > buffer.size() ||
+        view.byteLength > buffer.size() - view.byteOffset)
+      return false;
+    bytes = buffer.subspan(view.byteOffset, view.byteLength);
+  } else if (const auto* uri = std::get_if<fastgltf::sources::URI>(&source)) {
+    if (!uri->uri->isLocalPath()) return false;
+    auto mapped = fastgltf::MappedGltfFile::FromPath(directory / uri->uri->fspath());
+    if (!mapped || uri->fileByteOffset > mapped.get().totalSize()) return false;
+    file = std::move(mapped.get());
+    bytes = static_cast<std::span<std::byte>>(file).subspan(uri->fileByteOffset);
+  } else {
+    bytes = MemoryBytes(source);
   }
-
-  // Material buffer
-  const auto materialSize = sizeof(Material) * model.materials.size();
-  // TODO need to implement specialized pipeline for this case
-  if (materialSize > 0) {
-    buffers.emplace_back(context.createBuffer(
-        materialSize,
-        VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
-#if defined(VK_KHR_buffer_device_address)
-            | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
-#endif
-        ,
-        VMA_MEMORY_USAGE_GPU_ONLY, "Material buffer"));
-
-    // Upload materials
-    context.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers.back().get(),
-                              reinterpret_cast<const void*>(model.materials.data()),
-                              materialSize);
-  }
+  return !bytes.empty() && bytes.size() <= size_t(std::numeric_limits<int>::max()) &&
+         read(reinterpret_cast<const unsigned char*>(bytes.data()), int(bytes.size()));
 }
 
-void GLTFLoader::loadMeshes(const fastgltf::Asset& asset, Model& model) {
-  auto scene = asset.defaultScene.value();
-
-  uint32_t firstIndex = 0;
-  uint32_t vertexOffset = 0;
+DecodedImage DecodeImage(const fastgltf::Asset& asset, size_t index,
+                         const std::filesystem::path& directory) {
+  const auto start = std::chrono::steady_clock::now();
+  DecodedImage image;
+  const bool decoded =
+      ReadImage(asset, index, directory, [&](const auto* data, int size) {
+        auto* pixels = stbi_load_from_memory(data, size, &image.width, &image.height,
+                                             nullptr, STBI_rgb_alpha);
+        if (!pixels) return false;
+        image.rgba8 = std::shared_ptr<const unsigned char>(pixels, stbi_image_free);
+        return true;
+      });
+  if (!decoded) {
+    std::cerr << "Could not decode glTF image " << index << "; using white fallback\n";
+    image.width = image.height = 1;
+    image.bytes = {255, 255, 255, 255};
+  }
+  image.readMs =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+          .count();
+  return image;
+}
+void LoadMeshes(const fastgltf::Asset& asset, RenderScene& output) {
+  const auto scene = asset.defaultScene.value();
 
   fastgltf::iterateSceneNodes(
       asset, scene, fastgltf::math::fmat4x4(),
@@ -324,7 +103,9 @@ void GLTFLoader::loadMeshes(const fastgltf::Asset& asset, Model& model) {
           const fastgltf::Mesh& mesh = asset.meshes[node.meshIndex.value()];
           fastgltf::math::fmat4x4 meshTransform = fastgltf::getTransformMatrix(node);
           // meshTransform = fastgltf::math::transpose(meshTransform);
-          Mesh currentMesh;
+          std::vector<Vertex> vertices;
+          std::vector<uint32_t> indices;
+          int32_t material = -1;
           glm::mat4 m(1.0);
           // TODO handle difference between mat4x4 and RTS
           for (size_t i = 0; i < 4; ++i) {
@@ -334,10 +115,11 @@ void GLTFLoader::loadMeshes(const fastgltf::Asset& asset, Model& model) {
           }
 
           for (auto&& prim : mesh.primitives) {
-            std::vector<Vertex> vertices;
+            const auto firstVertex = vertices.size();
+            std::span<Vertex> primitiveVertices;
 
             if (prim.materialIndex.has_value()) {
-              currentMesh.material = prim.materialIndex.value();
+              material = prim.materialIndex.value();
             }
 
             // get indices
@@ -346,16 +128,18 @@ void GLTFLoader::loadMeshes(const fastgltf::Asset& asset, Model& model) {
 
               fastgltf::iterateAccessor<std::uint32_t>(
                   asset, accessor,
-                  [&](std::uint32_t index) { currentMesh.indices.push_back(index); });
+                  [&](std::uint32_t index) { indices.push_back(index); });
             }
             if (const auto posIt = prim.findAttribute("POSITION");
                 posIt != prim.attributes.end()) {
               const fastgltf::Accessor& accessor = asset.accessors[posIt->accessorIndex];
-              vertices.resize(accessor.count);
+              vertices.resize(firstVertex + accessor.count);
+              primitiveVertices = std::span(vertices).subspan(firstVertex);
 
               fastgltf::iterateAccessorWithIndex<fastgltf::math::fvec3>(
                   asset, accessor, [&](fastgltf::math::fvec3 pos, std::size_t idx) {
-                    vertices[idx].position = glm::vec3(pos.x(), pos.y(), pos.z());
+                    primitiveVertices[idx].position =
+                        glm::vec3(pos.x(), pos.y(), pos.z());
                   });
             }
 
@@ -365,7 +149,8 @@ void GLTFLoader::loadMeshes(const fastgltf::Asset& asset, Model& model) {
 
               fastgltf::iterateAccessorWithIndex<fastgltf::math::fvec3>(
                   asset, accessor, [&](fastgltf::math::fvec3 normal, std::size_t idx) {
-                    vertices[idx].normal = glm::vec3(normal.x(), normal.y(), normal.z());
+                    primitiveVertices[idx].normal =
+                        glm::vec3(normal.x(), normal.y(), normal.z());
                   });
             }
 
@@ -375,7 +160,7 @@ void GLTFLoader::loadMeshes(const fastgltf::Asset& asset, Model& model) {
 
               fastgltf::iterateAccessorWithIndex<fastgltf::math::fvec2>(
                   asset, accessor, [&](fastgltf::math::fvec2 uv, std::size_t idx) {
-                    vertices[idx].texCoord = glm::vec2(uv.x(), uv.y());
+                    primitiveVertices[idx].texCoord = glm::vec2(uv.x(), uv.y());
                   });
             }
 
@@ -385,7 +170,7 @@ void GLTFLoader::loadMeshes(const fastgltf::Asset& asset, Model& model) {
 
               fastgltf::iterateAccessorWithIndex<fastgltf::math::fvec2>(
                   asset, accessor, [&](fastgltf::math::fvec2 uv, std::size_t idx) {
-                    vertices[idx].texCoord1 = glm::vec2(uv.x(), uv.y());
+                    primitiveVertices[idx].texCoord1 = glm::vec2(uv.x(), uv.y());
                   });
             }
 
@@ -395,229 +180,96 @@ void GLTFLoader::loadMeshes(const fastgltf::Asset& asset, Model& model) {
 
               fastgltf::iterateAccessorWithIndex<fastgltf::math::fvec4>(
                   asset, accessor, [&](fastgltf::math::fvec4 tangent, std::size_t idx) {
-                    vertices[idx].tangent =
+                    primitiveVertices[idx].tangent =
                         glm::vec4(tangent.x(), tangent.y(), tangent.z(), tangent.w());
                   });
             }
 
-            for (auto& vertex : vertices) {
-              vertex.material = currentMesh.material;
+            for (auto& vertex : primitiveVertices) {
+              vertex.material = material;
               vertex.applyTransform(m);
-
-              currentMesh.vertices.emplace_back(vertex);
-
-              // Update bounding box
-              if (vertex.position.x < currentMesh.minAABB.x) {
-                currentMesh.minAABB.x = vertex.position.x;
-              }
-              if (vertex.position.y < currentMesh.minAABB.y) {
-                currentMesh.minAABB.y = vertex.position.y;
-              }
-              if (vertex.position.z < currentMesh.minAABB.z) {
-                currentMesh.minAABB.z = vertex.position.z;
-              }
-              if (vertex.position.x > currentMesh.maxAABB.x) {
-                currentMesh.maxAABB.x = vertex.position.x;
-              }
-              if (vertex.position.y > currentMesh.maxAABB.y) {
-                currentMesh.maxAABB.y = vertex.position.y;
-              }
-              if (vertex.position.z > currentMesh.maxAABB.z) {
-                currentMesh.maxAABB.z = vertex.position.z;
-              }
             }
           }
 
-          if (!currentMesh.indices.empty() && !currentMesh.vertices.empty()) {
-            IndirectDrawAndMeshData indirectDrawData{
-                .command =
-                    {
-                        .indexCount = static_cast<uint32_t>(currentMesh.indices.size()),
-                        .instanceCount = 1,
-                        .firstIndex = firstIndex,
-                        .vertexOffset = static_cast<int32_t>(vertexOffset),
-                        .firstInstance = 0,
-                    },
-                .meshIndex = static_cast<uint32_t>(model.meshes.size()),
-                .materialIndex = static_cast<uint32_t>(currentMesh.material),
-            };
-
-            firstIndex += currentMesh.indices.size();
-            vertexOffset += currentMesh.vertices.size();
-
-            currentMesh.extents = (currentMesh.maxAABB - currentMesh.minAABB) * 0.5f;
-            currentMesh.center = currentMesh.minAABB + currentMesh.extents;
-            model.meshes.emplace_back(std::move(currentMesh));
-            model.indirectDrawDataSet.emplace_back(std::move(indirectDrawData));
-            model.verticesSize += sizeof(Vertex) * model.meshes.back().vertices.size();
-            model.indicesSize += sizeof(uint32_t) * model.meshes.back().indices.size();
+          if (!indices.empty() && !vertices.empty()) {
+            RenderMesh mesh;
+            mesh.geometry = MakeRenderGeometry(std::move(vertices), std::move(indices));
+            mesh.material = std::to_string(material);
+            mesh.revision = 1;
+            mesh.primId = output.meshes.size() + 1;
+            output.meshes.emplace(std::to_string(output.meshes.size()), std::move(mesh));
           }
         }
       });
 }
 
-void GLTFLoader::loadImages(const fastgltf::Asset& asset, Model& model) {
-  for (const auto& image : asset.images) {
-    std::vector<uint8_t> data;
-    std::visit(fastgltf::visitor{
-                   [](auto& arg) {},
-                   [&](const fastgltf::sources::BufferView& view) {
-                     auto& bufferView = asset.bufferViews[view.bufferViewIndex];
-                     auto& buffer = asset.buffers[bufferView.bufferIndex];
-                     std::visit(
-                         fastgltf::visitor{
-                             [](auto arg) {},
-                             [&](const fastgltf::sources::Array& vector) {
-                               data.resize(bufferView.byteLength);
-                               const std::byte* bytePtr =
-                                   vector.bytes.data() + bufferView.byteOffset;
-                               std::transform(
-                                   bytePtr, bytePtr + bufferView.byteLength, data.begin(),
-                                   [](std::byte b) { return static_cast<uint8_t>(b); });
-                             }},
-                         buffer.data);
-                   }},
-               image.data);
-    model.textures.emplace_back(std::move(std::make_unique<stbTexture>(data)));
-  }
-}
-
-void GLTFLoader::loadMaterials(const fastgltf::Asset& asset, Model& model) {
+void LoadMaterials(const fastgltf::Asset& asset, RenderScene& output) {
   for (const auto& material : asset.materials) {
-    Material currentMat;
-
-    // Handle base color texture
-    if (material.pbrData.baseColorTexture.has_value()) {
-      currentMat.baseColorTextureId = material.pbrData.baseColorTexture->textureIndex;
+    SurfaceMaterial surface;
+    surface.supported = true;
+    surface.revision = 1;
+    const auto& pbr = material.pbrData;
+    surface.diffuse = {pbr.baseColorFactor.x(), pbr.baseColorFactor.y(),
+                       pbr.baseColorFactor.z()};
+    surface.opacity = pbr.baseColorFactor.w();
+    surface.metallic = pbr.metallicFactor;
+    surface.roughness = pbr.roughnessFactor;
+    surface.opacityThreshold = .5f;
+    auto bind = [&](int slot, const auto& textureInfo, bool srgb, int channel) {
+      if (!textureInfo) return;
+      const auto& texture = asset.textures.at(textureInfo->textureIndex);
+      if (!texture.imageIndex) return;
+      auto& binding = surface.textures[slot];
+      binding.file = std::to_string(*texture.imageIndex);
+      binding.connected = true;
+      binding.srgb = srgb;
+      binding.channel = channel;
+    };
+    bind(0, pbr.baseColorTexture, true, -1);
+    bind(1, pbr.metallicRoughnessTexture, false, 1);
+    bind(2, pbr.metallicRoughnessTexture, false, 2);
+    bind(3, material.normalTexture, false, -1);
+    bind(4, material.emissiveTexture, true, -1);
+    bind(5, pbr.baseColorTexture, false, 3);
+    if (surface.textures[3].connected) {
+      surface.textures[3].scale = glm::vec4(2, 2, 2, 1);
+      surface.textures[3].bias = glm::vec4(-1, -1, -1, 0);
     }
-
-    // Handle metallic roughness texture
-    if (material.pbrData.metallicRoughnessTexture.has_value()) {
-      currentMat.metallicRoughnessTextureId =
-          material.pbrData.metallicRoughnessTexture->textureIndex;
-    }
-
-    // Handle normal texture
-    if (material.normalTexture.has_value()) {
-      currentMat.normalTextureId = material.normalTexture->textureIndex;
-    }
-
-    // Handle emissive texture
-    if (material.emissiveTexture.has_value()) {
-      currentMat.emissiveTextureId = material.emissiveTexture->textureIndex;
-    }
-    currentMat.baseColorSamplerId = 0;
-    currentMat.baseColor = glm::vec4(
-        material.pbrData.baseColorFactor.x(), material.pbrData.baseColorFactor.y(),
-        material.pbrData.baseColorFactor.z(), material.pbrData.baseColorFactor.w());
-    currentMat.metallicFactor = material.pbrData.metallicFactor;
-    currentMat.roughnessFactor = material.pbrData.roughnessFactor;
-
-    model.materials.emplace_back(std::move(currentMat));
+    if (surface.textures[4].connected) surface.emissive = glm::vec3(1);
+    output.materials.emplace(std::to_string(output.materials.size()), std::move(surface));
   }
 }
 
-std::shared_ptr<Model> GLTFLoader::load(const std::string& filePath) {
-  std::shared_ptr<Model> model = std::make_shared<Model>();
+}  // namespace
 
-  std::filesystem::path modelPath(filePath);
-  if (!modelPath.is_absolute()) {
-    modelPath = std::filesystem::current_path() / modelPath;
-  }
-  fastgltf::Parser parser;
+std::optional<GLTFScene> GLTFLoader::loadForRendering(const std::string& filePath) {
+  const auto path = std::filesystem::absolute(filePath);
+  auto parsed = ReadAsset(path);
+  if (!parsed) return std::nullopt;
 
-  auto gltfFile = fastgltf::MappedGltfFile::FromPath(modelPath);
-  if (!bool(gltfFile)) {
-    std::cerr << "Failed to open GLTF file: " << fastgltf::getErrorName(gltfFile.error())
-              << modelPath << std::endl;
-    return nullptr;
-  }
-
-  constexpr fastgltf::Options loadOptions{};
-  auto asset = parser.loadGltf(gltfFile.get(), modelPath.parent_path(), loadOptions);
-  if (!asset) {
-    std::cerr << "Failed to load GLTF asset: " << fastgltf::getErrorName(asset.error())
-              << std::endl;
-    return nullptr;
-  }
-
-  loadMeshes(asset.get(), *model.get());
-
-  loadImages(asset.get(), *model.get());
-
-  loadMaterials(asset.get(), *model.get());
-
-  return model;
+  RenderScene scene;
+  scene.sceneVersion = scene.meshVersion = scene.materialVersion = scene.lightingVersion =
+      1;
+  LoadMaterials(*parsed, scene);
+  LoadMeshes(*parsed, scene);
+  const auto asset = std::make_shared<const fastgltf::Asset>(std::move(*parsed));
+  const auto directory = path.parent_path();
+  ImageProvider images;
+  images.concurrency = 9;  // The queue reserves one thread for uploads.
+  images.decodeByFile = true;
+  images.estimate = [asset, directory](const TextureBinding& binding) {
+    int width = 0, height = 0;
+    const bool found = ReadImage(
+        *asset, std::stoul(binding.file), directory, [&](const auto* data, int size) {
+          return stbi_info_from_memory(data, size, &width, &height, nullptr) != 0;
+        });
+    // Include the RGBA result plus room for decoder scratch storage.
+    return found ? size_t(width) * height * 12 : size_t(4096);
+  };
+  images.decode = [asset, directory](const TextureBinding& binding, int) {
+    return DecodeImage(*asset, std::stoul(binding.file), directory);
+  };
+  return GLTFScene{std::move(scene), std::move(images), asset->images.size()};
 }
-
-template <BS::tp Options>
-std::shared_ptr<Model> GLTFLoader::load(const std::string& filePath,
-                                        BS::thread_pool<Options>& pool,
-                                        std::function<void(int, int)> callback) {
-  _model = std::make_shared<Model>();
-  std::filesystem::path modelPath(filePath);
-  if (!modelPath.is_absolute()) {
-    modelPath = std::filesystem::current_path() / modelPath;
-  }
-  auto parser = std::make_shared<fastgltf::Parser>();
-
-  auto gltfFile = fastgltf::MappedGltfFile::FromPath(modelPath);
-  if (!bool(gltfFile)) {
-    std::cerr << "Failed to open GLTF file: " << fastgltf::getErrorName(gltfFile.error())
-              << modelPath << std::endl;
-    return nullptr;
-  }
-
-  constexpr fastgltf::Options loadOptions{};
-  auto asset_result =
-      parser->loadGltf(gltfFile.get(), modelPath.parent_path(), loadOptions);
-  if (!asset_result) {
-    std::cerr << "Failed to load GLTF asset: "
-              << fastgltf::getErrorName(asset_result.error()) << std::endl;
-    return nullptr;
-  }
-
-  _asset = std::make_shared<fastgltf::Asset>(std::move(asset_result.get()));
-
-  loadMeshes(*_asset.get(), *_model.get());
-
-  _model->textures.resize(_asset->images.size());
-  _results = pool.submit_loop(
-      static_cast<size_t>(0), static_cast<size_t>(_model->textures.size()),
-      [this, callback](const size_t i) {
-        std::vector<uint8_t> data;
-        std::visit(fastgltf::visitor{
-                       [](auto& arg) {},
-                       [&](fastgltf::sources::BufferView& view) {
-                         auto& bufferView = _asset->bufferViews[view.bufferViewIndex];
-                         auto& buffer = _asset->buffers[bufferView.bufferIndex];
-                         std::visit(fastgltf::visitor{
-                                        [](auto& arg) {},
-                                        [&](fastgltf::sources::Array& vector) {
-                                          data.resize(bufferView.byteLength);
-                                          const std::byte* bytePtr =
-                                              vector.bytes.data() + bufferView.byteOffset;
-                                          std::transform(bytePtr,
-                                                         bytePtr + bufferView.byteLength,
-                                                         data.begin(), [](std::byte b) {
-                                                           return static_cast<uint8_t>(b);
-                                                         });
-                                        }},
-                                    buffer.data);
-                       }},
-                   _asset->images[i].data);
-        _model->textures[i] = std::make_unique<stbTexture>(data);
-        callback(i, 0);
-        return i;
-      });
-
-  loadMaterials(*_asset.get(), *_model.get());
-
-  return _model;
-}
-
-// Explicit instantiation for pause template
-template std::shared_ptr<Model> GLTFLoader::load<BS::tp::pause>(
-    const std::string&, BS::thread_pool<BS::tp::pause>&, std::function<void(int, int)>);
 
 }  // namespace whzengine
