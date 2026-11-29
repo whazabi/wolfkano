@@ -10,6 +10,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 #include <tuple>
@@ -17,6 +18,7 @@
 
 #include "CullingComputePass.h"
 #include "DeferredShading.h"
+#include "FrameData.h"
 #include "LightingPass.h"
 #include "SSAOPass.h"
 #include "SurfaceBatch.h"
@@ -64,22 +66,7 @@ struct Constants {
   float padding;
 };
 static_assert(sizeof(Constants) == 96);
-struct FrameData {
-  glm::mat4 vp{1}, inverseVp{1}, shadowVp{1};
-  glm::vec4 camera{0};
-  glm::vec4 viewport{}, settings{};
-  glm::mat4 view{1}, projection{1}, prevView{1};
-  struct Transforms {
-    glm::mat4 viewProj{1}, viewProjInv{1}, viewInv{1};
-  } lightingCamera;
-  struct Light {
-    glm::vec4 pos{}, dir{}, color{}, ambientColor{};
-    glm::mat4 VP{1};
-    glm::vec4 cones{};
-  } light;
-};
-static_assert(sizeof(FrameData) == 768);
-static_assert(offsetof(FrameData, light) == 624);
+using detail::FrameData;
 struct Bounds {
   glm::vec4 center, extents;
 };
@@ -128,6 +115,109 @@ struct Group {
   bool selected = false, visible = true;
   int primId = 0, instanceId = -1;
 };
+Bounds WorldBounds(const Group& group) {
+  const glm::vec4 center = group.transform * glm::vec4(group.geometry->center, 1);
+  const glm::mat3 transform(group.transform);
+  const glm::vec3 extents = glm::abs(transform[0]) * group.geometry->extents.x +
+                           glm::abs(transform[1]) * group.geometry->extents.y +
+                           glm::abs(transform[2]) * group.geometry->extents.z;
+  return {center, glm::vec4(extents, 0)};
+}
+
+const std::array<glm::vec3, 6> cubeDirections = {{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0},
+                                                 {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}};
+const std::array<glm::vec3, 6> cubeUps = {{{0, -1, 0}, {0, -1, 0}, {0, 0, 1},
+                                          {0, 0, -1}, {0, -1, 0}, {0, -1, 0}}};
+
+glm::vec3 LightUp(glm::vec3 direction) {
+  return std::abs(direction.y) < .99f ? glm::vec3(0, 1, 0) : glm::vec3(0, 0, 1);
+}
+
+glm::mat4 DirectionalShadow(glm::vec3 direction, glm::vec3 center, float radius) {
+  return OrthographicProjection(-radius, radius, -radius, radius, 0, 2 * radius) *
+         glm::lookAtRH(center + direction * radius, center, LightUp(direction));
+}
+
+uint32_t PrepareLights(FrameData& frame, const RenderScene& scene, const FrameRequest& request,
+                       const std::vector<std::shared_ptr<Group>>& groups,
+                       const glm::mat4& cameraTransform) {
+  std::vector<const RenderLight*> lights;
+  lights.reserve(maxLights);
+  if (const auto primary = scene.lights.find(request.primaryLightId);
+      primary != scene.lights.end() && primary->second.visible)
+    lights.push_back(&primary->second);
+  for (const auto& [id, light] : scene.lights) {
+    if (lights.size() == maxLights) break;
+    if (light.visible && (lights.empty() || lights.front() != &light)) lights.push_back(&light);
+  }
+  RenderLight cameraLight;
+  if (lights.empty() && request.enableCameraLight) {
+    cameraLight.type = RenderLight::Spot;
+    cameraLight.transform = cameraTransform;
+    cameraLight.color = glm::vec3(5);
+    lights.push_back(&cameraLight);
+  }
+  // Keep the scene's ambient fill independent of the number of direct lights.
+  const auto ambient = std::find_if(lights.begin(), lights.end(),
+                                    [](auto light) { return light->type != RenderLight::Dome; });
+  frame.ambientCount = glm::vec4(ambient == lights.end() ? glm::vec3(0) : (*ambient)->ambientColor,
+                                 lights.size());
+
+  glm::vec3 center(frame.camera);
+  float radius = 1.f;
+  if (request.enableShadows && !lights.empty()) {
+    glm::vec3 low(std::numeric_limits<float>::max()), high(-low);
+    for (const auto& group : groups) {
+      if (!group->visible || !request.visibleMeshes.contains(group->object)) continue;
+      const auto box = WorldBounds(*group);
+      low = glm::min(low, glm::vec3(box.center - box.extents));
+      high = glm::max(high, glm::vec3(box.center + box.extents));
+    }
+    if (low.x <= high.x) {
+      center = .5f * low + .5f * high;
+      radius = std::max(.1f, .51f * glm::length(high - low));
+    }
+  }
+  uint32_t layers = 0;
+  for (size_t i = 0; i < lights.size(); ++i) {
+    const auto& light = *lights[i];
+    auto& gpu = frame.lights[i];
+    const glm::vec3 position(light.transform[3]);
+    glm::vec3 direction(light.transform[2]);
+    direction = glm::dot(direction, direction) > 0 ? glm::normalize(direction) : glm::vec3(0, 0, 1);
+    gpu.position = glm::vec4(position, light.type);
+    gpu.direction = glm::vec4(direction, layers);
+    gpu.color = glm::vec4(light.color * light.intensity * std::exp2(light.exposure), 0);
+    const float outer = glm::clamp(light.outerAngle, .001f, glm::pi<float>());
+    const bool cube = light.type == RenderLight::Point ||
+                      (light.type == RenderLight::Spot && outer >= glm::half_pi<float>());
+    gpu.cone = {std::cos(outer), std::cos(glm::clamp(light.innerAngle, 0.f, outer)), cube, 0};
+    if (!request.enableShadows) continue;
+
+    if (light.type == RenderLight::Directional) {
+      gpu.shadowVp[0] = DirectionalShadow(direction, center, radius);
+      ++layers;
+    } else if (light.type == RenderLight::Dome) {
+      for (size_t face = 0; face < cubeDirections.size(); ++face)
+        gpu.shadowVp[face] = DirectionalShadow(cubeDirections[face], center, radius);
+      layers += cubeDirections.size();
+    } else {
+      const float far = std::max(4000.f, glm::length(position - center) + radius);
+      if (cube) {
+        const auto projection = PerspectiveProjection(glm::half_pi<double>(), 1.0, .1, far);
+        for (size_t face = 0; face < cubeDirections.size(); ++face)
+          gpu.shadowVp[face] = projection *
+              glm::lookAtRH(position, position + cubeDirections[face], cubeUps[face]);
+        layers += cubeDirections.size();
+      } else {
+        gpu.shadowVp[0] = PerspectiveProjection(2.0 * outer, 1.0, .1, far) *
+                          glm::lookAtRH(position, position - direction, LightUp(direction));
+        ++layers;
+      }
+    }
+  }
+  return layers;
+}
 struct ExampleTransforms {
   glm::mat4 model{1}, view{1}, projection{1}, prevView{1}, jitter{1};
 };
@@ -153,9 +243,9 @@ struct BindlessDescriptors {
   std::shared_ptr<const BindlessBatches> batches;
   std::shared_ptr<whzcore::Sampler> sampler;
   std::vector<Batch> draws;
-  VkDescriptorSet viewTransforms = VK_NULL_HANDLE, shadowTransforms = VK_NULL_HANDLE;
+  VkDescriptorSet viewTransforms = VK_NULL_HANDLE;
   VkDescriptorSet cullingFrustum = VK_NULL_HANDLE;
-  std::shared_ptr<whzcore::Buffer> transforms, shadow, frustum;
+  std::shared_ptr<whzcore::Buffer> transforms, frustum;
   ~BindlessDescriptors() {
     for (const auto& draw : draws) {
       for (size_t i = 1; i < draw.sets.size(); ++i) pass->freeDescriptorSet(draw.sets[i]);
@@ -164,7 +254,6 @@ struct BindlessDescriptors {
         cullingPass->freeDescriptorSet(draw.cullingSets[i]);
     }
     if (viewTransforms) pass->freeDescriptorSet(viewTransforms);
-    if (shadowTransforms) pass->freeDescriptorSet(shadowTransforms);
     if (cullingFrustum) cullingPass->freeDescriptorSet(cullingFrustum);
   }
 };
@@ -179,7 +268,7 @@ struct TargetSet {
   std::array<VkImage, 4> outputs{};
   std::array<VkImageView, 8> geometryViews;
   std::array<VkImageView, 1> colorView;
-  VkImageView outputDepthView, shadowView;
+  VkImageView outputDepthView;
   VkExtent2D extent{};
   ~TargetSet() {
     if (lightingSet) passes[1]->freeDescriptorSet(lightingSet);
@@ -221,7 +310,7 @@ void ImageBarrier(whzcore::Context& c, VkCommandBuffer cmd, whzcore::Texture& t,
   b.image = t.vkImage();
   b.subresourceRange = {VkImageAspectFlags(t.isDepth() ? VK_IMAGE_ASPECT_DEPTH_BIT
                                                        : VK_IMAGE_ASPECT_COLOR_BIT),
-                        0, 1, 0, 1};
+                        0, 1, 0, t.numLayers()};
   if (t.isStencil()) b.subresourceRange.aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
   b.srcAccessMask = b.oldLayout == VK_IMAGE_LAYOUT_UNDEFINED
                         ? 0
@@ -246,7 +335,7 @@ struct Renderer::Impl {
       cullingPass, linePass, selectionPass;
   std::shared_ptr<whzcore::Sampler> nearest, comparison;
   glm::mat4 previousView{1};
-  std::string previousCamera, invalidLight;
+  std::string previousCamera;
   uint32_t frameIndex = 0;
   bool haveHistory = false;
   std::map<std::string, Image> textures;
@@ -687,11 +776,6 @@ struct Renderer::Impl {
     auto& pass = *descriptors->pass;
     descriptors->transforms = context->createPersistentBuffer(
         sizeof(ExampleTransforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
-    descriptors->shadow = context->createPersistentBuffer(
-        sizeof(ExampleTransforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
-    descriptors->shadowTransforms = pass.allocateDescriptorSet();
-    pass.updateBufferDescriptor(descriptors->shadowTransforms, 0,
-                                VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, *descriptors->shadow);
     descriptors->viewTransforms = pass.allocateDescriptorSet();
     pass.updateBufferDescriptor(descriptors->viewTransforms, 0,
                                 VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
@@ -761,13 +845,21 @@ struct Renderer::Impl {
     }
     return frame.bindless = descriptors;
   }
-  std::shared_ptr<TargetSet> Targets(const FrameRequest& request, FrameSlot& slot) {
+  std::shared_ptr<TargetSet> Targets(const FrameRequest& request, FrameSlot& slot,
+                                     uint32_t shadowFaces) {
+    const uint32_t shadowLayers = std::max(1u, shadowFaces);
+    // Bound memory per frame slot, including the six faces of point and dome lights.
+    const uint32_t shadowSize = shadowFaces == 0 ? 1 : shadowLayers == 1 ? 4096
+                                : shadowLayers <= 12 ? 2048
+                                : shadowLayers <= 48 ? 1024 : 512;
     std::array<VkImage, 4> images;
     for (int i = 0; i < 4; ++i) images[i] = request.outputs[i].image;
     auto extent = request.outputs[0].extent;
     if (slot.targets && slot.targets->passes.front() == geometryPass &&
         slot.targets->outputs == images && slot.targets->extent.width == extent.width &&
-        slot.targets->extent.height == extent.height)
+        slot.targets->extent.height == extent.height &&
+        slot.targets->shadow->numLayers() == shadowLayers &&
+        slot.targets->shadow->vkExtents().width == shadowSize)
       return slot.targets;
     auto t = std::make_shared<TargetSet>();
     t->context = context;
@@ -794,18 +886,17 @@ struct Renderer::Impl {
         VK_IMAGE_TYPE_2D, kDepthFormat, 0,
         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
         {extent.width, extent.height, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    t->shadow = context->createTexture(
-        VK_IMAGE_TYPE_2D, kDepthFormat, 0,
-        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-            VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-        {4096, 4096, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    t->shadow = std::make_shared<whzcore::Texture>(
+        *context, VK_IMAGE_TYPE_2D, kDepthFormat, 0,
+        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        VkExtent3D{shadowSize, shadowSize, 1}, 1, shadowLayers,
+        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false, VK_SAMPLE_COUNT_1_BIT, "Shadow maps", true);
     for (size_t i = 0; i < t->gbuffer.size(); ++i)
       t->geometryViews[i] = t->gbuffer[i]->vkImageView();
     t->geometryViews[6] = request.outputs[2].view;
     t->geometryViews[7] = request.outputs[3].view;
     t->colorView = {request.outputs[0].view};
     t->outputDepthView = request.outputs[1].view;
-    t->shadowView = t->shadow->vkImageView();
     t->lightingSet = lightingPass->allocateDescriptorSet();
     const std::array lightingTextures{t->gbuffer[1].get(), t->gbuffer[3].get(),
                                       t->gbuffer[0].get(), t->cameraDepth.get(),
@@ -1067,7 +1158,14 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
     throw std::invalid_argument(
         "Engine frame depth output requires VK_FORMAT_D32_SFLOAT");
   r.PreparePasses(request.outputs[0].format);
-  auto targets = r.Targets(request, f);
+  if (!std::isfinite(request.lightDistanceScale) || request.lightDistanceScale <= 0)
+    throw std::invalid_argument("Light distance scale must be finite and positive");
+  const auto cameraTransform = glm::inverse(request.view);
+  FrameData data;
+  data.view = request.view;
+  data.camera = cameraTransform[3];
+  const uint32_t shadowFaces = PrepareLights(data, r.scene, request, r.groups, cameraTransform);
+  auto targets = r.Targets(request, f, shadowFaces);
   for (int i = 0; i < 4; ++i) {
     auto attachment = i == 1 ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
                              : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -1104,90 +1202,28 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
                                       : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                             f.queries->pool, query);
   };
-  FrameData data;
-  data.view = request.view;
-  data.projection = request.projection;
-  data.vp = data.projection * request.view;
-  data.inverseVp = glm::inverse(data.vp);
-  data.prevView = request.hasPreviousView ? request.previousView
-                  : r.haveHistory && r.previousCamera == request.cameraId ? r.previousView
-                                                                          : request.view;
-  data.camera = glm::vec4(request.camera, 1);
-  data.lightingCamera = {data.vp, data.inverseVp, glm::inverse(request.view)};
-  data.viewport = glm::vec4(targets->extent.width, targets->extent.height, 0, -1);
-  if (!std::isfinite(request.lightDistanceScale) || request.lightDistanceScale <= 0)
-    throw std::invalid_argument("Light distance scale must be finite and positive");
+  const auto vp = request.projection * request.view;
   const float outputClearDepth = request.forwardDepthClear.value_or(request.clearDepth);
   const float cameraClearDepth =
       request.forwardDepthClear ? 1.f - outputClearDepth : outputClearDepth;
-  data.settings = glm::vec4(request.forwardDepthClear.has_value(), request.enableShadows,
+  data.settings = glm::vec4(request.forwardDepthClear.has_value(), shadowFaces != 0,
                             outputClearDepth, request.lightDistanceScale);
-  RenderLight primary;
-  primary.type = RenderLight::Spot;
-  primary.transform = glm::inverse(request.view);
-  primary.color = glm::vec3(5);
-  if (!request.enableCameraLight) {
-    primary.color = glm::vec3(0);
-    primary.ambientColor = glm::vec3(0);
-  }
-  bool selected = false;
-  auto positional = [](const RenderLight& light) {
-    return light.visible &&
-           (light.type == RenderLight::Point || light.type == RenderLight::Spot);
-  };
-  if (!request.primaryLightId.empty()) {
-    auto it = r.scene.lights.find(request.primaryLightId);
-    if (it != r.scene.lights.end() && positional(it->second)) {
-      primary = it->second;
-      selected = true;
-    } else if (r.invalidLight != request.primaryLightId) {
-      std::cerr << "Engine primary light '" << request.primaryLightId
-                << "' is absent, invisible or not positional; camera spotlight "
-                << (request.enableCameraLight ? "enabled\n" : "disabled\n");
-      r.invalidLight = request.primaryLightId;
-    }
-  } else
-    for (const auto& [key, light] : r.scene.lights)
-      if (positional(light)) {
-        primary = light;
-        selected = true;
-        break;
-      }
-  if (selected) r.invalidLight.clear();
-  data.light.pos = primary.transform[3];
-  data.light.dir = primary.transform * glm::vec4(0, 0, 1, 0);
-  data.light.color =
-      glm::vec4(primary.color * primary.intensity * std::exp2(primary.exposure), 1);
-  data.light.ambientColor = glm::vec4(primary.ambientColor, 1);
-  data.light.cones = glm::vec4(primary.innerAngle, primary.outerAngle, 0, 0);
-  // Same camera projection range/aspect as the original deferred spotlight.
-  data.shadowVp = PerspectiveProjection(2.0 * primary.outerAngle, 1.0, .1, 4000.0) *
-                  glm::inverse(primary.transform);
-  data.light.VP = data.shadowVp;
-  int shadowIndex = request.enableShadows ? 0 : -1;
-  size_t candidateCount = 0;
   if (bindless) {
-    for (const auto& batch : *r.batches) candidateCount += batch.commands.size();
     ExampleTransforms transforms;
-    transforms.view = data.view;
-    transforms.projection = data.projection;
-    transforms.prevView = data.prevView;
+    transforms.view = request.view;
+    transforms.projection = request.projection;
+    transforms.prevView = request.hasPreviousView ? request.previousView
+                          : r.haveHistory && r.previousCamera == request.cameraId ? r.previousView
+                                                                                  : request.view;
     bindless->transforms->copyDataToBuffer(&transforms, sizeof(transforms));
     bindless->transforms->upload();
-    if (request.enableShadows) {
-      ExampleTransforms shadowTransforms;
-      shadowTransforms.projection = data.shadowVp;
-      bindless->shadow->copyDataToBuffer(&shadowTransforms, sizeof(shadowTransforms));
-      bindless->shadow->upload();
-    }
   }
-  data.viewport.z = candidateCount;
   f.uniform->copyDataToBuffer(&data, sizeof(data));
   f.uniform->upload();
   stamp(0);
   if (bindless) {
     if (request.enableCulling) {
-      const CullingComputePass::ViewBuffer frustum{FrustumPlanes(data.vp)};
+      const CullingComputePass::ViewBuffer frustum{FrustumPlanes(vp)};
       bindless->frustum->copyDataToBuffer(&frustum, sizeof(frustum));
       bindless->frustum->upload();
     }
@@ -1211,12 +1247,7 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
       boxes.reserve(batch.groups.size());
       for (size_t groupIndex : batch.groups) {
         const auto& group = *r.groups[groupIndex];
-        glm::vec3 center = group.transform * glm::vec4(group.geometry->center, 1);
-        glm::mat3 m(group.transform);
-        glm::vec3 ext = glm::abs(m[0]) * group.geometry->extents.x +
-                        glm::abs(m[1]) * group.geometry->extents.y +
-                        glm::abs(m[2]) * group.geometry->extents.z;
-        boxes.push_back({glm::vec4(center, 1), glm::vec4(ext, 0)});
+        boxes.push_back(WorldBounds(group));
       }
       gpu.bounds->copyDataToBuffer(boxes.data(), boxes.size() * sizeof(Bounds));
       gpu.bounds->upload();
@@ -1232,7 +1263,6 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
       const auto& batch = (*r.batches)[i];
       const auto& gpu = bindless->draws[i];
       auto sets = gpu.sets;
-      if (shadows) sets[0] = bindless->shadowTransforms;
       if (useCulled) sets[3] = gpu.culledStorageSet;
       pass->bindDescriptorSets(cmd, sets);
       pass->bindIndexBuffer(cmd, batch.buffers[1]->vkBuffer());
@@ -1247,20 +1277,33 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
     }
   };
   stamp(2);
-  // Neutral optional-effect inputs are initialized even when the effects are disabled.
-  {
+  if (shadowFaces) {
     ImageBarrier(*r.context, cmd, *targets->shadow,
                  VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     VkClearValue shadowClear{};
     shadowClear.depthStencil = {kDepthClear, 0};
-    DynamicRendering::beginRenderingCmd(v, cmd, {4096, 4096}, {}, targets->shadowView,
-                                        std::span(&shadowClear, 1));
-    r.shadowPass->bind(cmd);
-    if (request.enableShadows && shadowIndex >= 0) draw(r.shadowPass, true);
-    v.vkCmdEndRendering(cmd);
-    ImageBarrier(*r.context, cmd, *targets->shadow,
-                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    const auto extent = targets->shadow->vkExtents();
+    const auto lightCount = static_cast<uint32_t>(data.ambientCount.w);
+    for (uint32_t i = 0; i < lightCount; ++i) {
+      const auto& light = data.lights[i];
+      const auto firstLayer = static_cast<uint32_t>(light.direction.w);
+      const auto nextLayer = i + 1 < lightCount
+                                 ? static_cast<uint32_t>(data.lights[i + 1].direction.w)
+                                 : shadowFaces;
+      for (uint32_t layer = firstLayer; layer < nextLayer; ++layer) {
+        DynamicRendering::beginRenderingCmd(v, cmd, {extent.width, extent.height}, {},
+                                             targets->shadow->vkLayerView(layer),
+                                             std::span(&shadowClear, 1));
+        r.shadowPass->bind(cmd);
+        r.shadowPass->updatePushConstants(cmd, VK_SHADER_STAGE_VERTEX_BIT, sizeof(glm::mat4),
+                                          &light.shadowVp[layer - firstLayer]);
+        draw(r.shadowPass, true);
+        v.vkCmdEndRendering(cmd);
+      }
+    }
   }
+  ImageBarrier(*r.context, cmd, *targets->shadow,
+               VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
   stamp(3);
   stamp(4);
   for (auto& g : targets->gbuffer)
@@ -1299,7 +1342,7 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
       uint32_t frame, pad;
     };
     // Stable screen-space noise until temporal accumulation is implemented.
-    AOConstants ao{data.projection, {extent.width, extent.height}, 0, 0};
+    AOConstants ao{request.projection, {extent.width, extent.height}, 0, 0};
     static_assert(sizeof(AOConstants) == 80);
     r.ssaoPass->updatePushConstants(cmd, VK_SHADER_STAGE_COMPUTE_BIT, sizeof(ao), &ao);
     v.vkCmdDispatch(cmd, (targets->extent.width + 15) / 16,
@@ -1401,7 +1444,7 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
       auto c = r.scene.curves.find(key);
       if (it == r.curves.end() || c == r.scene.curves.end()) continue;
       r.linePass->bindVertexBuffer(cmd, it->second->vertices->vkBuffer());
-      Constants push{data.vp * c->second.transform, data.camera, 0, 0, -1, 0};
+      Constants push{vp * c->second.transform, glm::vec4(request.camera, 1), 0, 0, -1, 0};
       r.linePass->updatePushConstants(
           cmd, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(push),
           &push);
@@ -1419,7 +1462,8 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   r.stats["deferredFrames"]++;
   r.stats["cullingPasses"] += request.enableCulling;
   r.stats["ssaoPasses"] += request.enableSSAO;
-  r.stats["shadowPasses"] += request.enableShadows && shadowIndex >= 0;
+  r.stats["shadowPasses"] += shadowFaces;
+  r.stats["activeLights"] = data.ambientCount.w;
   return {{VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
            VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,

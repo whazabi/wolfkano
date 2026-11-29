@@ -11,6 +11,7 @@
 #include "core/Sampler.h"
 #include "core/Texture.h"
 #include "engine/Camera.h"
+#include "engine/FrameData.h"
 #include "engine/LightingPass.h"
 #include "engine/MeshData.h"
 #include "engine/Renderer.h"
@@ -57,14 +58,15 @@ int main(int argc, char**) {
     return b;
   };
   auto image = [&](VkFormat format, uint32_t width, uint32_t height, const void* data,
-                   size_t bytes) {
-    auto texture = ctx->createTexture(
+                   size_t bytes, bool array = false) {
+    auto texture = std::make_shared<whzcore::Texture>(*ctx,
         VK_IMAGE_TYPE_2D, format, 0,
         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
             VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
             (format == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
                                             : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT),
-        {width, height, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        VkExtent3D{width, height, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+        false, VK_SAMPLE_COUNT_1_BIT, "", array);
     if (data) {
       auto staging = buffer(data, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
       submit([&](VkCommandBuffer cmd) {
@@ -111,22 +113,19 @@ int main(int argc, char**) {
         throw std::runtime_error("Shader differs from reference fixture");
       }
   };
-  struct Frame {
-    glm::mat4 vp{1}, inverseVp{1}, shadowVp{1};
-    glm::vec4 camera{}, viewport{}, settings{};
-    glm::mat4 view{1}, projection{1}, previous{1};
-    glm::mat4 lightingVp{1}, lightingInverse{1}, lightingViewInverse{1};
-    glm::vec4 pos{0, 0, 2, 1}, dir{0, 0, 1, 0}, color{.0004f, .0002f, .0001f, 1},
-        ambient{.03f, .12f, .24f, 1};
-    glm::mat4 lightVp{1};
-    glm::vec4 cones{.523599f, 1.22173f, 0, 0};
-  } frame;
-  static_assert(sizeof(Frame) == 768);
+  whzengine::detail::FrameData frame;
   frame.settings.y = 1.f;
   frame.settings.w = .001f;
-  frame.shadowVp[2][2] = -1.f;
-  frame.shadowVp[3][2] = 1.f;
-  frame.lightingViewInverse = glm::translate(glm::mat4(1), glm::vec3(0, 0, 2));
+  frame.camera = {0, 0, 2, 1};
+  frame.ambientCount = {.03f, .12f, .24f, 1};
+  auto& light = frame.lights[0];
+  light.position = {0, 0, 2, whzengine::RenderLight::Spot};
+  light.direction = {0, 0, 1, 0};
+  light.color = {.0004f, .0002f, .0001f, 0};
+  light.cone = {.34f, .86f, 0, 0};
+  light.shadowVp[0] = glm::mat4(1);
+  light.shadowVp[0][2][2] = -1.f;
+  light.shadowVp[0][3][2] = 1.f;
   auto uniform = buffer(&frame, sizeof(frame), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
   const UniformTransforms transforms{
       glm::mat4(1), glm::mat4(1), glm::mat4(1),
@@ -278,7 +277,7 @@ int main(int argc, char**) {
   std::array<float, 16> shadowDepth;
   for (int i = 0; i < 16; ++i) shadowDepth[i] = i % 4 < 2 ? .75f : .25f;
   auto shadow =
-      image(VK_FORMAT_D32_SFLOAT, 4, 4, shadowDepth.data(), sizeof(shadowDepth));
+      image(VK_FORMAT_D32_SFLOAT, 4, 4, shadowDepth.data(), sizeof(shadowDepth), true);
   auto lit = image(VK_FORMAT_R32G32B32A32_SFLOAT, 4, 4, nullptr, 0);
   auto publishedDepth = image(VK_FORMAT_D32_SFLOAT, 4, 4, nullptr, 0);
   std::array<float, 16> reversedDepth;
@@ -303,7 +302,7 @@ int main(int argc, char**) {
   auto cpuLight = [&](float visibility = .75f) {
     const glm::vec3 base(texels[0]), emissive(texels[3]);
     glm::vec3 V = glm::normalize(glm::vec3(0, 0, 2) - position);
-    glm::vec3 L = glm::normalize(glm::vec3(frame.pos) - position),
+    glm::vec3 L = glm::normalize(glm::vec3(light.position) - position),
               H = glm::normalize(V + L);
     auto dot = [](glm::vec3 a, glm::vec3 b) { return std::max(glm::dot(a, b), 0.f); };
     float nv = dot(normal, V), nl = dot(normal, L), nh = dot(normal, H), vh = dot(V, H);
@@ -315,14 +314,14 @@ int main(int argc, char**) {
     float G = nv / (nv * (1 - r2) + r2) * nl / (nl * (1 - r2) + r2);
     glm::vec3 specular = D * G * F / (4 * nv * nl + .0001f);
     glm::vec3 diffuse = (1.f - F) * base / 3.14159265359f;
-    float distance = glm::length(glm::vec3(frame.pos) - position) * frame.settings.w;
-    float cone = glm::smoothstep(frame.cones.x, frame.cones.y,
-                                 glm::dot(glm::normalize(glm::vec3(frame.dir)), L));
+    float distance = glm::length(glm::vec3(light.position) - position) * frame.settings.w;
+    float cone = glm::smoothstep(light.cone.x, light.cone.y,
+                                 glm::dot(glm::normalize(glm::vec3(light.direction)), L));
     glm::vec3 direct = nl * cone / (distance * distance + .0001f) *
-                       glm::vec3(frame.color) * (diffuse + specular);
+                       glm::vec3(light.color) * (diffuse + specular);
     // At this pixel the 4x4 PCF's horizontal bilinear comparisons are
     // 0.25, 0.75, 1, 1, repeated across four rows: fractional visibility 0.75.
-    return glm::vec4((direct * visibility + glm::vec3(frame.ambient) * base + emissive) * .4f,
+    return glm::vec4((direct * visibility + glm::vec3(frame.ambientCount) * base + emissive) * .4f,
                      1);
   };
   auto drawLighting = [&] {
@@ -344,17 +343,17 @@ int main(int argc, char**) {
   glm::vec4 zeroRoughness(.24f, 0, 0, 1);
   auto zeroRoughMap = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &zeroRoughness, 16);
   for (int scenario = 0; scenario < 5; ++scenario) {
-    if (scenario == 1) frame.dir = {0, 0, -1, 0};
+    if (scenario == 1) light.direction = {0, 0, -1, 0};
     if (scenario == 2) {
-      frame.dir = {0, 0, 1, 0};
-      frame.pos.z = 1000;
+      light.direction = {0, 0, 1, 0};
+      light.position.z = 1000;
     }
     if (scenario == 3) {
-      frame.pos.z = 2;
+      light.position.z = 2;
       frame.settings.w = 1;
     }
     if (scenario == 4) {
-      frame.color = glm::vec4(0);
+      light.color = glm::vec4(0);
       lighting->updateImageDescriptor(lightSet, 1, sampled, *zeroRoughMap, nearest->vkSampler());
     }
     auto result = drawLighting();
@@ -391,7 +390,7 @@ int main(int argc, char**) {
                                   (blocked && x < 2 ? .05f : 0.f);
       }
     }
-    auto slopedShadow = image(VK_FORMAT_D32_SFLOAT, 4, 4, shadowDepth.data(), sizeof(shadowDepth));
+    auto slopedShadow = image(VK_FORMAT_D32_SFLOAT, 4, 4, shadowDepth.data(), sizeof(shadowDepth), true);
     lighting->updateImageDescriptor(lightSet, 6, sampled, *slopedShadow, comparison->vkSampler(),
                                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
     auto result = drawLighting();

@@ -167,17 +167,18 @@ representable inputs to the reference mesh shaders:
 - Hio texture loading through the host's installed image plugins. Integer images
   upload as RGBA8; floating-point images retain floating-point storage. Textures
   and samplers are cached by asset path/color-space/wrap configuration.
-- One selected visible positional scene light, with color, intensity, exposure,
-  transform and color temperature, interpreted through the reference spotlight
-  model. Distant/dome lights do not contribute. Without an eligible selection,
-  the engine uses a camera spotlight. Untextured meshes use gray (0.5).
+- Up to 16 visible scene lights with color, intensity, exposure, transform,
+  color temperature and independent shadows. Sphere, rect and disk lights use
+  point-light shading unless they have a shaping cone. Dome lights use six
+  shadowed directions to approximate uniform diffuse illumination. Untextured
+  meshes use gray (0.5).
 - Geometry, depth, IDs and shadow maps remain opaque. CPU picking is geometric.
 
 This is a Preview Surface subset, not a general shader compiler. MaterialX,
 shader interface indirection, specular-workflow/clearcoat/IOR/displacement inputs,
 UV transform graphs, UDIMs, mip generation, filtered transparent compositing,
-light linking, area integration/normalization/shaping and textured dome
-lighting are not implemented. Optional SSAO and spotlight shadows are available.
+light linking, area integration/normalization and textured dome
+lighting are not implemented. SSAO and scene-light shadows are enabled by default.
 Unsupported surface/node
 connections produce diagnostics. Camera/color-exposure and display transforms
 remain separate from these linear surface calculations; usdview's bright default
@@ -334,22 +335,17 @@ Settings are exposed through the existing renderer settings interface:
 | --- | --- | --- |
 | `wolfi:enableCulling` | true | GPU frustum culling compacts visible draws per batch |
 | `wolfi:enableSSAO` | true | Engine screen-space ambient occlusion |
-| `wolfi:enableShadows` | true | One 1024-square shadow map for the selected positional light |
-| `wolfi:enableCameraLight` | true | Automatic camera spotlight when no eligible positional light is selected; disable for scene lights/emission only |
+| `wolfi:enableShadows` | true | Shadow maps for every selected scene light |
+| `wolfi:enableCameraLight` | true | Automatic camera spotlight when there are no visible scene lights |
 | `wolfi:metersPerUnit` | 1.0 | Scene-distance conversion for lighting; set to 0.01 for centimeter coordinates or 0.001 for millimeters |
-| `wolfi:primaryLight` | empty string | Scene light path; automatic selection uses the first visible positional light in scene-ID order |
+| `wolfi:primaryLight` | empty string | Preferred scene light path. Remaining slots are filled in scene-ID order |
 
-The engine uses the original mesh example's Slang spotlight BRDF, distance/cone
-calculations, ambient/emissive composition, 16-tap PCF, and 16-sample SSAO.
-It evaluates one positional light through that spotlight model. Directional and
-dome lights do not contribute. An absent or invalid selection uses a camera
-spotlight with RGB (5,5,5) and ambient RGB (0.03,0.12,0.24); invalid explicit
-selections emit a diagnostic. Disabling effects restores neutral AO/shadow inputs.
-Disabling scene lights in usdview does not disable the engine's automatic camera
-light. Turn off **Automatic camera light** in the renderer settings as well to
-remove that fallback (emissive materials remain visible). Hydra defaults to
-meter-scale attenuation; its scene-unit setting is explicit and is not inferred
-from USD stage metadata. The standalone millimeter example retains its .001 scale.
+The engine evaluates up to 16 visible scene lights. When none are available,
+the optional camera spotlight uses RGB (5,5,5) and ambient RGB
+(0.03,0.12,0.24). Turn off **Automatic camera light** to remove this fallback
+when scene lights are disabled in usdview. Emissive materials remain visible.
+Hydra's explicit lighting distance setting defaults to meters. The standalone
+millimeter example uses .001.
 
 SSAO transforms the world-space G-buffer positions/normals into RH view space,
 projects column vectors with the viewport Y convention, and compares closer

@@ -203,6 +203,8 @@ void HdWolfiLight::_Sync(const HdsiPrimManagingSceneIndexObserver* o) {
   data.color = Vec(P(node, "color", GfVec3f(1)));
   data.intensity = P(node, "intensity", 1.f);
   data.exposure = P(node, "exposure", 0.f);
+  data.coneAngle = P(node, "shaping:cone:angle", 180.f);
+  data.coneSoftness = P(node, "shaping:cone:softness", 0.f);
   if (P(node, "enableColorTemperature", false))
     data.color *=
         Vec(UsdLuxBlackbodyTemperatureAsRgb(P(node, "colorTemperature", 6500.f)));

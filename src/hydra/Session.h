@@ -55,6 +55,7 @@ struct HdWolfiLightData {
   glm::mat4 transform{1.0f};
   glm::vec3 color{1.0f};
   float intensity = 1.0f, exposure = 0.0f;
+  float coneAngle = 180.0f, coneSoftness = 0.0f;
   bool visible = true;
 };
 struct HdWolfiSubsetData {

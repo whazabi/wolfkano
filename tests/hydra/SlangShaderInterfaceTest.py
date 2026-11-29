@@ -154,7 +154,7 @@ def check(compiler, directory):
     shaders = Path(directory)
     examples = shaders.parents[1] / 'examples'
     example = examples / 'mesh' / 'resources' / 'shaders'
-    for name in ('common.slang', 'shadowPass.slang', 'culling.slang'):
+    for name in ('common.slang', 'culling.slang'):
         assert (shaders / name).read_bytes() == (example / name).read_bytes(), name
     entries = {
         'gbuffer': ('vertexMain', 'fragmentMain', 'fragmentWithPicking'),
@@ -174,12 +174,10 @@ def check(compiler, directory):
                 if 'frame' in parameters:
                     frame = parameters['frame']
                     assert frame['binding']['index'] == (8 if module == 'lighting' else 4 if module == 'ssao' else 7)
-                    assert frame['type']['elementVarLayout']['binding']['size'] == 768
+                    assert frame['type']['elementVarLayout']['binding']['size'] == 7280
                     assert {k: v['binding']['offset'] for k, v in fields(frame).items()} == {
-                        'vp': 0, 'inverseVp': 64, 'shadowVp': 128,
-                        'camera': 192, 'viewport': 208, 'settings': 224,
-                        'view': 240, 'projection': 304, 'prevView': 368,
-                        'lightingCamera': 432, 'light': 624,
+                        'view': 0, 'camera': 64, 'settings': 80,
+                        'ambientCount': 96, 'lights': 112,
                     }
                 if 'draw' in parameters:
                     assert parameters['draw']['type']['elementVarLayout']['binding']['size'] == 96
@@ -190,6 +188,8 @@ def check(compiler, directory):
                         binding = parameters[param]['binding']
                         assert (binding.get('space', 0), binding['index']) == (index, 0)
                     assert parameters['bindlessBuffers']['type']['elementCount'] == 4
+                if module == 'shadowPass' and name == 'vertexMain':
+                    assert parameters['shadowDraw']['type']['elementVarLayout']['binding']['size'] == 64
                 if module == 'gbuffer' and name.startswith('fragment'):
                     outputs = 8 if name == 'fragmentWithPicking' else 6
                     assert [f['binding']['index'] for f in entry['result']['type']['fields']] == list(range(outputs))

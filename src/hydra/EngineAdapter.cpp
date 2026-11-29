@@ -440,11 +440,16 @@ void HdWolfiEngineAdapter::Sync(const HdWolfiSceneSnapshot& snapshot) {
       whzengine::RenderLight out;
       out.type = l.type == TfToken("domeLight")      ? whzengine::RenderLight::Dome
                  : l.type == TfToken("distantLight") ? whzengine::RenderLight::Directional
+                 : l.coneAngle < 180.f              ? whzengine::RenderLight::Spot
                                                      : whzengine::RenderLight::Point;
       out.transform = l.transform;
       out.color = l.color;
       out.intensity = l.intensity;
       out.exposure = l.exposure;
+      if (out.type == whzengine::RenderLight::Spot) {
+        out.outerAngle = glm::radians(l.coneAngle);
+        out.innerAngle = out.outerAngle * (1.f - glm::clamp(l.coneSoftness, 0.f, 1.f));
+      }
       out.visible = l.visible;
       _scene.lights[path.GetString()] = out;
     }
@@ -530,6 +535,7 @@ void HdWolfiEngineAdapter::GetStats(VtDictionary* output) const {
       {"surfaceVertexUploads", "wolfiSurfaceVertexUploads"},
       {"surfaceParameterUploads", "wolfiSurfaceParameterUploads"},
       {"lightingUploads", "wolfiLightingUploads"},
+      {"activeLights", "wolfiActiveLights"},
       {"bindingUpdates", "wolfiBindingUpdates"},
       {"surfaceMeshes", "wolfiSurfaceMeshes"}};
   for (const auto& [key, value] : _engine->GetStats()) {

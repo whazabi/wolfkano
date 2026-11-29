@@ -30,6 +30,8 @@ void DeferredShading::initPipeline(whzcore::Context& context,
       },
       .vertexShader = vertexShader,
       .fragmentShader = fragmentShader,
+      .pushConstants = shadow ? std::vector<VkPushConstantRange>{{vertex, 0, sizeof(glm::mat4)}}
+                              : std::vector<VkPushConstantRange>{},
       .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR},
       .colorTextureFormats = shadow ? std::vector<VkFormat>{} : formats,
       .depthTextureFormat = depth,

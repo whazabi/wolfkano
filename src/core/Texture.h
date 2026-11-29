@@ -37,6 +37,7 @@ class Texture final {
   VkFormat vkFormat() const { return _format; }
 
   VkImageView vkImageView(uint32_t mipLevel = UINT32_MAX);
+  VkImageView vkLayerView(uint32_t layer);
 
   VkImage vkImage() const { return _image; }
 
@@ -67,6 +68,7 @@ class Texture final {
   uint32_t pixelSizeInBytes() const;
 
   uint32_t numMipLevels() const { return _mipLevels; }
+  uint32_t numLayers() const { return _numLayers; }
 
   void generateMips(VkCommandBuffer cmdBuffer);
 
@@ -78,7 +80,7 @@ class Texture final {
   uint32_t getMipLevelsCount(uint32_t texWidth, uint32_t texHeight) const;
   VkImageView createImageView(const Context& ctx, VkImageViewType viewType,
                               VkFormat format, uint32_t numMipLevels, uint32_t layers,
-                              const std::string& name = "");
+                              const std::string& name = "", uint32_t firstLayer = 0);
 
   const Context& _context;
   VmaAllocator _vmaAllocator = nullptr;
@@ -90,6 +92,7 @@ class Texture final {
   VkImage _image = VK_NULL_HANDLE;
   VkImageView _imageView = VK_NULL_HANDLE;
   std::unordered_map<uint32_t, VkImageView> _imageViewFramebuffers;
+  std::unordered_map<uint32_t, VkImageView> _layerViews;
   VkFormat _format = VK_FORMAT_UNDEFINED;
   VkExtent3D _extents;
   VkImageLayout _layout = VK_IMAGE_LAYOUT_UNDEFINED;

@@ -101,6 +101,7 @@ int main(int argc, char** argv) {
   // Ambient-only illumination makes the reference gray fallback measurable,
   // independent of BRDF attenuation or the ignored display color.
   RenderLight light;
+  light.type = RenderLight::Spot;
   light.transform = glm::translate(glm::mat4(1), glm::vec3(0, 0, 2));
   light.color = glm::vec3(0);
   light.ambientColor = glm::vec3(1);
@@ -197,14 +198,10 @@ int main(int argc, char** argv) {
   render(1);
   color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
   if (std::abs(int(color[2]) - 128) > 1) return 1;
-  // Automatic selection is stable by scene ID; explicit selection can choose
-  // a later positional light without adding contributions from other lights.
+  // The preferred light gets the first slot and supplies the ambient fill.
   auto alternate = light;
   alternate.ambientColor = {.2f, .4f, .6f};
   scene.lights["zAlternate"] = alternate;
-  auto directional = light;
-  directional.type = RenderLight::Directional;
-  scene.lights["aDirectional"] = directional;
   ++scene.lightingVersion;
   renderer->Sync(scene, noUnsupportedTextures);
   render(0);
@@ -219,7 +216,10 @@ int main(int argc, char** argv) {
   frame.primaryLightId = "missing";
   render(0);
   color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
-  if (color[0] < 240 || color[1] < 240 || color[2] < 240) return 1;
+  if (std::abs(int(color[0]) - 128) > 1) return 1;
+  scene.lights.clear();
+  ++scene.lightingVersion;
+  renderer->Sync(scene, noUnsupportedTextures);
   frame.enableCameraLight = false;
   render(1);
   color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
@@ -229,6 +229,8 @@ int main(int argc, char** argv) {
   }
   frame.enableCameraLight = true;
   frame.primaryLightId.clear();
+  scene.lights["primary"] = light;
+  ++scene.lightingVersion;
   scene.meshes.at("0").selected = true;
   ++scene.meshes.at("0").revision;
   ++scene.meshVersion;
@@ -245,13 +247,18 @@ int main(int argc, char** argv) {
   render(1);
   color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
   if (std::abs(int(color[0]) - 128) > 1) return 1;
-  // An off-axis positional spotlight lights the receiver while its blocker
-  // misses the camera's center ray. The reference uses millimeter attenuation.
+  // A spotlight and a point light illuminate different channels. Both blockers
+  // miss the camera's center ray and each intercepts only its own light.
   light.transform = glm::inverse(
       glm::lookAtRH(glm::vec3(1, 0, 2), glm::vec3(0, 0, .5f), glm::vec3(0, 1, 0)));
-  light.color = glm::vec3(.0003f);
+  light.color = {0, 0, .0003f};
   light.ambientColor = glm::vec3(.02f);
   scene.lights["primary"] = light;
+  auto point = light;
+  point.type = RenderLight::Point;
+  point.transform = glm::translate(glm::mat4(1), glm::vec3(-1, 0, 2));
+  point.color = {.0003f, 0, 0};
+  scene.lights["point"] = point;
   scene.lightingVersion++;
   scene.sceneVersion++;
   renderer->Sync(scene, {});
@@ -262,21 +269,32 @@ int main(int argc, char** argv) {
   blocker.primId = 2;
   scene.meshes["blocker"] = blocker;
   frame.visibleMeshes.insert("blocker");
+  auto secondBlocker = blocker;
+  secondBlocker.transform[3].x = -.35f;
+  secondBlocker.primId = 3;
+  scene.meshes["secondBlocker"] = secondBlocker;
+  frame.visibleMeshes.insert("secondBlocker");
   ++scene.meshVersion;
   ++scene.sceneVersion;
   renderer->Sync(scene, {});
   frame.enableCulling = true;
   frame.enableSSAO = frame.enableShadows = false;
   render(0);
-  const int unshadowed =
-      static_cast<const unsigned char*>(pixels->map())[(16 * 32 + 16) * 4 + 2];
+  const std::array<int, 2> unshadowed{color[0], color[2]};
+  const double shadowPasses = renderer->GetStats().at("shadowPasses");
+  frame.visibleMeshes.erase("secondBlocker");
   frame.enableShadows = true;
   render(1);
-  const int shadowed =
-      static_cast<const unsigned char*>(pixels->map())[(16 * 32 + 16) * 4 + 2];
-  if (unshadowed < 40 || shadowed > unshadowed / 2) {
-    std::cerr << "Shared shadow pass failed: " << unshadowed << " -> " << shadowed
-              << "\n";
+  if (unshadowed[0] < 40 || unshadowed[1] < 40 ||
+      std::abs(int(color[0]) - unshadowed[0]) > 1 || color[2] > unshadowed[1] / 2 ||
+      renderer->GetStats().at("shadowPasses") != shadowPasses + 7) {
+    std::cerr << "Spotlight did not cast an independent shadow\n";
+    return 1;
+  }
+  frame.visibleMeshes.insert("secondBlocker");
+  render(1);
+  if (color[0] > unshadowed[0] / 2 || color[2] > unshadowed[1] / 2) {
+    std::cerr << "Point light or spotlight shadow was missing\n";
     return 1;
   }
   frame.enableSSAO = true;
@@ -290,10 +308,66 @@ int main(int argc, char** argv) {
   frame.enableSSAO = frame.enableShadows = false;
   render(1);
   color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
-  if (std::abs(int(color[2]) - unshadowed) > 1) {
+  if (std::abs(int(color[2]) - unshadowed[1]) > 1) {
     std::cerr << "Disabled effects retained stale inputs\n";
     return 1;
   }
+  auto directional = light;
+  directional.type = RenderLight::Directional;
+  directional.color = glm::vec3(2);
+  directional.ambientColor = glm::vec3(0);
+  scene.lights = {{"sun", directional}};
+  ++scene.lightingVersion;
+  renderer->Sync(scene, {});
+  render(0);
+  const int sunlit = color[1];
+  frame.enableShadows = true;
+  render(0);
+  if (sunlit < 40 || color[1] > sunlit / 2) {
+    std::cerr << "Directional light failed to shadow the receiver\n";
+    return 1;
+  }
+
+  // Move the camera off the vertical ray so it can see underneath the blocker.
+  const auto originalView = frame.view;
+  frame.view = glm::lookAtRH(glm::vec3(1, 0, 2), glm::vec3(0, 0, .5f), glm::vec3(0, 1, 0));
+  scene.meshes["blocker"].transform[3].x = 0;
+  ++scene.meshes["blocker"].revision;
+  ++scene.meshVersion;
+  auto dome = directional;
+  dome.type = RenderLight::Dome;
+  dome.color = glm::vec3(1);
+  scene.lights = {{"dome", dome}};
+  ++scene.lightingVersion;
+  renderer->Sync(scene, {});
+  frame.enableShadows = false;
+  render(0);
+  const int skyLit = color[1];
+  frame.enableShadows = true;
+  render(0);
+  if (skyLit < 30 || color[1] > skyLit / 2) {
+    std::cerr << "Dome light failed to shadow the receiver\n";
+    return 1;
+  }
+  frame.view = originalView;
+
+  // Fill the light array and verify that one extra visible light is capped.
+  scene.lights.clear();
+  directional.color = glm::vec3(.05f);
+  for (uint32_t i = 0; i <= maxLights; ++i)
+    scene.lights["sun" + std::to_string(i)] = directional;
+  ++scene.lightingVersion;
+  renderer->Sync(scene, {});
+  frame.enableShadows = true;
+  const auto beforeCap = renderer->GetStats().at("shadowPasses");
+  render(0);
+  if (renderer->GetStats().at("activeLights") != maxLights ||
+      renderer->GetStats().at("shadowPasses") != beforeCap + maxLights) {
+    std::cerr << "The configured light cap did not bound the shadow passes\n";
+    return 1;
+  }
+  scene.lights.clear();
+  ++scene.lightingVersion;
   scene.meshes.clear();
   scene.meshVersion++;
   scene.sceneVersion++;

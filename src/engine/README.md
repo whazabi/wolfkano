@@ -45,20 +45,22 @@ plane at 0. Native outputs, camera attachments, and shadow maps use reversed
 32-bit float depth. The Hydra adapter requests forward depth only for its
 OpenUSD depth AOV and host compositing.
 
-The first visible positional light in scene-ID order is selected automatically.
-`primaryLightId` chooses an explicit scene light. Invalid explicit selections
-produce a diagnostic and use the camera spotlight. Directional and dome lights
-do not contribute. Camera fallback RGB is (5,5,5); ambient is (0.03,0.12,0.24).
-Every positional light uses the reference spotlight model, including its original
-cone values and host-supplied distance scaling. SSAO and shadows are enabled by
-default and can be controlled through `FrameRequest` or Hydra settings.
+The engine renders up to `maxLights` (16) visible lights in scene-ID order.
+`primaryLightId` gives a visible light the first slot. If the scene has no
+visible lights, the optional camera spotlight provides RGB (5,5,5) and ambient
+RGB (0.03,0.12,0.24). The first selected non-dome light supplies the ambient
+fill. Emissive surfaces also contribute without scene lights.
 
-`FrameRequest.lightDistanceScale` explicitly converts scene distances to meters;
-the native default is .001 for the original example. Hydra supplies 1 by default,
-matching the meter-authored Bistro USD. `enableCameraLight=false` disables both
-direct and ambient camera-fallback contributions without disabling selected scene
-lights or emissive materials. The shadow filter compares each texel against
-the receiver triangle's plane in reversed light-space depth.
+Point lights use six shadow faces, directional lights use an orthographic
+shadow map, and spotlights use a perspective map or six faces for wide cones.
+Dome lights approximate uniform diffuse illumination using six shadowed
+directions. Each shadow comparison uses reversed depth and receiver-plane PCF.
+Shadow-map resolution scales with the number of faces to limit GPU memory.
+SSAO and shadows are enabled by default and can be controlled through
+`FrameRequest` or Hydra settings.
+
+`FrameRequest.lightDistanceScale` converts scene distances to meters. The native
+default is .001 for the original example, and Hydra defaults to 1.
 
 SSAO adapts the world-space G-buffer into RH view space through frame binding 4.
 It projects column vectors, flips UV Y for the negative viewport, compares depth

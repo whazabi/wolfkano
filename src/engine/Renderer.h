@@ -18,6 +18,8 @@
 #include "core/Context.h"
 
 namespace whzengine {
+inline constexpr uint32_t maxLights = 16;
+
 struct RendererCreateInfo {
   std::shared_ptr<whzcore::Context> context;
   std::string shaderDirectory;
@@ -44,7 +46,8 @@ struct FrameRequest {
   // An explicit previous view overrides engine history (e.g. offline frame evaluation).
   glm::mat4 previousView{1};
   bool hasPreviousView = false;
-  std::string cameraId, primaryLightId;
+  std::string cameraId;
+  std::string primaryLightId;  // Give this scene light the first slot.
   glm::vec3 camera{0};
   glm::vec4 clearColor{0};
   float clearDepth = kDepthClear;

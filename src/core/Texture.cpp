@@ -76,8 +76,9 @@ Texture::Texture(const Context& ctx, VkImageType type, VkFormat format,
 
   _viewType = imageViewType;
 
-  _imageView =
-      createImageView(_context, _viewType, _format, _mipLevels, _numLayers, _debugName);
+  _imageView = createImageView(_context, _viewType, _format, _mipLevels,
+                               _multiView ? VK_REMAINING_ARRAY_LAYERS : _numLayers,
+                               _debugName);
 }
 
 Texture::Texture(const Context& ctx, VkDevice dev, VkImage img, VkFormat format,
@@ -95,10 +96,12 @@ Texture::Texture(const Context& ctx, VkDevice dev, VkImage img, VkFormat format,
 
   _imageView = createImageView(
       _context, !multiView ? VK_IMAGE_VIEW_TYPE_2D : VK_IMAGE_VIEW_TYPE_2D_ARRAY, _format,
-      1, _numLayers, _debugName);
+      1, _multiView ? VK_REMAINING_ARRAY_LAYERS : _numLayers, _debugName);
 }
 
 Texture::~Texture() {
+  for (const auto& imageView : _layerViews)
+    _context.vk().vkDestroyImageView(_context.device(), imageView.second, nullptr);
   for (const auto& imageView : _imageViewFramebuffers) {
     _context.vk().vkDestroyImageView(_context.device(), imageView.second, nullptr);
   }
@@ -108,6 +111,15 @@ Texture::~Texture() {
   if (_ownVkImage) {
     vmaDestroyImage(_vmaAllocator, _image, _vmaAllocation);
   }
+}
+
+VkImageView Texture::vkLayerView(uint32_t layer) {
+  ASSERT(_type == VK_IMAGE_TYPE_2D && layer < _numLayers, "Invalid 2D texture layer");
+  if (auto it = _layerViews.find(layer); it != _layerViews.end()) return it->second;
+  auto view = createImageView(_context, VK_IMAGE_VIEW_TYPE_2D, _format, 1, 1,
+                              _debugName, layer);
+  _layerViews.emplace(layer, view);
+  return view;
 }
 
 VkImageView Texture::vkImageView(uint32_t mipLevel) {
@@ -550,7 +562,8 @@ std::vector<std::shared_ptr<VkImageView>> Texture::generateViewForMips() {
 
 VkImageView Texture::createImageView(const Context& ctx, VkImageViewType viewType,
                                      VkFormat format, uint32_t numMipLevels,
-                                     uint32_t layers, const std::string& name) {
+                                     uint32_t layers, const std::string& name,
+                                     uint32_t firstLayer) {
   const VkImageAspectFlags aspectMask = isDepth()     ? VK_IMAGE_ASPECT_DEPTH_BIT
                                         : isStencil() ? VK_IMAGE_ASPECT_STENCIL_BIT
                                                       : VK_IMAGE_ASPECT_COLOR_BIT;
@@ -572,8 +585,8 @@ VkImageView Texture::createImageView(const Context& ctx, VkImageViewType viewTyp
               .aspectMask = aspectMask,
               .baseMipLevel = 0,
               .levelCount = numMipLevels,
-              .baseArrayLayer = 0,
-              .layerCount = _multiView ? VK_REMAINING_ARRAY_LAYERS : layers,
+              .baseArrayLayer = firstLayer,
+              .layerCount = layers,
           },
   };
 

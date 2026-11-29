@@ -688,7 +688,7 @@ HdWolfiRenderer::LegacyRenderControl::GetRenderSettingDescriptors() const {
       {"Shadows", TfToken("wolfi:enableShadows"), VtValue(true)},
       {"Automatic camera light", TfToken("wolfi:enableCameraLight"), VtValue(true)},
       {"Scene meters per unit (lighting)", TfToken("wolfi:metersPerUnit"), VtValue(1.f)},
-      {"Primary positional light (empty = automatic)", TfToken("wolfi:primaryLight"),
+      {"First scene light (empty = scene order)", TfToken("wolfi:primaryLight"),
        VtValue(std::string())}};
 }
 VtValue HdWolfiRenderer::LegacyRenderControl::GetRenderSetting(

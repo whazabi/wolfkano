@@ -6,7 +6,8 @@ def testUsdviewInputFunction(appController):
     # Keep changing frame-time text out of reference images.
     appController._dataModel.viewSettings.showHUD = False
     appController._dataModel.viewSettings.ambientLightOnly = False
-    # Distant lights are excluded by the single positional-light contract.
+    # Keep the material fixture lit by the point light alone.
+    stage.GetPrimAtPath('/World/Sun').SetActive(False)
     point = UsdLux.SphereLight.Define(stage, '/World/Point')
     point.CreateIntensityAttr(12)
     move = point.AddTranslateOp()
