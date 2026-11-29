@@ -7,10 +7,12 @@
 #include <glm/glm.hpp>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
 
+#include "Depth.h"
 #include "RenderScene.h"
 #include "TextureLoading.h"
 #include "core/Context.h"
@@ -37,16 +39,20 @@ struct ExternalImageDesc {
 };
 struct FrameRequest {
   std::array<ExternalImageDesc, 4> outputs;  // color, depth, prim ID, instance ID
-  glm::mat4 view{1}, projection{1};
+  glm::mat4 view{1};
+  glm::mat4 projection{1};  // Reversed Vulkan depth. See Depth.h.
   // An explicit previous view overrides engine history (e.g. offline frame evaluation).
   glm::mat4 previousView{1};
   bool hasPreviousView = false;
   std::string cameraId, primaryLightId;
   glm::vec3 camera{0};
   glm::vec4 clearColor{0};
-  float clearDepth = 1;
+  float clearDepth = kDepthClear;
+  // OpenUSD's host compositor requires forward depth. Supplying its clear
+  // value requests conversion on export and overrides clearDepth.
+  std::optional<float> forwardDepthClear;
   int clearPrimId = -1, clearInstanceId = -1;
-  bool enableCulling = true, enableSSAO = false, enableShadows = false;
+  bool enableCulling = true, enableSSAO = true, enableShadows = true;
   bool enableCameraLight = true;
   // Convert scene distances to the lighting model's meter convention.
   // The native example uses millimeter coordinates; Hydra supplies its own scale.

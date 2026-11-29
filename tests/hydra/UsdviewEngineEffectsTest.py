@@ -11,9 +11,13 @@ def testUsdviewInputFunction(appController):
 
     before = draw()
     assert before['wolfiDeferredFrames'] > 0
+    assert before['wolfiSsaoPasses'] > 0
+    assert before['wolfiShadowPasses'] > 0
     assert engine.GetRendererSetting('wolfi:primaryLight') == ''
     assert engine.GetRendererSetting('wolfi:enableCameraLight')
     assert engine.GetRendererSetting('wolfi:metersPerUnit') == 1.0
+    for name in ('wolfi:enableSSAO', 'wolfi:enableShadows'):
+        assert engine.GetRendererSetting(name)
     engine.SetRendererSetting('wolfi:enableCameraLight', False)
     draw()
     image = appController.GrabViewportShot()
@@ -24,9 +28,6 @@ def testUsdviewInputFunction(appController):
     engine.SetRendererSetting('wolfi:primaryLight', '/World/Sun')
     draw()  # Distant lights are rejected with a camera-fallback diagnostic.
     engine.SetRendererSetting('wolfi:primaryLight', '')
-    for name in ('wolfi:enableSSAO', 'wolfi:enableShadows'):
-        assert not engine.GetRendererSetting(name)
-        engine.SetRendererSetting(name, True)
     effects = draw()
     assert effects['wolfiSsaoPasses'] > before['wolfiSsaoPasses']
     assert effects['wolfiShadowPasses'] > before['wolfiShadowPasses']
@@ -38,4 +39,4 @@ def testUsdviewInputFunction(appController):
     assert after['wolfiShadowPasses'] == effects['wolfiShadowPasses']
     assert after['wolfiCullingPasses'] == effects['wolfiCullingPasses']
     assert after['wolfiSurfaceVertexUploads'] == before['wolfiSurfaceVertexUploads']
-    print('PASS: shared deferred renderer, optional SSAO/shadows/culling and retained geometry')
+    print('PASS: default SSAO/shadows, effects toggles and retained geometry')

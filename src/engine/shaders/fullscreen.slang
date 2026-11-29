@@ -28,7 +28,7 @@ static const float nearDistance = 10.0f;
 static const float farDistance = 4000.0f;
 
 float calculateLinearDepth(float depth) {
-  return (2.0 * nearDistance) / (farDistance + nearDistance - depth * (farDistance - nearDistance));
+  return nearDistance / (nearDistance + depth * (farDistance - nearDistance));
 }
 
 [shader("vertex")]

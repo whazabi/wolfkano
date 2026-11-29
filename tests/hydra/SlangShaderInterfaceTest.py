@@ -26,7 +26,11 @@ def compile_shader(compiler, path, name, work):
 
     instructions = []
     words = [word for (word,) in struct.iter_unpack('<I', binary.read_bytes())]
-    assert words[:2] == [0x07230203, 0x00010300], path
+    versions = (0x00010300,)
+    if path.stem == 'gbuffer' and name.startswith('fragment'):
+        # Slang can upgrade derivative-using G-buffer entries to SPIR-V 1.4.
+        versions += (0x00010400,)
+    assert words[0] == 0x07230203 and words[1] in versions, path
     i = 5
     while i < len(words):
         count, opcode = words[i] >> 16, words[i] & 0xffff
@@ -197,6 +201,8 @@ def check(compiler, directory):
                         'gBufferWorldNormal', 'gBufferSpecular', 'gBufferBaseColor',
                         'gBufferDepth', 'gBufferPosition', 'ambientOcclusion',
                         'shadowMap', 'emissive')] == list(range(8))
+                    # OpExecutionMode, DepthReplacing
+                    assert any(opcode == 16 and args[1] == 12 for opcode, args in instructions)
                 if 'threadGroupSize' in entry:
                     assert entry['threadGroupSize'] == ([256, 1, 1] if module.startswith('culling') else [16, 16, 1])
                 if module == 'ssao':

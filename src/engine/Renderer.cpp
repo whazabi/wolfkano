@@ -11,8 +11,8 @@
 #include <iostream>
 #include <iterator>
 #include <numeric>
-#include <tuple>
 #include <stdexcept>
+#include <tuple>
 #include <type_traits>
 
 #include "CullingComputePass.h"
@@ -36,9 +36,10 @@ void TransitionExternalImage(whzcore::Context& c, VkCommandBuffer cmd,
   b.newLayout = next;
   b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   b.image = image.image;
-  b.subresourceRange = {VkImageAspectFlags(image.format == VK_FORMAT_D32_SFLOAT ? VK_IMAGE_ASPECT_DEPTH_BIT
-                                                             : VK_IMAGE_ASPECT_COLOR_BIT),
-                        0, 1, 0, 1};
+  b.subresourceRange = {
+      VkImageAspectFlags(image.format == kDepthFormat ? VK_IMAGE_ASPECT_DEPTH_BIT
+                                                      : VK_IMAGE_ASPECT_COLOR_BIT),
+      0, 1, 0, 1};
   b.srcAccessMask = image.layout == VK_IMAGE_LAYOUT_UNDEFINED
                         ? 0
                         : VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
@@ -68,7 +69,9 @@ struct FrameData {
   glm::vec4 camera{0};
   glm::vec4 viewport{}, settings{};
   glm::mat4 view{1}, projection{1}, prevView{1};
-  struct Transforms { glm::mat4 viewProj{1}, viewProjInv{1}, viewInv{1}; } lightingCamera;
+  struct Transforms {
+    glm::mat4 viewProj{1}, viewProjInv{1}, viewInv{1};
+  } lightingCamera;
   struct Light {
     glm::vec4 pos{}, dir{}, color{}, ambientColor{};
     glm::mat4 VP{1};
@@ -90,13 +93,14 @@ SurfaceMaterial ReferenceMaterial(SurfaceMaterial m) {
   const auto& rough = m.textures[1];
   const auto& metal = m.textures[2];
   bool combined = !rough.file.empty() && rough.file == metal.file &&
-      rough.uvName == metal.uvName && rough.wrapS == metal.wrapS &&
-      rough.wrapT == metal.wrapT && rough.srgb == metal.srgb &&
-      rough.channel == 1 && metal.channel == 2;
+                  rough.uvName == metal.uvName && rough.wrapS == metal.wrapS &&
+                  rough.wrapT == metal.wrapT && rough.srgb == metal.srgb &&
+                  rough.channel == 1 && metal.channel == 2;
   if (!combined) m.textures[1] = {};
   m.textures[2] = {};
   m.textures[5] = {};
-  if (!m.supported) for (auto& t : m.textures) t = {};
+  if (!m.supported)
+    for (auto& t : m.textures) t = {};
   return m;
 }
 std::string Key(const TextureBinding& t, int slot) {
@@ -169,12 +173,13 @@ struct TargetSet {
   std::vector<std::shared_ptr<whzcore::Pipeline>> passes;
   std::shared_ptr<whzcore::Sampler> sampler, comparison;
   std::array<std::shared_ptr<whzcore::Texture>, 6> gbuffer;
-  std::shared_ptr<whzcore::Texture> ao, shadow;
-  VkDescriptorSet lightingSet = VK_NULL_HANDLE, ssaoSet = VK_NULL_HANDLE, selectionSet = VK_NULL_HANDLE;
+  std::shared_ptr<whzcore::Texture> ao, cameraDepth, shadow;
+  VkDescriptorSet lightingSet = VK_NULL_HANDLE, ssaoSet = VK_NULL_HANDLE,
+                  selectionSet = VK_NULL_HANDLE;
   std::array<VkImage, 4> outputs{};
   std::array<VkImageView, 8> geometryViews;
   std::array<VkImageView, 1> colorView;
-  VkImageView depthView, shadowView;
+  VkImageView outputDepthView, shadowView;
   VkExtent2D extent{};
   ~TargetSet() {
     if (lightingSet) passes[1]->freeDescriptorSet(lightingSet);
@@ -214,8 +219,9 @@ void ImageBarrier(whzcore::Context& c, VkCommandBuffer cmd, whzcore::Texture& t,
   b.newLayout = next;
   b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   b.image = t.vkImage();
-  b.subresourceRange = {
-      VkImageAspectFlags(t.isDepth() ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT), 0, 1, 0, 1};
+  b.subresourceRange = {VkImageAspectFlags(t.isDepth() ? VK_IMAGE_ASPECT_DEPTH_BIT
+                                                       : VK_IMAGE_ASPECT_COLOR_BIT),
+                        0, 1, 0, 1};
   if (t.isStencil()) b.subresourceRange.aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
   b.srcAccessMask = b.oldLayout == VK_IMAGE_LAYOUT_UNDEFINED
                         ? 0
@@ -258,7 +264,8 @@ struct Renderer::Impl {
   void FlushCopies() {
     if (pendingCopies.empty()) return;
     const auto start = Clock::now();
-    const auto& submit = info.submitBufferCopies ? info.submitBufferCopies : info.submitImmediate;
+    const auto& submit =
+        info.submitBufferCopies ? info.submitBufferCopies : info.submitImmediate;
     submit([&](VkCommandBuffer cmd) {
       for (const auto& c : pendingCopies) {
         VkBufferCopy copy{0, 0, c.bytes};
@@ -272,8 +279,8 @@ struct Renderer::Impl {
       context->vk().vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
                                          VK_PIPELINE_STAGE_VERTEX_INPUT_BIT |
                                              VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
-                                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1,
-                                         &barrier, 0, nullptr, 0, nullptr);
+                                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                         0, 1, &barrier, 0, nullptr, 0, nullptr);
     });
     stats["bufferCopySubmitMs"] += Ms(start);
     stats["bufferCopyFlushes"]++;
@@ -307,31 +314,36 @@ struct Renderer::Impl {
   std::map<std::string, double> stats;
   uint64_t meshVersion = ~uint64_t(0), materialVersion = ~uint64_t(0),
            subsetVersion = ~uint64_t(0), lightVersion = ~uint64_t(0);
-  VkFormat outputFormat = VK_FORMAT_UNDEFINED, depthFormat = VK_FORMAT_UNDEFINED;
-  explicit Impl(RendererCreateInfo i) : info(std::move(i)), workers(info.geometryWorkers), context(info.context) {
+  VkFormat outputFormat = VK_FORMAT_UNDEFINED;
+  explicit Impl(RendererCreateInfo i)
+      : info(std::move(i)), workers(info.geometryWorkers), context(info.context) {
     if (!context || !info.submitImmediate || !info.frameSlots)
       throw std::invalid_argument(
           "Engine renderer needs context, frame slots and upload submission");
     if (!context->drawIndirectCountEnabled())
-      throw std::runtime_error("Deferred engine requires the Vulkan drawIndirectCount feature");
+      throw std::runtime_error(
+          "Deferred engine requires the Vulkan drawIndirectCount feature");
     if (!std::filesystem::is_regular_file(std::filesystem::path(info.shaderDirectory) /
                                           "gbuffer.slang"))
       throw std::runtime_error("Engine shaders not found in " + info.shaderDirectory);
     const auto& limits = context->physicalDevice().properties().properties.limits;
-    if (limits.maxBoundDescriptorSets < 5 || limits.maxPerStageDescriptorStorageBuffers < 5 ||
+    if (limits.maxBoundDescriptorSets < 5 ||
+        limits.maxPerStageDescriptorStorageBuffers < 5 ||
         limits.maxDescriptorSetStorageBuffers < 5 || limits.maxPerStageResources < 10 ||
-        limits.maxPerStageDescriptorSampledImages < 4 || limits.maxDescriptorSetSampledImages < 4)
+        limits.maxPerStageDescriptorSampledImages < 4 ||
+        limits.maxDescriptorSetSampledImages < 4)
       throw std::runtime_error(
-          "Deferred engine requires bindless descriptor capacity for at least four textures "
+          "Deferred engine requires bindless descriptor capacity for at least four "
+          "textures "
           "per draw and five storage buffers");
-    textureCapacity = std::min({1024u, limits.maxPerStageDescriptorSampledImages,
-                                limits.maxDescriptorSetSampledImages,
-                                limits.maxPerStageResources - 6});
+    textureCapacity =
+        std::min({1024u, limits.maxPerStageDescriptorSampledImages,
+                  limits.maxDescriptorSetSampledImages, limits.maxPerStageResources - 6});
     stats["geometryWorkers"] = std::max<size_t>(1, info.geometryWorkers);
     stats["bindlessRendering"] = 1;
     if (limits.maxColorAttachments < 8 || limits.maxFragmentOutputAttachments < 8 ||
-        limits.maxFragmentCombinedOutputResources < 8 || limits.maxPerStageDescriptorSamplers < 8 ||
-        limits.maxPushConstantsSize < 96)
+        limits.maxFragmentCombinedOutputResources < 8 ||
+        limits.maxPerStageDescriptorSamplers < 8 || limits.maxPushConstantsSize < 96)
       throw std::runtime_error(
           "Deferred engine requires eight color attachments/samplers and 96-byte push "
           "constants");
@@ -365,12 +377,12 @@ struct Renderer::Impl {
     nearest = context->createSampler(
         VK_FILTER_NEAREST, VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
         VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, 0);
-    comparison = std::make_shared<whzcore::Sampler>(*context,
-        VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    comparison = std::make_shared<whzcore::Sampler>(
+        *context, VK_FILTER_NEAREST, VK_FILTER_NEAREST,
         VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-        0, true, VK_COMPARE_OP_LESS_OR_EQUAL, "reference PCF");
-    for (auto format : {VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT, VK_FORMAT_R32G32B32A32_SFLOAT,
-                        VK_FORMAT_R32_SINT}) {
+        VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, 0, true, kDepthCompareOp, "shadow PCF");
+    for (auto format : {VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT,
+                        VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R32_SINT}) {
       VkFormatProperties properties{};
       context->instanceVk().vkGetPhysicalDeviceFormatProperties(
           context->physicalDevice().vkPhysicalDevice(), format, &properties);
@@ -388,15 +400,15 @@ struct Renderer::Impl {
     const auto format = pixels.floatingPoint ? VK_FORMAT_R32G32B32A32_SFLOAT
                         : t.srgb             ? VK_FORMAT_R8G8B8A8_SRGB
                                              : VK_FORMAT_R8G8B8A8_UNORM;
-    const auto bytes = pixels.floatingPoint
-                           ? std::as_bytes(std::span(pixels.floats))
-                           : std::as_bytes(pixels.BytePixels());
+    const auto bytes = pixels.floatingPoint ? std::as_bytes(std::span(pixels.floats))
+                                            : std::as_bytes(pixels.BytePixels());
     image.texture = context->createTexture(
         VK_IMAGE_TYPE_2D, format, 0,
         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
         {uint32_t(pixels.width), uint32_t(pixels.height), 1}, 1, 1,
         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    auto staging = context->createStagingBuffer(bytes.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    auto staging =
+        context->createStagingBuffer(bytes.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
     staging->copyDataToBuffer(bytes.data(), bytes.size());
     staging->upload();
     info.submitImmediate([&](VkCommandBuffer cmd) {
@@ -470,7 +482,8 @@ struct Renderer::Impl {
         auto k = Key(t, slot);
         if (!t.file.empty() && !textures.contains(k) && pending.insert(k).second) {
           if (provider.decodeByFile) {
-            auto [request, inserted] = requestsByFile.try_emplace(t.file, requests.size());
+            auto [request, inserted] =
+                requestsByFile.try_emplace(t.file, requests.size());
             if (!inserted) {
               requests[request->second].otherTargets.push_back({std::move(k), t});
               continue;
@@ -493,7 +506,9 @@ struct Renderer::Impl {
     auto queue = detail::RunTextureLoadQueue(
         requests.size(), workers, 512ull * 1024 * 1024,
         [&](size_t i) { return requests[i].weight; },
-        [&](size_t i) { return provider.decode(requests[i].target.texture, requests[i].slot); },
+        [&](size_t i) {
+          return provider.decode(requests[i].target.texture, requests[i].slot);
+        },
         [&](size_t i, DecodedImage&& pixels) {
           const auto& request = requests[i];
           textures[request.target.key] = Upload(request.target.texture, pixels);
@@ -513,7 +528,8 @@ struct Renderer::Impl {
     std::vector<Group*> consumers;
     std::shared_ptr<Geometry> result;
   };
-  using GeometryKey = std::tuple<const RenderGeometry*, std::array<std::string, 2>, uint64_t>;
+  using GeometryKey =
+      std::tuple<const RenderGeometry*, std::array<std::string, 2>, uint64_t>;
   std::map<GeometryKey, std::weak_ptr<Geometry>> geometries;
 
   static GeometryKey CacheKey(const RenderGeometry* source,
@@ -523,16 +539,15 @@ struct Renderer::Impl {
     for (auto c : corners) hash = (hash ^ c) * 1099511628211ull;
     return {source, uvNames, hash};
   }
-  void PreparePasses(VkFormat color, VkFormat depth) {
-    if (geometryPass && color == outputFormat && depth == depthFormat) return;
+  void PreparePasses(VkFormat color) {
+    if (geometryPass && color == outputFormat) return;
     outputFormat = color;
-    depthFormat = depth;
-    deferred.initPipeline(*context, info.shaderDirectory, depth, textureCapacity);
+    deferred.initPipeline(*context, info.shaderDirectory, kDepthFormat, textureCapacity);
     geometryPass = deferred.pipeline();
-    lighting.initPipeline(*context, info.shaderDirectory, color, depth);
+    lighting.initPipeline(*context, info.shaderDirectory, color, kDepthFormat);
     lightingPass = lighting.pipeline();
     if (!shadowPass) {
-      deferredShadow.initPipeline(*context, info.shaderDirectory, VK_FORMAT_D32_SFLOAT,
+      deferredShadow.initPipeline(*context, info.shaderDirectory, kDepthFormat,
                                   textureCapacity, true);
       shadowPass = deferredShadow.pipeline();
       ssao.initPipeline(*context, info.shaderDirectory);
@@ -543,8 +558,8 @@ struct Renderer::Impl {
     constexpr auto vertex = VK_SHADER_STAGE_VERTEX_BIT;
     constexpr auto fragment = VK_SHADER_STAGE_FRAGMENT_BIT;
     static_assert(std::is_standard_layout_v<LineVertex>);
-    constexpr VkVertexInputBindingDescription lineBinding{
-        0, sizeof(LineVertex), VK_VERTEX_INPUT_RATE_VERTEX};
+    constexpr VkVertexInputBindingDescription lineBinding{0, sizeof(LineVertex),
+                                                          VK_VERTEX_INPUT_RATE_VERTEX};
     constexpr VkVertexInputAttributeDescription lineAttributes[]{
         {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(LineVertex, position)},
         {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(LineVertex, color)},
@@ -552,7 +567,8 @@ struct Renderer::Impl {
 
     const auto lines = info.shaderDirectory + "/lines.slang";
     const auto lineVertex = context->createShaderModule(lines, vertex, "vertexMain");
-    const auto lineFragment = context->createShaderModule(lines, fragment, "fragmentMain");
+    const auto lineFragment =
+        context->createShaderModule(lines, fragment, "fragmentMain");
     linePass = context->createGraphicsPipeline({
         .sets = {{0, {}}},
         .vertexShader = lineVertex,
@@ -560,19 +576,20 @@ struct Renderer::Impl {
         .pushConstants = {{vertex | fragment, 0, sizeof(Constants)}},
         .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR},
         .colorTextureFormats = {color},
-        .depthTextureFormat = depth,
+        .depthTextureFormat = kDepthFormat,
         .primTopology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
         .cullMode = VK_CULL_MODE_NONE,
-        .depthTestEnabled = depth != VK_FORMAT_UNDEFINED,
+        .depthTestEnabled = true,
         .depthWriteEnabled = false,
-        .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
-        .vertexInputInfo = {
-            .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
-            .vertexBindingDescriptionCount = 1,
-            .pVertexBindingDescriptions = &lineBinding,
-            .vertexAttributeDescriptionCount = std::size(lineAttributes),
-            .pVertexAttributeDescriptions = lineAttributes,
-        },
+        .depthCompareOp = kDepthCompareOp,
+        .vertexInputInfo =
+            {
+                .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+                .vertexBindingDescriptionCount = 1,
+                .pVertexBindingDescriptions = &lineBinding,
+                .vertexAttributeDescriptionCount = std::size(lineAttributes),
+                .pVertexAttributeDescriptions = lineAttributes,
+            },
         .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
     });
 
@@ -581,11 +598,12 @@ struct Renderer::Impl {
     const auto selectionFragment = context->createShaderModule(
         info.shaderDirectory + "/selection.slang", fragment, "fragmentMain");
     selectionPass = context->createGraphicsPipeline({
-        .sets = {{0, {
-            {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, fragment},
-            {1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, fragment},
-            {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, fragment},
-        }}},
+        .sets = {{0,
+                  {
+                      {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, fragment},
+                      {1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, fragment},
+                      {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, fragment},
+                  }}},
         .vertexShader = selectionVertex,
         .fragmentShader = selectionFragment,
         .pushConstants = {{vertex | fragment, 0, sizeof(uint32_t)}},
@@ -595,7 +613,6 @@ struct Renderer::Impl {
         .cullMode = VK_CULL_MODE_NONE,
         .depthTestEnabled = false,
         .depthWriteEnabled = false,
-        .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
         .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
     });
   }
@@ -604,10 +621,9 @@ struct Renderer::Impl {
     auto next = std::make_shared<BindlessBatches>();
     const auto& limits = context->physicalDevice().properties().properties.limits;
     const size_t maxVertices = limits.maxStorageBufferRange / sizeof(Vertex);
-    const size_t maxDraws =
-        std::min({size_t(limits.maxDrawIndirectCount),
-                  size_t(limits.maxComputeWorkGroupCount[0]) * 256,
-                  limits.maxStorageBufferRange / sizeof(Material)});
+    const size_t maxDraws = std::min({size_t(limits.maxDrawIndirectCount),
+                                      size_t(limits.maxComputeWorkGroupCount[0]) * 256,
+                                      limits.maxStorageBufferRange / sizeof(Material)});
     constexpr std::array<int, 4> slots{0, 1, 3, 4};
     std::vector<detail::BatchSource> sources;
     sources.reserve(nextGroups.size());
@@ -626,32 +642,35 @@ struct Renderer::Impl {
         if (const auto& texture = group->textures[slots[i]].texture)
           source.views[i] = texture->vkImageView();
     }
-    detail::PlanSurfaceBatches(sources, maxVertices, maxDraws, textureCapacity,
+    detail::PlanSurfaceBatches(
+        sources, maxVertices, maxDraws, textureCapacity,
         [&](detail::SurfaceBatchPlan& plan) {
-      stats["batchPlanMs"] += Ms(planStart);
-      const auto fillStart = Clock::now();
-      auto data = detail::FillSurfaceBatch(sources, plan, workers);
-      stats["batchFillMs"] += Ms(fillStart);
-      constexpr auto storage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-      BindlessBatch batch;
-      for (auto [group, slot] : plan.textures)
-        batch.textures.push_back(nextGroups[group]->textures[slots[slot]]);
-      if (batch.textures.empty()) batch.textures.push_back(defaultImage);
-      batch.commands = std::move(plan.commands);
-      batch.groups = std::move(plan.groups);
-      batch.buffers = {
-          UploadBuffer(data.vertices.get(), plan.count * sizeof(Vertex), storage),
-          UploadBuffer(data.indices.get(), plan.count * sizeof(uint32_t),
-                       storage | VK_BUFFER_USAGE_INDEX_BUFFER_BIT),
-          UploadBuffer(batch.commands.data(),
-                       batch.commands.size() * sizeof(IndirectDrawAndMeshData), storage),
-          UploadBuffer(plan.materials.data(), plan.materials.size() * sizeof(Material),
-                       storage),
-      };
-      batch.pickingIds = UploadBuffer(plan.ids.data(), plan.ids.size() * sizeof(glm::ivec2), storage);
-      next->push_back(std::move(batch));
-      planStart = Clock::now();
-    });
+          stats["batchPlanMs"] += Ms(planStart);
+          const auto fillStart = Clock::now();
+          auto data = detail::FillSurfaceBatch(sources, plan, workers);
+          stats["batchFillMs"] += Ms(fillStart);
+          constexpr auto storage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+          BindlessBatch batch;
+          for (auto [group, slot] : plan.textures)
+            batch.textures.push_back(nextGroups[group]->textures[slots[slot]]);
+          if (batch.textures.empty()) batch.textures.push_back(defaultImage);
+          batch.commands = std::move(plan.commands);
+          batch.groups = std::move(plan.groups);
+          batch.buffers = {
+              UploadBuffer(data.vertices.get(), plan.count * sizeof(Vertex), storage),
+              UploadBuffer(data.indices.get(), plan.count * sizeof(uint32_t),
+                           storage | VK_BUFFER_USAGE_INDEX_BUFFER_BIT),
+              UploadBuffer(batch.commands.data(),
+                           batch.commands.size() * sizeof(IndirectDrawAndMeshData),
+                           storage),
+              UploadBuffer(plan.materials.data(),
+                           plan.materials.size() * sizeof(Material), storage),
+          };
+          batch.pickingIds = UploadBuffer(plan.ids.data(),
+                                          plan.ids.size() * sizeof(glm::ivec2), storage);
+          next->push_back(std::move(batch));
+          planStart = Clock::now();
+        });
     FlushCopies();
     stats["bindlessBatches"] = next->size();
     batches = std::move(next);
@@ -675,13 +694,15 @@ struct Renderer::Impl {
                                 VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, *descriptors->shadow);
     descriptors->viewTransforms = pass.allocateDescriptorSet();
     pass.updateBufferDescriptor(descriptors->viewTransforms, 0,
-                                VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, *descriptors->transforms);
+                                VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                                *descriptors->transforms);
     descriptors->frustum = context->createPersistentBuffer(
         sizeof(CullingComputePass::ViewBuffer), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     descriptors->cullingFrustum =
         cullingPass->allocateDescriptorSet(CullingComputePass::CAMERA_FRUSTUM_SET);
     cullingPass->updateBufferDescriptor(descriptors->cullingFrustum, 0,
-                                        VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, *descriptors->frustum);
+                                        VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                                        *descriptors->frustum);
     constexpr auto storage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     constexpr auto indirect = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
     descriptors->draws.reserve(batches->size());
@@ -699,35 +720,43 @@ struct Renderer::Impl {
       std::array<VkDescriptorBufferInfo, 4> buffers;
       for (size_t i = 0; i < buffers.size(); ++i)
         buffers[i] = {batch.buffers[i]->vkBuffer(), 0, batch.buffers[i]->size()};
-      const VkDescriptorBufferInfo ids{batch.pickingIds->vkBuffer(), 0, batch.pickingIds->size()};
+      const VkDescriptorBufferInfo ids{batch.pickingIds->vkBuffer(), 0,
+                                       batch.pickingIds->size()};
       constexpr auto storageBuffer = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
       const std::array writes{
-          Pipeline::imageDescriptorWrite(sets[1], 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, images),
-          Pipeline::imageDescriptorWrite(sets[2], 0, VK_DESCRIPTOR_TYPE_SAMPLER, std::span(&sampler, 1)),
+          Pipeline::imageDescriptorWrite(sets[1], 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                                         images),
+          Pipeline::imageDescriptorWrite(sets[2], 0, VK_DESCRIPTOR_TYPE_SAMPLER,
+                                         std::span(&sampler, 1)),
           Pipeline::bufferDescriptorWrite(sets[3], 0, storageBuffer, buffers),
           Pipeline::bufferDescriptorWrite(sets[3], 1, storageBuffer, std::span(&ids, 1))};
       pass.updateDescriptorSets(writes);
 
       const size_t commandBytes = batch.commands.size() * sizeof(IndirectDrawAndMeshData);
       draw.commands = context->createPersistentBuffer(commandBytes, storage | indirect);
-      draw.bounds = context->createPersistentBuffer(batch.commands.size() * sizeof(Bounds), storage);
+      draw.bounds = context->createPersistentBuffer(
+          batch.commands.size() * sizeof(Bounds), storage);
       draw.culled = context->createBuffer(commandBytes, storage | indirect,
-                                         VMA_MEMORY_USAGE_GPU_ONLY);
+                                          VMA_MEMORY_USAGE_GPU_ONLY);
       draw.drawCount = context->createBuffer(
           sizeof(uint32_t), storage | indirect | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
           VMA_MEMORY_USAGE_GPU_ONLY);
       std::array cullingBuffers{draw.bounds, draw.commands, draw.culled, draw.drawCount};
       for (uint32_t i = 0; i < cullingBuffers.size(); ++i) {
         draw.cullingSets[i] = cullingPass->allocateDescriptorSet(i);
-        cullingPass->updateBufferDescriptor(draw.cullingSets[i], 0, storageBuffer, *cullingBuffers[i]);
+        cullingPass->updateBufferDescriptor(draw.cullingSets[i], 0, storageBuffer,
+                                            *cullingBuffers[i]);
       }
-      draw.cullingSets[CullingComputePass::CAMERA_FRUSTUM_SET] = descriptors->cullingFrustum;
+      draw.cullingSets[CullingComputePass::CAMERA_FRUSTUM_SET] =
+          descriptors->cullingFrustum;
 
       draw.culledStorageSet = pass.allocateDescriptorSet(3);
       buffers[2] = {draw.culled->vkBuffer(), 0, draw.culled->size()};
       const std::array culledWrites{
-          Pipeline::bufferDescriptorWrite(draw.culledStorageSet, 0, storageBuffer, buffers),
-          Pipeline::bufferDescriptorWrite(draw.culledStorageSet, 1, storageBuffer, std::span(&ids, 1))};
+          Pipeline::bufferDescriptorWrite(draw.culledStorageSet, 0, storageBuffer,
+                                          buffers),
+          Pipeline::bufferDescriptorWrite(draw.culledStorageSet, 1, storageBuffer,
+                                          std::span(&ids, 1))};
       pass.updateDescriptorSets(culledWrites);
     }
     return frame.bindless = descriptors;
@@ -737,66 +766,78 @@ struct Renderer::Impl {
     for (int i = 0; i < 4; ++i) images[i] = request.outputs[i].image;
     auto extent = request.outputs[0].extent;
     if (slot.targets && slot.targets->passes.front() == geometryPass &&
-        slot.targets->outputs == images &&
-        slot.targets->extent.width == extent.width &&
+        slot.targets->outputs == images && slot.targets->extent.width == extent.width &&
         slot.targets->extent.height == extent.height)
       return slot.targets;
     auto t = std::make_shared<TargetSet>();
     t->context = context;
     t->sampler = nearest;
     t->comparison = comparison;
-    t->passes = {geometryPass, lightingPass, shadowPass, ssaoPass, cullingPass, linePass, selectionPass};
+    t->passes = {geometryPass, lightingPass, shadowPass,   ssaoPass,
+                 cullingPass,  linePass,     selectionPass};
     t->outputs = images;
     t->extent = extent;
     for (int i = 0; i < 6; ++i)
       t->gbuffer[i] = context->createTexture(
           VK_IMAGE_TYPE_2D,
-          i == 4 ? VK_FORMAT_R32G32B32A32_SFLOAT
-          : i == 5 ? VK_FORMAT_R32G32_SFLOAT : VK_FORMAT_R16G16B16A16_SFLOAT, 0,
-          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+          i == 4   ? VK_FORMAT_R32G32B32A32_SFLOAT
+          : i == 5 ? VK_FORMAT_R32G32_SFLOAT
+                   : VK_FORMAT_R16G16B16A16_SFLOAT,
+          0, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
           {extent.width, extent.height, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     t->ao = context->createTexture(
         VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, 0,
         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
             VK_IMAGE_USAGE_TRANSFER_DST_BIT,
         {extent.width, extent.height, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    t->cameraDepth = context->createTexture(
+        VK_IMAGE_TYPE_2D, kDepthFormat, 0,
+        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        {extent.width, extent.height, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     t->shadow = context->createTexture(
-        VK_IMAGE_TYPE_2D, VK_FORMAT_D32_SFLOAT, 0,
+        VK_IMAGE_TYPE_2D, kDepthFormat, 0,
         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
             VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-        {1024, 1024, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        {4096, 4096, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     for (size_t i = 0; i < t->gbuffer.size(); ++i)
       t->geometryViews[i] = t->gbuffer[i]->vkImageView();
     t->geometryViews[6] = request.outputs[2].view;
     t->geometryViews[7] = request.outputs[3].view;
     t->colorView = {request.outputs[0].view};
-    t->depthView = request.outputs[1].view;
+    t->outputDepthView = request.outputs[1].view;
     t->shadowView = t->shadow->vkImageView();
     t->lightingSet = lightingPass->allocateDescriptorSet();
-    constexpr std::array buffers{1, 3, 0, -1, 4, -1, -1, 2};
-    std::array<VkDescriptorImageInfo, buffers.size()> lightingImages;
-    std::array<VkWriteDescriptorSet, buffers.size() + 1> lightingWrites;
-    for (uint32_t i = 0; i < buffers.size(); ++i) {
-      const auto& image = buffers[i] >= 0 ? t->gbuffer[buffers[i]] : i == 5 ? t->ao : t->shadow;
+    const std::array lightingTextures{t->gbuffer[1].get(), t->gbuffer[3].get(),
+                                      t->gbuffer[0].get(), t->cameraDepth.get(),
+                                      t->gbuffer[4].get(), t->ao.get(),
+                                      t->shadow.get(),     t->gbuffer[2].get()};
+    std::array<VkDescriptorImageInfo, lightingTextures.size()> lightingImages;
+    std::array<VkWriteDescriptorSet, lightingTextures.size() + 1> lightingWrites;
+    for (uint32_t i = 0; i < lightingTextures.size(); ++i) {
       lightingImages[i] = {i == 6 ? comparison->vkSampler() : nearest->vkSampler(),
-                           image->vkImageView(),
-                           (i == 3 || i == 6) ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
-                                              : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-      lightingWrites[i] = Pipeline::imageDescriptorWrite(t->lightingSet, i,
-          VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, std::span(&lightingImages[i], 1));
+                           lightingTextures[i]->vkImageView(),
+                           (i == 3 || i == 6)
+                               ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                               : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+      lightingWrites[i] = Pipeline::imageDescriptorWrite(
+          t->lightingSet, i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+          std::span(&lightingImages[i], 1));
     }
-    const VkDescriptorBufferInfo frameData{slot.uniform->vkBuffer(), 0, slot.uniform->size()};
-    lightingWrites.back() = Pipeline::bufferDescriptorWrite(t->lightingSet, 8,
-        VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, std::span(&frameData, 1));
+    const VkDescriptorBufferInfo frameData{slot.uniform->vkBuffer(), 0,
+                                           slot.uniform->size()};
+    lightingWrites.back() = Pipeline::bufferDescriptorWrite(
+        t->lightingSet, 8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, std::span(&frameData, 1));
     lightingPass->updateDescriptorSets(lightingWrites);
     t->ssaoSet = ssaoPass->allocateDescriptorSet();
     constexpr auto sampled = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    ssaoPass->updateImageDescriptor(t->ssaoSet, 0, sampled, *t->gbuffer[4], nearest->vkSampler());
-    ssaoPass->updateImageDescriptor(t->ssaoSet, 1, sampled, *t->gbuffer[1], nearest->vkSampler());
+    ssaoPass->updateImageDescriptor(t->ssaoSet, 0, sampled, *t->gbuffer[4],
+                                    nearest->vkSampler());
+    ssaoPass->updateImageDescriptor(t->ssaoSet, 1, sampled, *t->gbuffer[1],
+                                    nearest->vkSampler());
     ssaoPass->updateImageDescriptor(t->ssaoSet, 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
                                     *t->ao, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);
-    ssaoPass->updateImageDescriptor(t->ssaoSet, 3, sampled, *t->shadow,
-                                    nearest->vkSampler(), VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    ssaoPass->updateImageDescriptor(t->ssaoSet, 3, sampled, *t->gbuffer[3],
+                                    nearest->vkSampler());
     ssaoPass->updateBufferDescriptor(t->ssaoSet, 4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
                                      *slot.uniform);
     t->selectionSet = selectionPass->allocateDescriptorSet();
@@ -805,8 +846,9 @@ struct Renderer::Impl {
     for (uint32_t i = 0; i < selectionImages.size(); ++i) {
       selectionImages[i] = {VK_NULL_HANDLE, request.outputs[i + 2].view,
                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-      selectionWrites[i] = Pipeline::imageDescriptorWrite(t->selectionSet, i,
-          VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, std::span(&selectionImages[i], 1));
+      selectionWrites[i] = Pipeline::imageDescriptorWrite(
+          t->selectionSet, i, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+          std::span(&selectionImages[i], 1));
     }
     selectionPass->updateDescriptorSets(selectionWrites);
     return slot.targets = t;
@@ -849,8 +891,8 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
       resource->owner = c.owner;
       resource->count = vertices.size();
       const size_t vertexBytes = vertices.size() * sizeof(LineVertex);
-      resource->vertices =
-          r.context->createPersistentBuffer(vertexBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+      resource->vertices = r.context->createPersistentBuffer(
+          vertexBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
       resource->vertices->copyDataToBuffer(vertices.data(), vertexBytes);
       resource->vertices->upload();
       r.curves[key] = resource;
@@ -1021,7 +1063,10 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
         image.extent.width != extent.width || image.extent.height != extent.height)
       throw std::invalid_argument(
           "Engine frame outputs require matching nonzero extents and valid images/views");
-  r.PreparePasses(request.outputs[0].format, request.outputs[1].format);
+  if (request.outputs[1].format != kDepthFormat)
+    throw std::invalid_argument(
+        "Engine frame depth output requires VK_FORMAT_D32_SFLOAT");
+  r.PreparePasses(request.outputs[0].format);
   auto targets = r.Targets(request, f);
   for (int i = 0; i < 4; ++i) {
     auto attachment = i == 1 ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
@@ -1062,54 +1107,67 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   FrameData data;
   data.view = request.view;
   data.projection = request.projection;
-  data.vp = request.projection * request.view;
+  data.vp = data.projection * request.view;
   data.inverseVp = glm::inverse(data.vp);
   data.prevView = request.hasPreviousView ? request.previousView
-      : r.haveHistory && r.previousCamera == request.cameraId ? r.previousView : request.view;
+                  : r.haveHistory && r.previousCamera == request.cameraId ? r.previousView
+                                                                          : request.view;
   data.camera = glm::vec4(request.camera, 1);
   data.lightingCamera = {data.vp, data.inverseVp, glm::inverse(request.view)};
   data.viewport = glm::vec4(targets->extent.width, targets->extent.height, 0, -1);
   if (!std::isfinite(request.lightDistanceScale) || request.lightDistanceScale <= 0)
     throw std::invalid_argument("Light distance scale must be finite and positive");
-  data.settings = glm::vec4(request.enableSSAO, request.enableShadows, 0,
-                            request.lightDistanceScale);
+  const float outputClearDepth = request.forwardDepthClear.value_or(request.clearDepth);
+  const float cameraClearDepth =
+      request.forwardDepthClear ? 1.f - outputClearDepth : outputClearDepth;
+  data.settings = glm::vec4(request.forwardDepthClear.has_value(), request.enableShadows,
+                            outputClearDepth, request.lightDistanceScale);
   RenderLight primary;
-  primary.type=RenderLight::Spot;
-  primary.transform=glm::inverse(request.view);
-  primary.color=glm::vec3(5);
+  primary.type = RenderLight::Spot;
+  primary.transform = glm::inverse(request.view);
+  primary.color = glm::vec3(5);
   if (!request.enableCameraLight) {
     primary.color = glm::vec3(0);
     primary.ambientColor = glm::vec3(0);
   }
-  bool selected=false;
-  auto positional=[](const RenderLight& light) {
-    return light.visible && (light.type==RenderLight::Point || light.type==RenderLight::Spot);
+  bool selected = false;
+  auto positional = [](const RenderLight& light) {
+    return light.visible &&
+           (light.type == RenderLight::Point || light.type == RenderLight::Spot);
   };
   if (!request.primaryLightId.empty()) {
-    auto it=r.scene.lights.find(request.primaryLightId);
-    if(it!=r.scene.lights.end() && positional(it->second)) { primary=it->second; selected=true; }
-    else if(r.invalidLight!=request.primaryLightId) {
+    auto it = r.scene.lights.find(request.primaryLightId);
+    if (it != r.scene.lights.end() && positional(it->second)) {
+      primary = it->second;
+      selected = true;
+    } else if (r.invalidLight != request.primaryLightId) {
       std::cerr << "Engine primary light '" << request.primaryLightId
                 << "' is absent, invisible or not positional; camera spotlight "
                 << (request.enableCameraLight ? "enabled\n" : "disabled\n");
-      r.invalidLight=request.primaryLightId;
+      r.invalidLight = request.primaryLightId;
     }
-  } else for(const auto& [key,light]:r.scene.lights)
-    if(positional(light)) { primary=light; selected=true; break; }
-  if(selected) r.invalidLight.clear();
-  data.light.pos=primary.transform[3];
-  data.light.dir=primary.transform*glm::vec4(0,0,1,0);
-  data.light.color=glm::vec4(primary.color*primary.intensity*std::exp2(primary.exposure),1);
-  data.light.ambientColor=glm::vec4(primary.ambientColor,1);
-  data.light.cones=glm::vec4(primary.innerAngle,primary.outerAngle,0,0);
+  } else
+    for (const auto& [key, light] : r.scene.lights)
+      if (positional(light)) {
+        primary = light;
+        selected = true;
+        break;
+      }
+  if (selected) r.invalidLight.clear();
+  data.light.pos = primary.transform[3];
+  data.light.dir = primary.transform * glm::vec4(0, 0, 1, 0);
+  data.light.color =
+      glm::vec4(primary.color * primary.intensity * std::exp2(primary.exposure), 1);
+  data.light.ambientColor = glm::vec4(primary.ambientColor, 1);
+  data.light.cones = glm::vec4(primary.innerAngle, primary.outerAngle, 0, 0);
   // Same camera projection range/aspect as the original deferred spotlight.
-  data.shadowVp=glm::perspectiveRH_ZO(primary.outerAngle*2,1.f,.1f,4000.f)*glm::inverse(primary.transform);
-  data.light.VP=data.shadowVp;
-  int shadowIndex=request.enableShadows ? 0 : -1;
+  data.shadowVp = PerspectiveProjection(2.0 * primary.outerAngle, 1.0, .1, 4000.0) *
+                  glm::inverse(primary.transform);
+  data.light.VP = data.shadowVp;
+  int shadowIndex = request.enableShadows ? 0 : -1;
   size_t candidateCount = 0;
   if (bindless) {
-    for (const auto& batch : *r.batches)
-      candidateCount += batch.commands.size();
+    for (const auto& batch : *r.batches) candidateCount += batch.commands.size();
     ExampleTransforms transforms;
     transforms.view = data.view;
     transforms.projection = data.projection;
@@ -1129,9 +1187,7 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   stamp(0);
   if (bindless) {
     if (request.enableCulling) {
-      const auto rows = glm::transpose(data.vp);
-      CullingComputePass::ViewBuffer frustum{{rows[3] + rows[0], rows[3] + rows[1],
-          rows[3] - rows[0], rows[3] - rows[1], rows[2], rows[3] - rows[2]}};
+      const CullingComputePass::ViewBuffer frustum{FrustumPlanes(data.vp)};
       bindless->frustum->copyDataToBuffer(&frustum, sizeof(frustum));
       bindless->frustum->upload();
     }
@@ -1183,8 +1239,8 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
       const auto drawCount = static_cast<uint32_t>(batch.commands.size());
       if (useCulled)
         v.vkCmdDrawIndexedIndirectCount(cmd, gpu.culled->vkBuffer(), 0,
-                                       gpu.drawCount->vkBuffer(), 0, drawCount,
-                                       sizeof(IndirectDrawAndMeshData));
+                                        gpu.drawCount->vkBuffer(), 0, drawCount,
+                                        sizeof(IndirectDrawAndMeshData));
       else
         v.vkCmdDrawIndexedIndirect(cmd, gpu.commands->vkBuffer(), 0, drawCount,
                                    sizeof(IndirectDrawAndMeshData));
@@ -1196,8 +1252,8 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
     ImageBarrier(*r.context, cmd, *targets->shadow,
                  VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     VkClearValue shadowClear{};
-    shadowClear.depthStencil = {1, 0};
-    DynamicRendering::beginRenderingCmd(v, cmd, {1024, 1024}, {}, targets->shadowView,
+    shadowClear.depthStencil = {kDepthClear, 0};
+    DynamicRendering::beginRenderingCmd(v, cmd, {4096, 4096}, {}, targets->shadowView,
                                         std::span(&shadowClear, 1));
     r.shadowPass->bind(cmd);
     if (request.enableShadows && shadowIndex >= 0) draw(r.shadowPass, true);
@@ -1209,18 +1265,22 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   stamp(4);
   for (auto& g : targets->gbuffer)
     ImageBarrier(*r.context, cmd, *g, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+  ImageBarrier(*r.context, cmd, *targets->cameraDepth,
+               VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
   std::array<VkClearValue, 9> clears{};
   std::memcpy(clears[0].color.float32, &request.clearColor, sizeof(glm::vec4));
   clears[6].color.int32[0] = request.clearPrimId;
   clears[7].color.int32[0] = request.clearInstanceId;
-  clears[8].depthStencil = {request.clearDepth, 0};
+  clears[8].depthStencil = {cameraClearDepth, 0};
   DynamicRendering::beginRenderingCmd(v, cmd, targets->extent, targets->geometryViews,
-                                      targets->depthView, clears);
+                                      targets->cameraDepth->vkImageView(), clears);
   r.geometryPass->bind(cmd);
   draw(r.geometryPass, false);
   v.vkCmdEndRendering(cmd);
   for (auto& g : targets->gbuffer)
     ImageBarrier(*r.context, cmd, *g, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  ImageBarrier(*r.context, cmd, *targets->cameraDepth,
+               VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
   stamp(5);
   stamp(6);
   ImageBarrier(*r.context, cmd, *targets->ao, VK_IMAGE_LAYOUT_GENERAL);
@@ -1233,10 +1293,14 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   if (request.enableSSAO) {
     r.ssaoPass->bind(cmd);
     r.ssaoPass->bindDescriptorSets(cmd, std::span(&targets->ssaoSet, 1));
-    struct AOConstants { glm::mat4 projection; glm::uvec2 resolution; uint32_t frame, pad; };
+    struct AOConstants {
+      glm::mat4 projection;
+      glm::uvec2 resolution;
+      uint32_t frame, pad;
+    };
     // Stable screen-space noise until temporal accumulation is implemented.
-    AOConstants ao{request.projection,{extent.width,extent.height},0,0};
-    static_assert(sizeof(AOConstants)==80);
+    AOConstants ao{data.projection, {extent.width, extent.height}, 0, 0};
+    static_assert(sizeof(AOConstants) == 80);
     r.ssaoPass->updatePushConstants(cmd, VK_SHADER_STAGE_COMPUTE_BIT, sizeof(ao), &ao);
     v.vkCmdDispatch(cmd, (targets->extent.width + 15) / 16,
                     (targets->extent.height + 15) / 16, 1);
@@ -1244,10 +1308,11 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   ImageBarrier(*r.context, cmd, *targets->ao, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
   stamp(7);
   stamp(8);
-  VkClearValue colorClear{};
-  std::memcpy(colorClear.color.float32, &request.clearColor, sizeof(glm::vec4));
+  std::array<VkClearValue, 2> outputClears{};
+  std::memcpy(outputClears[0].color.float32, &request.clearColor, sizeof(glm::vec4));
+  outputClears[1].depthStencil = {outputClearDepth, 0};
   DynamicRendering::beginRenderingCmd(v, cmd, targets->extent, targets->colorView,
-                                      VK_NULL_HANDLE, std::span(&colorClear, 1));
+                                      targets->outputDepthView, outputClears);
   r.lightingPass->bind(cmd);
   r.lightingPass->bindDescriptorSets(cmd, std::span(&targets->lightingSet, 1));
   v.vkCmdDraw(cmd, 4, 1, 0, 0);
@@ -1271,39 +1336,49 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   lifetime->buffers = {f.uniform};
   lifetime->buffers.reserve(1 + r.curves.size());
   std::vector<glm::ivec2> selectedIds;
-  for(const auto& g:r.groups)
-    if(g->selected && g->visible && request.visibleMeshes.contains(g->object))
-      selectedIds.emplace_back(g->primId,g->instanceId);
-  if(!selectedIds.empty()) {
-    const size_t bytes=selectedIds.size()*sizeof(glm::ivec2);
-    if(!f.selection || f.selection->size()!=bytes)
-      f.selection=r.context->createPersistentBuffer(bytes,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    f.selection->copyDataToBuffer(selectedIds.data(),bytes); f.selection->upload();
+  for (const auto& g : r.groups)
+    if (g->selected && g->visible && request.visibleMeshes.contains(g->object))
+      selectedIds.emplace_back(g->primId, g->instanceId);
+  if (!selectedIds.empty()) {
+    const size_t bytes = selectedIds.size() * sizeof(glm::ivec2);
+    if (!f.selection || f.selection->size() != bytes)
+      f.selection =
+          r.context->createPersistentBuffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    f.selection->copyDataToBuffer(selectedIds.data(), bytes);
+    f.selection->upload();
     lifetime->buffers.push_back(f.selection);
-    r.selectionPass->updateBufferDescriptor(targets->selectionSet, 2,
-                                            VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, *f.selection);
-    for(int i=2;i<4;++i)
-      TransitionExternalImage(*r.context,cmd,request.outputs[i],VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    r.selectionPass->updateBufferDescriptor(
+        targets->selectionSet, 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, *f.selection);
+    for (int i = 2; i < 4; ++i)
+      TransitionExternalImage(*r.context, cmd, request.outputs[i],
+                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-    barrier.srcAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    barrier.dstAccessMask=VK_ACCESS_COLOR_ATTACHMENT_READ_BIT|VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    v.vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,0,1,&barrier,0,nullptr,0,nullptr);
+    barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    barrier.dstAccessMask =
+        VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    v.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 1, &barrier,
+                           0, nullptr, 0, nullptr);
     DynamicRendering::beginRenderingCmd(v, cmd, extent, targets->colorView,
                                         VK_NULL_HANDLE, {}, VK_ATTACHMENT_LOAD_OP_LOAD);
     r.selectionPass->bind(cmd);
     r.selectionPass->bindDescriptorSets(cmd, std::span(&targets->selectionSet, 1));
-    uint32_t count=selectedIds.size();
-    r.selectionPass->updatePushConstants(cmd, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                                          sizeof(count), &count);
-    v.vkCmdDraw(cmd,4,1,0,0);
+    uint32_t count = selectedIds.size();
+    r.selectionPass->updatePushConstants(
+        cmd, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(count),
+        &count);
+    v.vkCmdDraw(cmd, 4, 1, 0, 0);
     v.vkCmdEndRendering(cmd);
-    for(int i=2;i<4;++i) {
-      auto image=request.outputs[i]; image.layout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-      TransitionExternalImage(*r.context,cmd,image,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    for (int i = 2; i < 4; ++i) {
+      auto image = request.outputs[i];
+      image.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+      TransitionExternalImage(*r.context, cmd, image,
+                              VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     }
   }
   if (!request.visibleCurves.empty()) {
+    ImageBarrier(*r.context, cmd, *targets->cameraDepth,
+                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     barrier.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
                             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
@@ -1318,7 +1393,8 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
                            0, 1, &barrier, 0, nullptr, 0, nullptr);
 
     DynamicRendering::beginRenderingCmd(v, cmd, targets->extent, targets->colorView,
-                                        targets->depthView, {}, VK_ATTACHMENT_LOAD_OP_LOAD);
+                                        targets->cameraDepth->vkImageView(), {},
+                                        VK_ATTACHMENT_LOAD_OP_LOAD);
     r.linePass->bind(cmd);
     for (const auto& key : request.visibleCurves) {
       auto it = r.curves.find(key);
@@ -1326,15 +1402,19 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
       if (it == r.curves.end() || c == r.scene.curves.end()) continue;
       r.linePass->bindVertexBuffer(cmd, it->second->vertices->vkBuffer());
       Constants push{data.vp * c->second.transform, data.camera, 0, 0, -1, 0};
-      r.linePass->updatePushConstants(cmd, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                                     sizeof(push), &push);
+      r.linePass->updatePushConstants(
+          cmd, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(push),
+          &push);
       v.vkCmdDraw(cmd, it->second->count, 1, 0, 0);
       lifetime->buffers.push_back(it->second->vertices);
     }
     v.vkCmdEndRendering(cmd);
   }
   stamp(11);
-  r.previousView=request.view; r.previousCamera=request.cameraId; r.haveHistory=true; ++r.frameIndex;
+  r.previousView = request.view;
+  r.previousCamera = request.cameraId;
+  r.haveHistory = true;
+  ++r.frameIndex;
   r.stats["drawMs"] = Ms(start);
   r.stats["deferredFrames"]++;
   r.stats["cullingPasses"] += request.enableCulling;

@@ -89,6 +89,9 @@ struct FragmentOutput {
 };
 
 FragmentOutput shadeGBuffer(FragmentInput input) {
+  // Differentiate the interpolant while all fragment invocations agree on
+  // control flow. The plane is independent of normal maps and smooth shading.
+  float3 faceNormal = cross(ddx(input.modelPos), ddy(input.modelPos));
   int basecolorIndex = -1;
   int normalIndex = -1;
   int metallicRoughnessIndex = -1;
@@ -141,7 +144,11 @@ FragmentOutput shadeGBuffer(FragmentInput input) {
   } else {
     output.worldNormal.rgb = n;
   }
-  output.worldNormal.a = 1.0;
+  // Pack the geometric normal's XYZ into unused G-buffer channels.
+  float normalLength = length(faceNormal);
+  float3 geometricNormal = normalLength > 0.0 ? faceNormal / normalLength : n;
+  if (dot(geometricNormal, n) < 0.0) geometricNormal = -geometricNormal;
+  output.worldNormal.a = geometricNormal.z;
 
   // Metallic / Roughness
   if (metallicRoughnessIndex != -1) {
@@ -157,8 +164,7 @@ FragmentOutput shadeGBuffer(FragmentInput input) {
     output.specular.r = metallicFactor;
     output.specular.g = roughnessFactor;
   }
-  output.specular.b = 0.0;
-  output.specular.a = 1.0;
+  output.specular.ba = geometricNormal.xy;
 
   // Emissive
   if (emissiveIndex != -1) {

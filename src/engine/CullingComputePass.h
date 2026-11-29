@@ -34,7 +34,7 @@ class CullingComputePass {
   };
 
   struct ViewBuffer {
-    alignas(16) glm::vec4 frustumPlanes[6];
+    alignas(16) std::array<glm::vec4, 6> frustumPlanes;
   };
 
   CullingComputePass() = default;

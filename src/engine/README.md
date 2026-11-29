@@ -39,25 +39,32 @@ eight fragment samplers. Selection is drawn as a separate Slang overlay.
 Supply `FrameRequest.view`, `projection`, `camera`, and a stable `cameraId`.
 Previous-view history follows recorded frames rather than frame-slot reuse;
 changing camera identity resets it. `hasPreviousView`/`previousView` can override
-history for offline evaluation. Use Vulkan zero-to-one depth projections.
+history for offline evaluation. Build camera projections with `Depth.h`.
+Perspective and orthographic projections place the near plane at 1 and the far
+plane at 0. Native outputs, camera attachments, and shadow maps use reversed
+32-bit float depth. The Hydra adapter requests forward depth only for its
+OpenUSD depth AOV and host compositing.
 
 The first visible positional light in scene-ID order is selected automatically.
 `primaryLightId` chooses an explicit scene light. Invalid explicit selections
 produce a diagnostic and use the camera spotlight. Directional and dome lights
 do not contribute. Camera fallback RGB is (5,5,5); ambient is (0.03,0.12,0.24).
 Every positional light uses the reference spotlight model, including its original
-cone values and host-supplied distance scaling. SSAO and shadows default to disabled.
+cone values and host-supplied distance scaling. SSAO and shadows are enabled by
+default and can be controlled through `FrameRequest` or Hydra settings.
 
 `FrameRequest.lightDistanceScale` explicitly converts scene distances to meters;
 the native default is .001 for the original example. Hydra supplies 1 by default,
 matching the meter-authored Bistro USD. `enableCameraLight=false` disables both
 direct and ambient camera-fallback contributions without disabling selected scene
-lights or emissive materials. Shadows retain the same depth/projection path.
+lights or emissive materials. The shadow filter compares each texel against
+the receiver triangle's plane in reversed light-space depth.
 
 SSAO adapts the world-space G-buffer into RH view space through frame binding 4.
 It projects column vectors, flips UV Y for the negative viewport, compares depth
-with the RH sign and samples a local +Z hemisphere before applying TBN. A flat
-unobstructed plane must remain neutral. A stable noise seed avoids temporal
+with the RH sign and samples a hemisphere around the geometric normal. Samples
+from the source texel or on the receiver plane do not contribute occlusion.
+A stable noise seed avoids temporal
 noise reseeding without requiring history images or additional push-constant capacity.
 
 Materials intentionally follow the example contract. Untextured base color is

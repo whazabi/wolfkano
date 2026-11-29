@@ -333,8 +333,8 @@ Settings are exposed through the existing renderer settings interface:
 | Setting | Default | Behavior |
 | --- | --- | --- |
 | `wolfi:enableCulling` | true | GPU frustum culling compacts visible draws per batch |
-| `wolfi:enableSSAO` | false | Engine screen-space ambient occlusion |
-| `wolfi:enableShadows` | false | One 1024-square shadow map for the selected positional light |
+| `wolfi:enableSSAO` | true | Engine screen-space ambient occlusion |
+| `wolfi:enableShadows` | true | One 1024-square shadow map for the selected positional light |
 | `wolfi:enableCameraLight` | true | Automatic camera spotlight when no eligible positional light is selected; disable for scene lights/emission only |
 | `wolfi:metersPerUnit` | 1.0 | Scene-distance conversion for lighting; set to 0.01 for centimeter coordinates or 0.001 for millimeters |
 | `wolfi:primaryLight` | empty string | Scene light path; automatic selection uses the first visible positional light in scene-ID order |

@@ -13,7 +13,9 @@ struct Lights {
 };
 struct Frame {
     column_major float4x4 vp, inverseVp, shadowVp;
-    float4 camera, viewport, settings;
+    float4 camera, viewport;
+    // Forward-depth export, shadow enable, output clear depth, scene scale.
+    float4 settings;
     column_major float4x4 view, projection, prevView;
     Transforms lightingCamera;
     Lights light;

@@ -2,7 +2,7 @@
 layout(set = 0, binding = 0) Sampler2D gBufferWorldNormal;
 layout(set = 0, binding = 1) Sampler2D gBufferSpecular;
 layout(set = 0, binding = 2) Sampler2D gBufferBaseColor;
-layout(set = 0, binding = 3) Sampler2D gBufferDepth;
+layout(set = 0, binding = 3) Sampler2D<float> gBufferDepth;
 layout(set = 0, binding = 4) Sampler2D gBufferPosition;
 layout(set = 0, binding = 5) Sampler2D ambientOcclusion;
 
@@ -56,71 +56,57 @@ float geometrySmith(float NdotV, float NdotL, float roughness) {
   return ggx1 * ggx2;
 }
 
-float3 generateWorldPositionFromDepth(float2 texturePos, float depth) {
-  texturePos.y = 1.0f - texturePos.y;
-  float4 ndc = float4((texturePos * 2.0) - 1.0, depth, 1.0);
-  float4 worldPosition = mul(ndc, cameraData.viewProjInv);
-  worldPosition /= worldPosition.w;
-  return worldPosition.xyz;
+float2 receiverDepthGradient(float3 ndc, float3 geometricNormal) {
+  float3 axis = abs(geometricNormal.z) < 0.9 ? float3(0, 0, 1) : float3(0, 1, 0);
+  float3 tangent = normalize(cross(axis, geometricNormal));
+  float3 bitangent = cross(geometricNormal, tangent);
+  float4 t = mul(frame.shadowVp, float4(tangent, 0.0));
+  float4 b = mul(frame.shadowVp, float4(bitangent, 0.0));
+  // These quotient derivatives share a factor of 1/w, which cancels when
+  // solving for the change in receiver depth per unit of shadow UV.
+  float3 dt = t.xyz - ndc * t.w;
+  float3 db = b.xyz - ndc * b.w;
+  float determinant = dt.x * db.y - dt.y * db.x;
+  if (abs(determinant) <= 1e-5 * length(dt.xy) * length(db.xy)) return float2(0.0);
+  return float2(2.0, -2.0) *
+         float2(dt.z * db.y - dt.y * db.z, dt.x * db.z - dt.z * db.x) / determinant;
 }
 
-static const float nearDistance = 10.0f;
-static const float farDistance = 4000.0f;
-
-float calculateLinearDepth(float depth) {
-  return (2.0 * nearDistance) /
-         (farDistance + nearDistance - depth * (farDistance - nearDistance));
+float4 pcfWeights(float coordinate, float firstTexel) {
+  float4 delta = firstTexel + float4(0, 1, 2, 3) - coordinate;
+  // Combine the bilinear weights of the four original sample offsets.
+  return 0.25 * (saturate(1.0 - abs(delta + 0.75)) + saturate(1.0 - abs(delta + 0.25)) +
+                 saturate(1.0 - abs(delta - 0.25)) + saturate(1.0 - abs(delta - 0.75)));
 }
 
-float computeShadow(float4 clipSpaceCoordWrtLight) {
-  float3 ndcCoordWrtLight = clipSpaceCoordWrtLight.xyz / clipSpaceCoordWrtLight.w;
-  float3 zeroToOneCoordWrtLight = ndcCoordWrtLight;
+float PCF(float4 clip, float3 geometricNormal) {
+  if (clip.w <= 0.0) return 1.0;
+  float3 ndc = clip.xyz / clip.w;
+  if (any(abs(ndc.xy) > 1.0) || ndc.z < 0.0 || ndc.z > 1.0) return 1.0;
 
-  // z in vulkan is already in 0 to 1 space
-  zeroToOneCoordWrtLight.xy = (zeroToOneCoordWrtLight.xy + 1.0) / 2.0;
-
-  // y needs to be inverted in vulkan
-  zeroToOneCoordWrtLight.y = 1.0 - zeroToOneCoordWrtLight.y;
-
-  const float depthBias = 0.00000015;
-  zeroToOneCoordWrtLight.z = zeroToOneCoordWrtLight.z - depthBias;
-
-  return shadowMap.SampleCmp(zeroToOneCoordWrtLight.xy, zeroToOneCoordWrtLight.z);
-}
-
-float PCF(float4 clipSpaceCoordWrtLight) {
-  // Check if fragment is within light's viewing frustum first
-  float3 ndcCoord = clipSpaceCoordWrtLight.xyz / clipSpaceCoordWrtLight.w;
-
-  // If outside the light's frustum, no shadow
-  if (ndcCoord.x < -1.0 || ndcCoord.x > 1.0 || ndcCoord.y < -1.0 || ndcCoord.y > 1.0 ||
-      ndcCoord.z < 0.0 || ndcCoord.z > 1.0 || clipSpaceCoordWrtLight.w <= 0.0) {
-    return 1.0;  // No shadow - fully lit
-  }
-
-  float2 texCoord = ndcCoord.xy;
-  texCoord = texCoord * 0.5 + 0.5;
-  texCoord.y = 1.0 - texCoord.y;
-
+  float2 uv = ndc.xy * float2(0.5, -0.5) + 0.5;
   float2 texSize;
   shadowMap.GetDimensions(texSize.x, texSize.y);
+  float2 texel = uv * texSize - 0.5;
+  float2 first = floor(texel - 0.75);
+  float4 weightsX = pcfWeights(texel.x, first.x);
+  float4 weightsY = pcfWeights(texel.y, first.y);
+  float2 gradient = receiverDepthGradient(ndc, geometricNormal);
 
   float result = 0.0;
-  float2 offset = (1.0 / texSize) * clipSpaceCoordWrtLight.w;
-
-  for (float i = -1.5; i <= 1.5; i += 1.0) {
-    for (float j = -1.5; j <= 1.5; j += 1.0) {
-      result +=
-          computeShadow(clipSpaceCoordWrtLight + float4(float2(i, j) * offset, 0.0, 0.0));
+  for (int y = 0; y < 4; ++y) {
+    for (int x = 0; x < 4; ++x) {
+      float2 tap = (clamp(first + float2(x, y), 0.0, texSize - 1.0) + 0.5) / texSize;
+      // Evaluate the receiver plane at the exact depth texel being compared.
+      // The remaining bias covers depth rounding rather than surface slope.
+      float receiverDepth = saturate(ndc.z + dot(gradient, tap - uv)) + 2.4e-7;
+      result += weightsX[x] * weightsY[y] * shadowMap.SampleCmpLevelZero(tap, receiverDepth);
     }
   }
-  return result / 16.0;
+  return result;
 }
 
-[shader("fragment")]
-float4 fragmentMain(FragmentInput input) : SV_Target {
-  float4 worldPos = gBufferPosition.Sample(input.texCoord);
-
+float4 shade(FragmentInput input, float4 worldPos) {
   float3 basecolor = gBufferBaseColor.Sample(input.texCoord).rgb;
 
   if (worldPos.x == 0.0 && worldPos.y == 0.0 && worldPos.z == 0.0 && worldPos.w == 0.0) {
@@ -135,9 +121,9 @@ float4 fragmentMain(FragmentInput input) : SV_Target {
     return float4((lightData.ambientColor.rgb * basecolor + emissiveColor) * ao, 1.0);
   }
 
-  float2 gbufferSpecularData = gBufferSpecular.Sample(input.texCoord).rg;
-  float metallic = gbufferSpecularData.r;
-  float roughness = gbufferSpecularData.g;
+  float4 specularData = gBufferSpecular.Sample(input.texCoord);
+  float metallic = specularData.r;
+  float roughness = specularData.g;
   float4 gbufferNormalData = gBufferWorldNormal.Sample(input.texCoord);
   float3 N = normalize(gbufferNormalData.xyz);
 
@@ -180,8 +166,12 @@ float4 fragmentMain(FragmentInput input) : SV_Target {
   // Final light contribution
   float3 direct = (NdotL * lightIntensity * (diffuse + specular));
 
-  float4 clipSpaceCoordWrtLight = mul(float4(worldPos.xyz, 1.0f), lightData.VP);
-  float vis = PCF(clipSpaceCoordWrtLight);
+  float vis = 1.0;
+  if (frame.settings.y != 0.0) {
+    float4 lightClip = mul(frame.shadowVp, float4(worldPos.xyz, 1.0));
+    float3 geometricNormal = float3(specularData.ba, gbufferNormalData.a);
+    vis = PCF(lightClip, geometricNormal);
+  }
 
   if (vis <= 0.001) {
     vis = 0.0;
@@ -189,4 +179,24 @@ float4 fragmentMain(FragmentInput input) : SV_Target {
   float3 finalColor = direct * vis + ambient + emissiveColor;
 
   return float4(finalColor * ao, 1.0);
+}
+
+struct FragmentOutput {
+  float4 color : SV_Target;
+  float depth : SV_Depth;
+};
+
+[shader("fragment")]
+FragmentOutput fragmentMain(FragmentInput input, float4 position : SV_Position) {
+  float4 worldPos = gBufferPosition.Sample(input.texCoord);
+  FragmentOutput output;
+  output.color = shade(input, worldPos);
+  output.depth = frame.settings.z;
+  if (worldPos.w != 0.0) {
+    float depth = gBufferDepth.Load(int3(int2(position.xy), 0));
+    // Only the OpenUSD compositor requests forward depth. Native outputs
+    // keep the camera depth values and their full floating-point precision.
+    output.depth = frame.settings.x != 0.0 ? 1.0 - depth : depth;
+  }
+  return output;
 }

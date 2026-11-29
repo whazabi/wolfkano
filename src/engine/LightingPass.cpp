@@ -20,11 +20,12 @@ void LightingPass::initPipeline(whzcore::Context& context, const std::string& di
       .fragmentShader = fragmentShader,
       .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR},
       .colorTextureFormats = {output},
+      .depthTextureFormat = depth,
       .primTopology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
       .cullMode = VK_CULL_MODE_NONE,
-      .depthTestEnabled = false,
-      .depthWriteEnabled = false,
-      .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
+      .depthTestEnabled = true,
+      .depthWriteEnabled = true,
+      .depthCompareOp = VK_COMPARE_OP_ALWAYS,
       .descriptorSetMode = whzcore::Pipeline::DescriptorSetMode::Recyclable,
   });
 }

@@ -83,7 +83,7 @@ bool HdWolfiRenderBuffer::Allocate(const GfVec3i& dimensions, HdFormat format,
       break;
     case HdFormatFloat32:
       vkFormat =
-          HdAovHasDepthSemantic(_aovName) ? VK_FORMAT_D32_SFLOAT : VK_FORMAT_R32_SFLOAT;
+          HdAovHasDepthSemantic(_aovName) ? whzengine::kDepthFormat : VK_FORMAT_R32_SFLOAT;
       break;
     case HdFormatInt32:
       vkFormat = VK_FORMAT_R32_SINT;

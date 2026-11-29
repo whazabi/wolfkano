@@ -114,7 +114,7 @@ int main(int argc, char** argv) {
   std::array<std::shared_ptr<whzcore::Texture>, 3> attachments;
   for (int i = 0; i < 3; ++i)
     attachments[i] = context->createTexture(
-        VK_IMAGE_TYPE_2D, i ? VK_FORMAT_R32_SINT : VK_FORMAT_D32_SFLOAT, 0,
+        VK_IMAGE_TYPE_2D, i ? VK_FORMAT_R32_SINT : whzengine::kDepthFormat, 0,
         (i ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
            : VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) |
             VK_IMAGE_USAGE_SAMPLED_BIT,

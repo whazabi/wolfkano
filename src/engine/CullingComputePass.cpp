@@ -68,9 +68,7 @@ void CullingComputePass::upload(whzcore::CommandQueueManager& cmdMgr) {
 }
 
 void CullingComputePass::cull(VkCommandBuffer cmd, int frameId) {
-  ViewBuffer frustum{};
-  for (uint32_t i = 0; const auto& plane : _camera->calcFrustumPlanes())
-    frustum.frustumPlanes[i++] = plane;
+  const ViewBuffer frustum{_camera->calcFrustumPlanes()};
   const auto& uniform = _camFrustumBuffer->buffer(frameId);
   uniform->copyDataToBuffer(&frustum, sizeof(frustum));
   uniform->upload();

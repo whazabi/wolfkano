@@ -10,6 +10,7 @@
 #include "core/Utils.h"
 #include "engine/AsyncDataUploader.h"
 #include "engine/Camera.h"
+#include "engine/Depth.h"
 #include "engine/GLFWUtils.h"
 #include "engine/RingBuffer.h"
 
@@ -140,7 +141,7 @@ int main(int argc, char** argv) {
   }
 
   auto depthTexture =
-      context.createTexture(VK_IMAGE_TYPE_2D, VK_FORMAT_D24_UNORM_S8_UINT, 0,
+      context.createTexture(VK_IMAGE_TYPE_2D, whzengine::kDepthFormat, 0,
                             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
                             {
                                 .width = context.swapchain()->extent().width,
@@ -264,7 +265,7 @@ int main(int argc, char** argv) {
       .viewport = context.swapchain()->extent(),
       .depthTestEnabled = true,
       .depthWriteEnabled = true,
-      .depthCompareOp = VK_COMPARE_OP_LESS,
+      .depthCompareOp = whzengine::kDepthCompareOp,
   };
 
   std::vector<std::unique_ptr<whzcore::FrameBuffer>> framebuffers(
@@ -307,7 +308,7 @@ int main(int argc, char** argv) {
   size_t frame = 0;
   size_t previousFrame = 0;
   const std::array<VkClearValue, 2> clearValues = {VkClearValue{.color = {r, g, b, 0.0f}},
-                                                   VkClearValue{.depthStencil = {1.0f}}};
+                                                   VkClearValue{.depthStencil = {whzengine::kDepthClear, 0}}};
 
   const glm::mat4 view = glm::translate(glm::mat4(1.0f), {0.0f, 0.0f, 0.5f});
   auto time = glfwGetTime();
@@ -371,6 +372,7 @@ int main(int argc, char** argv) {
 
     if (camera.isDirty()) {
       transform.view = camera.viewMatrix();
+      transform.projection = camera.projectionMatrix();
       camera.setNotDirty();
     }
     camBuffer.buffer()->copyDataToBuffer(&transform, sizeof(UniformTransforms));

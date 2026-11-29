@@ -6,8 +6,7 @@ namespace whzengine {
 class LightingPass {
  public:
   void initPipeline(whzcore::Context& context, const std::string& shaderDirectory,
-                    VkFormat output = VK_FORMAT_UNDEFINED,
-                    VkFormat depth = VK_FORMAT_UNDEFINED);
+                    VkFormat output, VkFormat depth);
   std::shared_ptr<whzcore::Pipeline> pipeline() const { return _pipeline; }
 
  private:

@@ -23,7 +23,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
-#include <glm/ext/matrix_clip_space.hpp>
 #include <glm/gtc/matrix_inverse.hpp>
 #include <limits>
 #include <optional>
@@ -105,19 +104,25 @@ glm::mat4 _ToGlm(const GfMatrix4d& matrix) {
   return result;
 }
 
-glm::mat4 _Projection(const HdWolfiCameraData& camera, float aspect) {
-  const float nearPlane = std::max(camera.clippingRange.x, 0.001f);
-  const float farPlane = std::max(camera.clippingRange.y, nearPlane + 0.001f);
+glm::mat4 _Projection(const HdWolfiCameraData& camera, double aspect) {
+  const HdWolfiCameraData defaults;
+  const auto nearClip = camera.clippingRange.x;
+  const auto farClip = camera.clippingRange.y;
+  const double nearPlane = std::isfinite(nearClip) && nearClip > 0
+                               ? nearClip : defaults.clippingRange.x;
+  const double farPlane = std::isfinite(farClip) && farClip > nearPlane
+                              ? farClip : std::max<double>(defaults.clippingRange.y, 2 * nearPlane);
   if (camera.projection == HdCameraSchemaTokens->orthographic) {
-    const float halfHeight = std::max(camera.verticalAperture * 0.5f, 0.001f);
-    const float halfWidth = std::max(camera.horizontalAperture * 0.5f, 0.001f);
-    return glm::orthoRH_ZO(-halfWidth, halfWidth, -halfHeight, halfHeight, nearPlane,
-                           farPlane);
+    const double halfHeight = std::max(camera.verticalAperture * 0.5, 0.001);
+    const double halfWidth = std::max(camera.horizontalAperture * 0.5, 0.001);
+    return whzengine::OrthographicProjection(-halfWidth, halfWidth, -halfHeight,
+                                             halfHeight, nearPlane, farPlane);
   }
-  const float aperture = std::max(camera.verticalAperture, 0.001f);
-  const float focalLength = std::max(camera.focalLength, 0.001f);
-  const float fov = 2.0f * std::atan(aperture * 0.5f / focalLength);
-  return glm::perspectiveRH_ZO(fov, std::max(aspect, 0.001f), nearPlane, farPlane);
+  const double aperture = std::max<double>(camera.verticalAperture, 0.001);
+  const double focalLength = std::max<double>(camera.focalLength, 0.001);
+  const double fov = 2.0 * std::atan(aperture * 0.5 / focalLength);
+  return whzengine::PerspectiveProjection(fov, std::max(aspect, 0.001), nearPlane,
+                                           farPlane);
 }
 
 bool _InCollection(const SdfPath& path, const HdRprimCollection& collection) {
@@ -473,12 +478,12 @@ void HdWolfiRenderer::_Render(const HdxRenderTaskParams& params,
       request.view = view;
       request.cameraId = camera->first.GetString();
       request.projection = _Projection(
-          camera->second, float(outputs[0]->GetWidth()) / outputs[0]->GetHeight());
+          camera->second, double(outputs[0]->GetWidth()) / outputs[0]->GetHeight());
       request.camera = glm::vec3(camera->second.transform[3]);
     }
     auto clear = _ClearValue(HdAovTokens->color, params.aovBindings);
     request.clearColor = glm::vec4(clear[0], clear[1], clear[2], clear[3]);
-    request.clearDepth = _ClearValue(HdAovTokens->depth, params.aovBindings)[0];
+    request.forwardDepthClear = _ClearValue(HdAovTokens->depth, params.aovBindings)[0];
     request.clearPrimId = int(_ClearValue(HdAovTokens->primId, params.aovBindings)[0]);
     request.clearInstanceId =
         int(_ClearValue(HdAovTokens->instanceId, params.aovBindings)[0]);
@@ -508,8 +513,8 @@ void HdWolfiRenderer::_Render(const HdxRenderTaskParams& params,
       return value.IsHolding<bool>() ? value.UncheckedGet<bool>() : fallback;
     };
     request.enableCulling = setting("wolfi:enableCulling", true);
-    request.enableSSAO = setting("wolfi:enableSSAO", false);
-    request.enableShadows = setting("wolfi:enableShadows", false);
+    request.enableSSAO = setting("wolfi:enableSSAO", request.enableSSAO);
+    request.enableShadows = setting("wolfi:enableShadows", request.enableShadows);
     request.enableCameraLight = setting("wolfi:enableCameraLight", true);
     const auto units = settingValue("wolfi:metersPerUnit");
     request.lightDistanceScale = units.IsHolding<double>()
@@ -580,7 +585,7 @@ void HdWolfiRenderer::_Pick() {
   glm::mat4 regionProjection = viewProjection;
   for (int column = 0; column < 4; ++column)
     regionProjection[column][2] =
-        .5f * (viewProjection[column][2] + viewProjection[column][3]);
+        .5f * (viewProjection[column][3] - viewProjection[column][2]);
   const bool regionPick = context.resolveMode == HdxPickTokens->resolveUnique ||
                           context.resolveMode == HdxPickTokens->resolveAll ||
                           context.resolveMode == HdxPickTokens->resolveDeep;
@@ -679,8 +684,8 @@ HdRenderSettingDescriptorList
 HdWolfiRenderer::LegacyRenderControl::GetRenderSettingDescriptors() const {
   return {
       {"GPU culling", TfToken("wolfi:enableCulling"), VtValue(true)},
-      {"Screen-space ambient occlusion", TfToken("wolfi:enableSSAO"), VtValue(false)},
-      {"Shadows", TfToken("wolfi:enableShadows"), VtValue(false)},
+      {"Screen-space ambient occlusion", TfToken("wolfi:enableSSAO"), VtValue(true)},
+      {"Shadows", TfToken("wolfi:enableShadows"), VtValue(true)},
       {"Automatic camera light", TfToken("wolfi:enableCameraLight"), VtValue(true)},
       {"Scene meters per unit (lighting)", TfToken("wolfi:metersPerUnit"), VtValue(1.f)},
       {"Primary positional light (empty = automatic)", TfToken("wolfi:primaryLight"),
@@ -693,10 +698,10 @@ VtValue HdWolfiRenderer::LegacyRenderControl::GetRenderSetting(
   if (name == TfToken("wolfi:primaryLight")) return VtValue(std::string());
   if (name == TfToken("wolfi:metersPerUnit")) return VtValue(1.f);
   if (name == TfToken("wolfi:enableCulling") ||
+      name == TfToken("wolfi:enableSSAO") ||
+      name == TfToken("wolfi:enableShadows") ||
       name == TfToken("wolfi:enableCameraLight"))
     return VtValue(true);
-  if (name == TfToken("wolfi:enableSSAO") || name == TfToken("wolfi:enableShadows"))
-    return VtValue(false);
   return VtValue();
 }
 void HdWolfiRenderer::LegacyRenderControl::SetRenderSetting(const TfToken& name,

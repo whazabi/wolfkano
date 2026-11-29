@@ -1,4 +1,5 @@
 #include "DeferredShading.h"
+#include "Depth.h"
 
 namespace whzengine {
 void DeferredShading::initPipeline(whzcore::Context& context,
@@ -35,7 +36,7 @@ void DeferredShading::initPipeline(whzcore::Context& context,
       .cullMode = VK_CULL_MODE_NONE,
       .depthTestEnabled = depth != VK_FORMAT_UNDEFINED,
       .depthWriteEnabled = depth != VK_FORMAT_UNDEFINED,
-      .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
+      .depthCompareOp = kDepthCompareOp,
       .descriptorSetMode = whzcore::Pipeline::DescriptorSetMode::Recyclable,
   });
 }

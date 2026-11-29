@@ -64,7 +64,6 @@ class Camera {
   glm::vec3 _worldUp;
   glm::vec3 _target;
   glm::quat _orientation;
-  glm::mat4 _projectionMatrix{1.0f};
   float _nearPlane = 10.0f;
   float _farPlane = 1000.0f;
   float _fov = 63.0f;

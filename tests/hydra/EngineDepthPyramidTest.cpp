@@ -71,7 +71,7 @@ int main(int argc, char**) {
       copies.push_back(copy);
       std::vector<glm::vec2> level(size.x * size.y);
       if (!mip) {
-        for (size_t i = 0; i < depth.size(); ++i) level[i] = glm::vec2(1 - depth[i]);
+        for (size_t i = 0; i < depth.size(); ++i) level[i] = glm::vec2(depth[i]);
       } else {
         const auto previous = copies[mip - 1].imageExtent;
         for (uint32_t y = 0; y < size.y; ++y)

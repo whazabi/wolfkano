@@ -20,7 +20,7 @@ ConstantBuffer<PushConstant> pushConstant;
 RWTexture2D<float4> OutputSSAO;
 
 [[vk::binding(3, 0)]]
-Sampler2D<float> gBufferDepth;
+Sampler2D<float4> gBufferSpecular;
 
 [[vk::binding(0, 0)]]
 Sampler2D<float4> gBufferPosition;
@@ -78,8 +78,6 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID)
     int2 pixelPos = int2(dispatchThreadID.xy);
     float2 uv = (float2(pixelPos) + 0.5) / float2(pushConstant.resolution);
 
-    // FIX: Use SampleLevel(uv, 0) instead of Sample(uv)
-    // This tells the GPU to explicitly read Mip 0, avoiding derivative requirements.
     float4 positionSample = gBufferPosition.SampleLevel(uv, 0);
     // The shared G-buffer stores world space and marks background with w=0.
     // RH view space looks down -Z; compare all depths in that same space.
@@ -89,8 +87,9 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID)
         return;
     }
     float3 position = mul(frame.view, positionSample).xyz;
-    float3 normal = normalize(mul((float3x3)frame.view,
-        gBufferNormal.SampleLevel(uv, 0).xyz));
+    float3 geometricNormal = normalize(float3(gBufferSpecular.SampleLevel(uv, 0).ba,
+                                               gBufferNormal.SampleLevel(uv, 0).a));
+    float3 normal = normalize(mul((float3x3)frame.view, geometricNormal));
 
     // TBN Construction
     float3 randomVec = hash33(float3(pixelPos, pushConstant.frameIdx));
@@ -122,24 +121,22 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID)
 
         float2 offsetUV = ProjectToUV(samplePos);
 
-        if (any(offsetUV < 0.0) || any(offsetUV > 1.0)) continue;
+        if (any(offsetUV < 0.0) || any(offsetUV >= 1.0)) continue;
 
-        // FIX: Use SampleLevel here as well
-        float4 offsetWorldPosition = gBufferPosition.SampleLevel(offsetUV, 0);
+        int2 offsetPixel = int2(offsetUV * float2(pushConstant.resolution));
+        if (all(offsetPixel == pixelPos)) continue;
+        float4 offsetWorldPosition = gBufferPosition.Load(int3(offsetPixel, 0));
         if (offsetWorldPosition.w == 0) continue;
-        float3 offsetGeometryPos = mul(frame.view, offsetWorldPosition).xyz;
+        float3 worldDelta = offsetWorldPosition.xyz - positionSample.xyz;
+        // Nearest sampling can land on the receiver plane on steep or distant
+        // surfaces. Only geometry above that plane can occlude the hemisphere.
+        if (dot(geometricNormal, worldDelta) <= BIAS) continue;
 
-        float occluded = 0.0;
-
-        // In RH view space larger Z is closer to the camera. Geometry must
-        // lie in front of the hemisphere sample to occlude it, not behind it.
-        occluded = offsetGeometryPos.z >= samplePos.z + BIAS ? 1.0 : 0.0;
-
-        float depthDiff = abs(position.z - offsetGeometryPos.z);
-        float intensity = smoothstep(0.0, 1.0, RADIUS / max(depthDiff, 0.000001));
-
-        occluded *= intensity;
-        occlusion -= occluded;
+        // Compare relative depths to keep the bias independent of view distance.
+        // In RH view space larger Z is closer to the camera.
+        float depthDelta = mul((float3x3)frame.view, worldDelta).z;
+        if (depthDelta >= sampleOffset.z + BIAS)
+            occlusion -= smoothstep(0.0, 1.0, RADIUS / max(abs(depthDelta), 0.000001));
     }
 
     occlusion /= float(NUM_SAMPLES);

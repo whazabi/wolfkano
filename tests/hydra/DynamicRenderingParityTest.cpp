@@ -59,6 +59,7 @@ int main() {
   desc.pushConstants = {{stages, 0, sizeof(Draw)}};
   desc.viewport = extent;
   desc.cullMode = VK_CULL_MODE_NONE;
+  desc.depthCompareOp = whzengine::kDepthCompareOp;
   const auto dynamic = context.createGraphicsPipeline(desc);
   desc.renderPass = clear->vkRenderPass();
   const auto legacy = context.createGraphicsPipeline(desc);
@@ -67,7 +68,7 @@ int main() {
                                                      VK_BUFFER_USAGE_TRANSFER_DST_BIT);
   const std::array<VkClearValue, 3> clears{{{.color = {.float32 = {0, 0, 0, 1}}},
                                             {.color = {.int32 = {-1, 0, 0, 0}}},
-                                            {.depthStencil = {1, 0}}}};
+                                            {.depthStencil = {whzengine::kDepthClear, 0}}}};
   const std::array<VkImageView, 2> colors{images[0].view, images[1].view};
 
   auto render = [&](bool useDynamic) {
@@ -93,7 +94,7 @@ int main() {
         vk.vkCmdBeginRenderPass(cmd, &info, VK_SUBPASS_CONTENTS_INLINE);
       }
       pipeline->bind(cmd);
-      const Draw draw = pass == 0 ? Draw{0.0f, 0.25f, 7} : Draw{0.40f, 0.75f, 9};
+      const Draw draw = pass == 0 ? Draw{0.0f, 0.75f, 7} : Draw{0.40f, 0.25f, 9};
       pipeline->updatePushConstants(cmd, stages, sizeof(draw), &draw);
       vk.vkCmdDraw(cmd, 3, 1, 0, 0);
       if (useDynamic)
@@ -132,7 +133,7 @@ int main() {
   const size_t center = pixels / 2 + extent.width / 2;
   if (result != reference || result[pixels] != UINT32_MAX ||
       result[pixels + center] != 7 ||
-      std::bit_cast<float>(result[pixels * 2 + center]) != 0.25f ||
+      std::bit_cast<float>(result[pixels * 2 + center]) != 0.75f ||
       std::find(result.begin() + pixels, result.begin() + 2 * pixels, 9) ==
           result.begin() + 2 * pixels) {
     std::cerr

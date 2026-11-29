@@ -5,6 +5,7 @@
 #include <string_view>
 
 #include "core/Texture.h"
+#include "engine/Camera.h"
 #include "engine/Renderer.h"
 
 using namespace whzengine;
@@ -38,6 +39,17 @@ void ExerciseBusyCommandSlots(whzcore::Context& context) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  const Camera projectionCamera({0, 0, 0}, {0, 0, -1}, {0, 1, 0}, .125f, 1e30f, 1.f);
+  for (const auto& projection : {projectionCamera.projectionMatrix(),
+                                OrthographicProjection(-1, 1, -1, 1, .125, 1e30)}) {
+    const auto nearPoint = projection * glm::vec4(0, 0, -.125f, 1);
+    const auto farPoint = projection * glm::vec4(0, 0, -1e30f, 1);
+    if (std::abs(nearPoint.z / nearPoint.w - 1.f) > 1e-6f ||
+        std::abs(farPoint.z / farPoint.w) > 1e-6f ||
+        glm::dot(FrustumPlanes(projection)[5], glm::vec4(0, 0, -2e30f, 1)) >= 0.f) {
+      throw std::runtime_error("Projection and frustum must use reversed Vulkan depth");
+    }
+  }
   bool validate = false;
   for (int i = 1; i < argc; ++i) validate |= std::string_view(argv[i]) == "--validate";
   // Own a native offscreen device. This test uses no USD, Hgi or Hydra APIs.
@@ -115,7 +127,7 @@ int main(int argc, char** argv) {
   FrameRequest frame;
   frame.camera = {0, 0, 2};
   frame.view = glm::lookAtRH(frame.camera, glm::vec3(0, 0, .5f), glm::vec3(0, 1, 0));
-  frame.projection = glm::orthoRH_ZO(-1.f, 1.f, -1.f, 1.f, .1f, 10.f);
+  frame.projection = OrthographicProjection(-1, 1, -1, 1, .1, 10);
   frame.visibleMeshes.insert("0");
   frame.clearColor = {.02f, .02f, .02f, 1};
   for (int i = 0; i < 4; ++i) {
@@ -148,7 +160,8 @@ int main(int argc, char** argv) {
                               VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
       frame.outputs[output].layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
       VkBufferImageCopy copy{};
-      copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      copy.imageSubresource = {output == 1 ? VK_IMAGE_ASPECT_DEPTH_BIT
+                                          : VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
       copy.imageExtent = {32, 32, 1};
       context->vk().vkCmdCopyImageToBuffer(cmd, frame.outputs[output].image,
                                            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -157,6 +170,11 @@ int main(int argc, char** argv) {
     pixels->invalidate();
   };
   render(0);
+  if (renderer->GetStats().at("ssaoPasses") != 1 ||
+      renderer->GetStats().at("shadowPasses") != 1) {
+    std::cerr << "SSAO and shadows should run by default\n";
+    return 1;
+  }
   auto color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
   if (std::abs(int(color[0]) - 128) > 1 || std::abs(int(color[1]) - 128) > 1 ||
       std::abs(int(color[2]) - 128) > 1) {
@@ -165,6 +183,13 @@ int main(int argc, char** argv) {
     return 1;
   }
   const auto uploads = renderer->GetStats().at("surfaceVertexUploads");
+  render(0, 1);
+  const auto* depth = static_cast<const float*>(pixels->map());
+  const glm::vec4 clip = frame.projection * glm::vec4(0, 0, -1.5, 1);
+  if (std::abs(depth[16 * 32 + 16] - clip.z / clip.w) > 1e-6f || depth[0] != kDepthClear) {
+    std::cerr << "Native output must preserve reversed depth\n";
+    return 1;
+  }
   auto hits = renderer->Pick({0, 0, 0}, {0, 0, 1}, {"0"});
   if (hits.empty() || hits.front().primId != 1) return 1;
   if (renderer->GetStats().at("bindlessRendering") != 1) return 1;
@@ -241,6 +266,7 @@ int main(int argc, char** argv) {
   ++scene.sceneVersion;
   renderer->Sync(scene, {});
   frame.enableCulling = true;
+  frame.enableSSAO = frame.enableShadows = false;
   render(0);
   const int unshadowed =
       static_cast<const unsigned char*>(pixels->map())[(16 * 32 + 16) * 4 + 2];
@@ -402,6 +428,30 @@ int main(int argc, char** argv) {
   renderer->Sync(edits, sharedImage);
   if (decodes != 1 || renderer->GetStats().at("textureLoads") != beforeSharedImage + 2)
     throw std::runtime_error("GPU texture variants did not share the decoded image");
+
+  // These distant surfaces round to identical forward float depths. The near
+  // draw goes first so the farther draw would overwrite it on a depth tie.
+  auto& near = edits.meshes.at("0");
+  near.transform = glm::translate(glm::mat4(1), glm::vec3(0, 0, -10000.f)) *
+                   glm::scale(glm::mat4(1), glm::vec3(1000, 1000, 1));
+  front.transform = near.transform;
+  front.transform[3].z -= .01f;
+  ++near.revision;
+  ++front.revision;
+  ++edits.meshVersion;
+  renderer->Sync(edits, sharedImage);
+  const auto originalProjection = frame.projection;
+  frame.projection = PerspectiveProjection(glm::radians(60.0), 1, .1, 1e6);
+  frame.visibleMeshes = {"0", "second"};
+  frame.enableCulling = false;
+  render(0, 2);
+  if (static_cast<const int32_t*>(pixels->map())[16 * 32 + 16] != 1) {
+    std::cerr << "Reversed depth failed to resolve closely spaced distant surfaces\n";
+    return 1;
+  }
+  frame.projection = originalProjection;
+  frame.visibleMeshes = {"0"};
+  frame.enableCulling = true;
 
   renderer.reset();
   // The completion token must retain every resource even if its renderer dies
