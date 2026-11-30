@@ -61,6 +61,10 @@ struct FrameRequest {
   int clearPrimId = -1, clearInstanceId = -1;
   bool enableCulling = true, enableSSAO = true, enableShadows = true;
   bool enableCameraLight = true;
+  // Temporal anti-aliasing. Jitters the G-buffer projection by a sub-pixel
+  // Halton offset per frame, so the depth and ID outputs move by up to half a
+  // pixel while it is enabled. History follows cameraId and the output extent.
+  bool enableTAA = false;
   // Show the active dome light's image behind geometry instead of clearColor.
   bool showDomeBackground = true;
   // Encode the color output as sRGB for hosts that display it without their own

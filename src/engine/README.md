@@ -88,6 +88,21 @@ color. A final display pass (`shaders/display.slang`) is the only pass that
 writes the host's color output; `FrameRequest.encodeSRGB` (default off) makes
 it sRGB-encode the image for hosts that display it without their own color
 correction.
+
+Temporal anti-aliasing (`FrameRequest.enableTAA`, default off) resolves the
+scene color before the display pass (`TAAPass`, `shaders/taa.slang`). The
+G-buffer projection is offset by an eight-frame Halton(2,3) sub-pixel jitter;
+lighting uses the unjittered matrices. The resolve reprojects the previous
+result along the G-buffer velocity of the nearest pixel in each 3x3
+neighborhood, or along the camera motion where there is no geometry, samples
+it with a Catmull-Rom filter, clips it to the YCoCg variance box of the
+current neighborhood and blends 10% of the new frame (more with fast motion)
+with luminance weights. History is two half-float images shared by all frame
+slots, so hosts must submit frames in order; it resets on a resize, a
+`cameraId` change or a frame without TAA. Known limits: velocity has camera
+motion only (moving objects rely on clipping), curves and the selection
+overlay take the velocity beneath them, and the depth and ID outputs carry
+the jitter.
 Each shadow comparison uses reversed depth and receiver-plane PCF.
 Shadow-map resolution scales with the number of faces to limit GPU memory.
 SSAO and shadows are enabled by default and can be controlled through

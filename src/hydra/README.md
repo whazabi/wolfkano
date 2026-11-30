@@ -385,6 +385,7 @@ Settings are exposed through the existing renderer settings interface:
 | `wolfi:enableShadows` | true | Shadow maps for every selected scene light |
 | `wolfi:enableCameraLight` | true | Automatic camera spotlight when there are no visible scene lights |
 | `wolfi:domeBackground` | true | Show the active dome light's image behind geometry |
+| `wolfi:enableTAA` | false | Temporal anti-aliasing. Jitters the projection per frame, so depth and ID AOVs shift by up to half a pixel; a static camera converges after a few redraws |
 | `wolfi:metersPerUnit` | 1.0 | Scene-distance conversion for lighting; set to 0.01 for centimeter coordinates or 0.001 for millimeters |
 | `wolfi:primaryLight` | empty string | Preferred scene light path. Remaining slots are filled in scene-ID order |
 

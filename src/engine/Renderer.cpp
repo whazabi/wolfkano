@@ -22,8 +22,9 @@
 #include "DeferredShading.h"
 #include "EnvironmentPass.h"
 #include "FrameData.h"
-#include "LightingPass.h"
 #include "SSAOPass.h"
+#include "LightingPass.h"
+#include "TAAPass.h"
 #include "SurfaceBatch.h"
 #include "SurfaceGeometry.h"
 #include "TextureLoadQueue.h"
@@ -169,13 +170,12 @@ uint32_t PrepareLights(FrameData& frame, const RenderScene& scene, const FrameRe
     if (light.visible && (candidates.empty() || candidates.front() != &light))
       candidates.push_back(&light);
   // Only the first selected dome lights the scene. Its brightest spots become
-  // directional suns, and the rest of its image a uniform ambient fill.
+  // directional suns; the rest of its image lights through the world probe.
   std::vector<RenderLight> suns;
   suns.reserve(EnvironmentPass::maxSuns);
   std::vector<const RenderLight*> lights;
   lights.reserve(maxLights);
   const RenderLight* ambientSource = nullptr;
-  glm::vec3 domeAmbient(0);
   dome = nullptr;
   for (const auto* light : candidates) {
     if (lights.size() == maxLights) break;
@@ -189,7 +189,6 @@ uint32_t PrepareLights(FrameData& frame, const RenderScene& scene, const FrameRe
     const auto& lighting = domeLighting(*light);
     const auto rotation = DomeRotation(*light);
     const auto scale = LightScale(*light);
-    domeAmbient = lighting.ambient * scale;
     for (const auto& sun : lighting.suns) {
       if (lights.size() == maxLights) break;
       auto& directional = suns.emplace_back();
@@ -208,8 +207,8 @@ uint32_t PrepareLights(FrameData& frame, const RenderScene& scene, const FrameRe
     ambientSource = &cameraLight;
   }
   // Keep the scene's ambient fill independent of the number of direct lights.
-  frame.ambientCount = glm::vec4(
-      (ambientSource ? ambientSource->ambientColor : glm::vec3(0)) + domeAmbient, lights.size());
+  frame.ambientCount =
+      glm::vec4(ambientSource ? ambientSource->ambientColor : glm::vec3(0), lights.size());
 
   glm::vec3 center(frame.camera);
   float radius = 1.f;
@@ -306,24 +305,44 @@ struct BindlessDescriptors {
     if (cullingFrustum) cullingPass->freeDescriptorSet(cullingFrustum);
   }
 };
+// Ping-pong TAA history at the output extent. It outlives frame slots: frame N
+// writes color[i] and frame N+1, in any slot, reads it.
+struct TaaHistory {
+  std::array<std::shared_ptr<whzcore::Texture>, 2> color;
+  VkExtent2D extent{};
+};
 struct TargetSet {
   std::shared_ptr<whzcore::Context> context;
   std::vector<std::shared_ptr<whzcore::Pipeline>> passes;
   std::shared_ptr<whzcore::Sampler> sampler, comparison;
   std::array<std::shared_ptr<whzcore::Texture>, 6> gbuffer;
-  std::shared_ptr<whzcore::Texture> ao, cameraDepth, shadow;
+  // SSAO bent normal and visibility, its indirect light, and direct radiance.
+  std::shared_ptr<whzcore::Texture> ao, indirect, radiance;
+  // Linear HDR scene color; the display pass encodes it into the host output.
+  std::shared_ptr<whzcore::Texture> sceneColor;
+  std::shared_ptr<whzcore::Texture> cameraDepth, shadow;
   std::shared_ptr<EnvironmentPass::Environment> environment;
   VkDescriptorSet lightingSet = VK_NULL_HANDLE, ssaoSet = VK_NULL_HANDLE,
-                  selectionSet = VK_NULL_HANDLE;
+                  selectionSet = VK_NULL_HANDLE, displaySet = VK_NULL_HANDLE;
+  // TAA history these sets were built against (null until TAA first runs).
+  // taaSets[i] writes history color[i] from color[i ^ 1]; displayTaaSets[i]
+  // displays color[i].
+  std::shared_ptr<TaaHistory> history;
+  std::array<VkDescriptorSet, 2> taaSets{}, displayTaaSets{};
   std::array<VkImage, 4> outputs{};
   std::array<VkImageView, 8> geometryViews;
-  std::array<VkImageView, 1> colorView;
+  std::array<VkImageView, 1> sceneColorView, outputColorView, radianceView;
   VkImageView outputDepthView;
   VkExtent2D extent{};
   ~TargetSet() {
     if (lightingSet) passes[1]->freeDescriptorSet(lightingSet);
     if (ssaoSet) passes[3]->freeDescriptorSet(ssaoSet);
     if (selectionSet) passes[6]->freeDescriptorSet(selectionSet);
+    if (displaySet) passes[8]->freeDescriptorSet(displaySet);
+    for (auto set : taaSets)
+      if (set) passes[9]->freeDescriptorSet(set);
+    for (auto set : displayTaaSets)
+      if (set) passes[8]->freeDescriptorSet(set);
   }
 };
 struct CurveResource {
@@ -331,6 +350,12 @@ struct CurveResource {
   std::shared_ptr<const void> owner;
   uint32_t count = 0;
 };
+// Linear HDR scene color written by lighting, selection and curves. Only the
+// display pass writes the host's color format.
+constexpr VkFormat kSceneColorFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+// Timestamp pairs: culling, shadow, geometry, SSAO, lighting, curves, direct lighting,
+// display, TAA.
+constexpr uint32_t queryCount = 18;
 struct QuerySet {
   std::shared_ptr<whzcore::Context> context;
   VkQueryPool pool = VK_NULL_HANDLE;
@@ -437,14 +462,22 @@ struct Renderer::Impl {
   LightingPass lighting;
   SSAOPass ssao;
   CullingComputePass culling;
+  TAAPass taa;
   EnvironmentPass environmentPass;
   // Dome images by file, plus the uniform white fallback.
   std::map<std::string, std::shared_ptr<EnvironmentPass::Environment>> environments;
   std::shared_ptr<EnvironmentPass::Environment> whiteEnvironment;
-  std::shared_ptr<whzcore::Pipeline> geometryPass, lightingPass, shadowPass, ssaoPass,
-      cullingPass, linePass, selectionPass;
+  std::shared_ptr<whzcore::Pipeline> geometryPass, lightingPass, directLightingPass, shadowPass,
+      ssaoPass,
+      cullingPass, linePass, selectionPass, displayPass, taaPass;
   std::shared_ptr<whzcore::Sampler> nearest, comparison;
-  glm::mat4 previousView{1};
+  glm::mat4 previousView{1}, previousProjection{1};
+  // TAA history and the camera it accumulated. taaCurrent is the image the
+  // next resolve writes; taaValid is false after a frame without TAA.
+  std::shared_ptr<TaaHistory> taaHistory;
+  uint32_t taaCurrent = 0;
+  bool taaValid = false;
+  std::string taaCamera;
   std::string previousCamera;
   uint32_t frameIndex = 0;
   bool haveHistory = false;
@@ -704,7 +737,7 @@ struct Renderer::Impl {
         f->queries->bits = queue.timestampValidBits;
         VkQueryPoolCreateInfo ci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         ci.queryType = VK_QUERY_TYPE_TIMESTAMP;
-        ci.queryCount = 12;
+        ci.queryCount = queryCount;
         VK_CHECK(context->vk().vkCreateQueryPool(context->device(), &ci, nullptr,
                                                  &f->queries->pool));
       }
@@ -768,7 +801,7 @@ struct Renderer::Impl {
     return image;
   }
   void EnsureEnvironmentPass() {
-    if (!environmentPass.initialized()) environmentPass.init(context);
+    if (!environmentPass.initialized()) environmentPass.init(context, info.shaderDirectory);
   }
   // Decode, analyze and stage the images of visible domes; uploads are recorded per frame.
   void SyncEnvironments(const std::map<std::string, RenderLight>& lights,
@@ -904,21 +937,46 @@ struct Renderer::Impl {
     return {source, uvNames, hash};
   }
   void PreparePasses(VkFormat color) {
-    if (geometryPass && color == outputFormat) return;
+    if (!geometryPass) CreatePasses();
+    if (displayPass && color == outputFormat) return;
     outputFormat = color;
+    // The only pipeline that writes the host's color format.
+    constexpr auto fragment = VK_SHADER_STAGE_FRAGMENT_BIT;
+    const auto displayVertex = context->createShaderModule(
+        info.shaderDirectory + "/fullscreen.slang", VK_SHADER_STAGE_VERTEX_BIT, "vertexMain");
+    const auto displayFragment = context->createShaderModule(
+        info.shaderDirectory + "/display.slang", fragment, "fragmentMain");
+    displayPass = context->createGraphicsPipeline({
+        .sets = {{0, {{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, fragment}}}},
+        .vertexShader = displayVertex,
+        .fragmentShader = displayFragment,
+        .pushConstants = {{fragment, 0, sizeof(uint32_t)}},
+        .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR},
+        .colorTextureFormats = {color},
+        .primTopology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
+        .cullMode = VK_CULL_MODE_NONE,
+        .depthTestEnabled = false,
+        .depthWriteEnabled = false,
+        .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
+    });
+  }
+  // Pipelines that render only into internal targets, independent of the host's
+  // output format; created once.
+  void CreatePasses() {
     deferred.initPipeline(*context, info.shaderDirectory, kDepthFormat, textureCapacity);
     geometryPass = deferred.pipeline();
-    lighting.initPipeline(*context, info.shaderDirectory, color, kDepthFormat);
+    lighting.initPipeline(*context, info.shaderDirectory, kSceneColorFormat, kDepthFormat);
     lightingPass = lighting.pipeline();
-    if (!shadowPass) {
-      deferredShadow.initPipeline(*context, info.shaderDirectory, kDepthFormat,
-                                  textureCapacity, true);
-      shadowPass = deferredShadow.pipeline();
-      ssao.initPipeline(*context, info.shaderDirectory);
-      ssaoPass = ssao.pipeline();
-      culling.initPipeline(*context, info.shaderDirectory);
-      cullingPass = culling.pipeline();
-    }
+    directLightingPass = lighting.directPipeline();
+    deferredShadow.initPipeline(*context, info.shaderDirectory, kDepthFormat, textureCapacity,
+                                true);
+    shadowPass = deferredShadow.pipeline();
+    ssao.initPipeline(*context, info.shaderDirectory);
+    ssaoPass = ssao.pipeline();
+    culling.initPipeline(*context, info.shaderDirectory);
+    cullingPass = culling.pipeline();
+    taa.initPipeline(*context, info.shaderDirectory, kSceneColorFormat);
+    taaPass = taa.pipeline();
     constexpr auto vertex = VK_SHADER_STAGE_VERTEX_BIT;
     constexpr auto fragment = VK_SHADER_STAGE_FRAGMENT_BIT;
     static_assert(std::is_standard_layout_v<LineVertex>);
@@ -939,7 +997,7 @@ struct Renderer::Impl {
         .fragmentShader = lineFragment,
         .pushConstants = {{vertex | fragment, 0, sizeof(Constants)}},
         .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR},
-        .colorTextureFormats = {color},
+        .colorTextureFormats = {kSceneColorFormat},
         .depthTextureFormat = kDepthFormat,
         .primTopology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
         .cullMode = VK_CULL_MODE_NONE,
@@ -972,7 +1030,7 @@ struct Renderer::Impl {
         .fragmentShader = selectionFragment,
         .pushConstants = {{vertex | fragment, 0, sizeof(uint32_t)}},
         .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR},
-        .colorTextureFormats = {color},
+        .colorTextureFormats = {kSceneColorFormat},
         .primTopology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
         .cullMode = VK_CULL_MODE_NONE,
         .depthTestEnabled = false,
@@ -1127,6 +1185,22 @@ struct Renderer::Impl {
     }
     return frame.bindless = descriptors;
   }
+  // Recreates the TAA history for a new extent; a new history has no valid content.
+  void EnsureTaaHistory(VkExtent2D extent) {
+    if (taaHistory && taaHistory->extent.width == extent.width &&
+        taaHistory->extent.height == extent.height)
+      return;
+    auto history = std::make_shared<TaaHistory>();
+    history->extent = extent;
+    for (auto& image : history->color)
+      image = context->createTexture(
+          VK_IMAGE_TYPE_2D, kSceneColorFormat, 0,
+          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+          {extent.width, extent.height, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    taaHistory = history;
+    taaCurrent = 0;
+    taaValid = false;
+  }
   std::shared_ptr<TargetSet> Targets(
       const FrameRequest& request, FrameSlot& slot, uint32_t shadowFaces,
       const std::shared_ptr<EnvironmentPass::Environment>& environment) {
@@ -1138,19 +1212,23 @@ struct Renderer::Impl {
     std::array<VkImage, 4> images;
     for (int i = 0; i < 4; ++i) images[i] = request.outputs[i].image;
     auto extent = request.outputs[0].extent;
-    if (slot.targets && slot.targets->passes.front() == geometryPass &&
+    // Only the display pipeline is recreated (for a new output format); its
+    // descriptor set belongs to the target set.
+    if (slot.targets && slot.targets->passes[8] == displayPass &&
         slot.targets->outputs == images && slot.targets->extent.width == extent.width &&
         slot.targets->extent.height == extent.height &&
         slot.targets->shadow->numLayers() == shadowLayers &&
         slot.targets->shadow->vkExtents().width == shadowSize &&
-        slot.targets->environment == environment)
+        slot.targets->environment == environment &&
+        (!request.enableTAA || slot.targets->history == taaHistory))
       return slot.targets;
     auto t = std::make_shared<TargetSet>();
     t->context = context;
     t->sampler = nearest;
     t->comparison = comparison;
     t->passes = {geometryPass, lightingPass, shadowPass,   ssaoPass,
-                 cullingPass,  linePass,     selectionPass};
+                 cullingPass,  linePass,     selectionPass, directLightingPass,
+                 displayPass,  taaPass};
     t->outputs = images;
     t->extent = extent;
     for (int i = 0; i < 6; ++i)
@@ -1161,11 +1239,22 @@ struct Renderer::Impl {
                    : VK_FORMAT_R16G16B16A16_SFLOAT,
           0, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
           {extent.width, extent.height, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    t->ao = context->createTexture(
-        VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, 0,
-        VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-            VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+    for (auto* target : {&t->ao, &t->indirect})
+      *target = context->createTexture(
+          VK_IMAGE_TYPE_2D, VK_FORMAT_R16G16B16A16_SFLOAT, 0,
+          VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+              VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+          {extent.width, extent.height, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    t->radiance = context->createTexture(
+        VK_IMAGE_TYPE_2D, LightingPass::radianceFormat, 0,
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
         {extent.width, extent.height, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    t->radianceView = {t->radiance->vkImageView()};
+    t->sceneColor = context->createTexture(
+        VK_IMAGE_TYPE_2D, kSceneColorFormat, 0,
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        {extent.width, extent.height, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    t->sceneColorView = {t->sceneColor->vkImageView()};
     t->cameraDepth = context->createTexture(
         VK_IMAGE_TYPE_2D, kDepthFormat, 0,
         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
@@ -1179,7 +1268,7 @@ struct Renderer::Impl {
       t->geometryViews[i] = t->gbuffer[i]->vkImageView();
     t->geometryViews[6] = request.outputs[2].view;
     t->geometryViews[7] = request.outputs[3].view;
-    t->colorView = {request.outputs[0].view};
+    t->outputColorView = {request.outputs[0].view};
     t->outputDepthView = request.outputs[1].view;
     t->lightingSet = lightingPass->allocateDescriptorSet();
     const std::array lightingTextures{t->gbuffer[1].get(), t->gbuffer[3].get(),
@@ -1205,23 +1294,36 @@ struct Renderer::Impl {
     lightingPass->updateDescriptorSets(lightingWrites);
     t->environment = environment;
     constexpr auto readOnly = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    const VkDescriptorImageInfo domeImage{environmentPass.latLongSampler(),
-                                          environment->source->vkImageView(), readOnly};
-    const std::array domeWrites{Pipeline::imageDescriptorWrite(
-        t->lightingSet, 9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, std::span(&domeImage, 1))};
-    lightingPass->updateDescriptorSets(domeWrites);
+    // Dome background, indirect diffuse, direct radiance and world probe.
+    const std::array<VkDescriptorImageInfo, 4> extraImages{{
+        {environmentPass.cubeSampler(), environment->background->vkImageView(), readOnly},
+        {nearest->vkSampler(), t->indirect->vkImageView(), readOnly},
+        {nearest->vkSampler(), t->radiance->vkImageView(), readOnly},
+        {environmentPass.cubeSampler(), environment->probe->vkImageView(), readOnly},
+    }};
+    std::array<VkWriteDescriptorSet, extraImages.size()> extraWrites;
+    for (uint32_t i = 0; i < extraImages.size(); ++i)
+      extraWrites[i] = Pipeline::imageDescriptorWrite(
+          t->lightingSet, 9 + i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+          std::span(&extraImages[i], 1));
+    lightingPass->updateDescriptorSets(extraWrites);
     t->ssaoSet = ssaoPass->allocateDescriptorSet();
     constexpr auto sampled = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    constexpr auto storage = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     ssaoPass->updateImageDescriptor(t->ssaoSet, 0, sampled, *t->gbuffer[4],
-                                    nearest->vkSampler());
+                                       nearest->vkSampler());
     ssaoPass->updateImageDescriptor(t->ssaoSet, 1, sampled, *t->gbuffer[1],
-                                    nearest->vkSampler());
-    ssaoPass->updateImageDescriptor(t->ssaoSet, 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                                    *t->ao, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);
+                                       nearest->vkSampler());
+    ssaoPass->updateImageDescriptor(t->ssaoSet, 2, storage, *t->ao,
+                                       VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);
     ssaoPass->updateImageDescriptor(t->ssaoSet, 3, sampled, *t->gbuffer[3],
-                                    nearest->vkSampler());
+                                       nearest->vkSampler());
     ssaoPass->updateBufferDescriptor(t->ssaoSet, 4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                                     *slot.uniform);
+                                        *slot.uniform);
+    ssaoPass->updateImageDescriptor(t->ssaoSet, 5, sampled, *t->radiance,
+                                       nearest->vkSampler());
+    ssaoPass->updateImageDescriptor(t->ssaoSet, 6, storage, *t->indirect,
+                                       VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);
     t->selectionSet = selectionPass->allocateDescriptorSet();
     std::array<VkDescriptorImageInfo, 2> selectionImages;
     std::array<VkWriteDescriptorSet, selectionImages.size()> selectionWrites;
@@ -1233,6 +1335,32 @@ struct Renderer::Impl {
           std::span(&selectionImages[i], 1));
     }
     selectionPass->updateDescriptorSets(selectionWrites);
+    t->displaySet = displayPass->allocateDescriptorSet();
+    displayPass->updateImageDescriptor(t->displaySet, 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                                       *t->sceneColor, VK_NULL_HANDLE);
+    if (request.enableTAA && taaHistory) {
+      t->history = taaHistory;
+      for (uint32_t i = 0; i < 2; ++i) {
+        t->taaSets[i] = taaPass->allocateDescriptorSet();
+        const std::array<VkDescriptorImageInfo, 4> taaImages{{
+            {nearest->vkSampler(), t->sceneColor->vkImageView(), readOnly},
+            {nearest->vkSampler(), t->gbuffer[5]->vkImageView(), readOnly},
+            {nearest->vkSampler(), t->cameraDepth->vkImageView(),
+             VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
+            {taa.historySampler()->vkSampler(), taaHistory->color[i ^ 1]->vkImageView(),
+             readOnly},
+        }};
+        std::array<VkWriteDescriptorSet, taaImages.size()> taaWrites;
+        for (uint32_t b = 0; b < taaImages.size(); ++b)
+          taaWrites[b] = Pipeline::imageDescriptorWrite(t->taaSets[i], b, sampled,
+                                                        std::span(&taaImages[b], 1));
+        taaPass->updateDescriptorSets(taaWrites);
+        t->displayTaaSets[i] = displayPass->allocateDescriptorSet();
+        displayPass->updateImageDescriptor(t->displayTaaSets[i], 0,
+                                           VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                                           *taaHistory->color[i], VK_NULL_HANDLE);
+      }
+    }
     return slot.targets = t;
   }
 };
@@ -1470,6 +1598,8 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   r.PreparePasses(request.outputs[0].format);
   if (!std::isfinite(request.lightDistanceScale) || request.lightDistanceScale <= 0)
     throw std::invalid_argument("Light distance scale must be finite and positive");
+  if (!std::isfinite(request.ssaoDistance) || request.ssaoDistance <= 0)
+    throw std::invalid_argument("SSAO distance must be finite and positive");
   const auto cameraTransform = glm::inverse(request.view);
   FrameData data;
   data.view = request.view;
@@ -1481,19 +1611,25 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
         return r.Environment(&light)->lighting;
       },
       dome);
-  data.inverseViewProjection = glm::inverse(request.projection * request.view);
-  data.display.y = request.encodeSRGB;
+  // Camera-relative and inverted in double: un-projecting through the full view
+  // matrix subtracts nearly equal world positions and quantizes the view rays.
+  data.inverseViewRotationProjection = glm::mat4(glm::inverse(
+      glm::dmat4(request.projection) * glm::dmat4(glm::dmat3(glm::dmat4(request.view)))));
   if (dome) {
-    data.domeRotation = glm::mat4(glm::inverse(DomeRotation(*dome)));
-    data.dome = glm::vec4(LightScale(*dome), 0);
-    data.display.x = request.showDomeBackground;
+    data.dome.rotation = glm::mat4(glm::inverse(DomeRotation(*dome)));
+    data.dome.scaleMips = glm::vec4(LightScale(*dome), EnvironmentPass::probeMips);
+    data.dome.flags.x = request.showDomeBackground;
   }
   // Every frame binds a dome image; without a dome it is the white fallback.
   const auto environment = r.Environment(dome);
+  if (dome)
+    for (size_t k = 0; k < data.dome.irradiance.size(); ++k)
+      data.dome.irradiance[k] = glm::vec4(environment->lighting.irradiance[k], 0);
   std::vector<std::shared_ptr<whzcore::Buffer>> environmentUploads;
   r.environmentPass.record(cmd, *environment, environmentUploads);
   std::vector<std::shared_ptr<const void>> deferredStaging;
   r.RecordDeferredCopies(cmd, deferredStaging);
+  if (request.enableTAA) r.EnsureTaaHistory(extent);
   auto targets = r.Targets(request, f, shadowFaces, environment);
   for (int i = 0; i < 4; ++i) {
     auto attachment = i == 1 ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
@@ -1505,23 +1641,25 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   auto bindless = r.batches && !r.batches->empty() ? r.BindlessSets(f) : nullptr;
   if (f.queries) {
     if (f.queries->used) {
-      uint64_t times[12]{};
-      auto result = v.vkGetQueryPoolResults(r.context->device(), f.queries->pool, 0, 12,
+      uint64_t times[queryCount]{};
+      auto result = v.vkGetQueryPoolResults(r.context->device(), f.queries->pool, 0, queryCount,
                                             sizeof(times), times, sizeof(uint64_t),
                                             VK_QUERY_RESULT_64_BIT);
       if (result == VK_SUCCESS) {
+        // Timestamp pairs in query order.
         const char* names[] = {"cullingGpuMs", "shadowGpuMs",   "geometryGpuMs",
-                               "ssaoGpuMs",    "lightingGpuMs", "curvesGpuMs"};
+                               "ssaoGpuMs",    "lightingGpuMs", "curvesGpuMs",
+                               "directLightingGpuMs", "displayGpuMs", "taaGpuMs"};
         uint64_t mask =
             f.queries->bits == 64 ? ~uint64_t(0) : (uint64_t(1) << f.queries->bits) - 1;
-        for (int i = 0; i < 6; ++i)
+        for (uint32_t i = 0; i < queryCount / 2; ++i)
           r.stats[names[i]] =
               double((times[i * 2 + 1] - times[i * 2]) & mask) *
               r.context->physicalDevice().properties().properties.limits.timestampPeriod /
               1e6;
       }
     }
-    v.vkCmdResetQueryPool(cmd, f.queries->pool, 0, 12);
+    v.vkCmdResetQueryPool(cmd, f.queries->pool, 0, queryCount);
     f.queries->used = true;
   }
   auto stamp = [&](uint32_t query) {
@@ -1537,13 +1675,27 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
       request.forwardDepthClear ? 1.f - outputClearDepth : outputClearDepth;
   data.settings = glm::vec4(request.forwardDepthClear.has_value(), shadowFaces != 0,
                             outputClearDepth, request.lightDistanceScale);
+  const bool sameCamera = r.haveHistory && r.previousCamera == request.cameraId;
+  const glm::mat4 prevView = request.hasPreviousView ? request.previousView
+                             : sameCamera            ? r.previousView
+                                                     : request.view;
+  const glm::mat4 prevProjection = sameCamera ? r.previousProjection : request.projection;
+  // TAA jitters only the G-buffer projection, by a sub-pixel clip-space
+  // translation. Velocity uses the same jittered projection for both
+  // positions, so the jitter cancels; lighting reconstructs from the
+  // unjittered matrices in FrameData.
+  glm::mat4 jitter{1};
+  if (request.enableTAA) {
+    const glm::vec2 offset = TAAPass::Jitter(r.frameIndex);
+    jitter[3][0] = 2.f * offset.x / float(extent.width);
+    jitter[3][1] = 2.f * offset.y / float(extent.height);
+  }
   if (bindless) {
     ExampleTransforms transforms;
     transforms.view = request.view;
-    transforms.projection = request.projection;
-    transforms.prevView = request.hasPreviousView ? request.previousView
-                          : r.haveHistory && r.previousCamera == request.cameraId ? r.previousView
-                                                                                  : request.view;
+    transforms.projection = jitter * request.projection;
+    transforms.prevView = prevView;
+    transforms.jitter = jitter;
     bindless->transforms->copyDataToBuffer(&transforms, sizeof(transforms));
     bindless->transforms->upload();
   }
@@ -1670,36 +1822,58 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   ImageBarrier(*r.context, cmd, *targets->cameraDepth,
                VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
   stamp(5);
+  // Direct light, read by the SSAO indirect bounce and the composite.
+  stamp(12);
+  ImageBarrier(*r.context, cmd, *targets->radiance, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+  const VkClearValue radianceClear{};
+  DynamicRendering::beginRenderingCmd(v, cmd, targets->extent, targets->radianceView,
+                                      VK_NULL_HANDLE, std::span(&radianceClear, 1));
+  r.directLightingPass->bind(cmd);
+  // The lighting set's layout is identical to the direct pipeline's.
+  r.directLightingPass->bindDescriptorSets(cmd, std::span(&targets->lightingSet, 1));
+  v.vkCmdDraw(cmd, 4, 1, 0, 0);
+  v.vkCmdEndRendering(cmd);
+  ImageBarrier(*r.context, cmd, *targets->radiance, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  stamp(13);
   stamp(6);
   ImageBarrier(*r.context, cmd, *targets->ao, VK_IMAGE_LAYOUT_GENERAL);
-  if (!request.enableSSAO) {
-    VkClearColorValue neutral{{1, 1, 1, 1}};
-    VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-    v.vkCmdClearColorImage(cmd, targets->ao->vkImage(), VK_IMAGE_LAYOUT_GENERAL, &neutral,
-                           1, &range);
-  }
+  ImageBarrier(*r.context, cmd, *targets->indirect, VK_IMAGE_LAYOUT_GENERAL);
   if (request.enableSSAO) {
     r.ssaoPass->bind(cmd);
     r.ssaoPass->bindDescriptorSets(cmd, std::span(&targets->ssaoSet, 1));
-    struct AOConstants {
+    struct SSAOConstants {
       glm::mat4 projection;
       glm::uvec2 resolution;
-      uint32_t frame, pad;
+      uint32_t frame;
+      float radius;
     };
-    // Stable screen-space noise until temporal accumulation is implemented.
-    AOConstants ao{request.projection, {extent.width, extent.height}, 0, 0};
-    static_assert(sizeof(AOConstants) == 80);
-    r.ssaoPass->updatePushConstants(cmd, VK_SHADER_STAGE_COMPUTE_BIT, sizeof(ao), &ao);
-    v.vkCmdDispatch(cmd, (targets->extent.width + 15) / 16,
-                    (targets->extent.height + 15) / 16, 1);
+    static_assert(sizeof(SSAOConstants) == SSAOPass::constantsSize);
+    // Stable screen-space noise; the composite resolves it spatially.
+    const SSAOConstants constants{request.projection,
+                                     {extent.width, extent.height},
+                                     0,
+                                     request.ssaoDistance / request.lightDistanceScale};
+    r.ssaoPass->updatePushConstants(cmd, VK_SHADER_STAGE_COMPUTE_BIT, sizeof(constants),
+                                       &constants);
+    v.vkCmdDispatch(cmd, (extent.width + 15) / 16, (extent.height + 15) / 16, 1);
+  } else {
+    // Zero bent normals select the surface normal; visibility is full.
+    const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    const VkClearColorValue neutral{{0, 0, 0, 1}}, black{{0, 0, 0, 0}};
+    v.vkCmdClearColorImage(cmd, targets->ao->vkImage(), VK_IMAGE_LAYOUT_GENERAL,
+                           &neutral, 1, &range);
+    v.vkCmdClearColorImage(cmd, targets->indirect->vkImage(), VK_IMAGE_LAYOUT_GENERAL,
+                           &black, 1, &range);
   }
   ImageBarrier(*r.context, cmd, *targets->ao, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  ImageBarrier(*r.context, cmd, *targets->indirect, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
   stamp(7);
   stamp(8);
   std::array<VkClearValue, 2> outputClears{};
   std::memcpy(outputClears[0].color.float32, &request.clearColor, sizeof(glm::vec4));
   outputClears[1].depthStencil = {outputClearDepth, 0};
-  DynamicRendering::beginRenderingCmd(v, cmd, targets->extent, targets->colorView,
+  ImageBarrier(*r.context, cmd, *targets->sceneColor, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+  DynamicRendering::beginRenderingCmd(v, cmd, targets->extent, targets->sceneColorView,
                                       targets->outputDepthView, outputClears);
   r.lightingPass->bind(cmd);
   r.lightingPass->bindDescriptorSets(cmd, std::span(&targets->lightingSet, 1));
@@ -1751,7 +1925,7 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
     v.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 1, &barrier,
                            0, nullptr, 0, nullptr);
-    DynamicRendering::beginRenderingCmd(v, cmd, extent, targets->colorView,
+    DynamicRendering::beginRenderingCmd(v, cmd, extent, targets->sceneColorView,
                                         VK_NULL_HANDLE, {}, VK_ATTACHMENT_LOAD_OP_LOAD);
     r.selectionPass->bind(cmd);
     r.selectionPass->bindDescriptorSets(cmd, std::span(&targets->selectionSet, 1));
@@ -1784,7 +1958,7 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
                                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                            0, 1, &barrier, 0, nullptr, 0, nullptr);
 
-    DynamicRendering::beginRenderingCmd(v, cmd, targets->extent, targets->colorView,
+    DynamicRendering::beginRenderingCmd(v, cmd, targets->extent, targets->sceneColorView,
                                         targets->cameraDepth->vkImageView(), {},
                                         VK_ATTACHMENT_LOAD_OP_LOAD);
     r.linePass->bind(cmd);
@@ -1803,7 +1977,63 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
     v.vkCmdEndRendering(cmd);
   }
   stamp(11);
+  ImageBarrier(*r.context, cmd, *targets->sceneColor, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+  // Temporal anti-aliasing: scene color and the reprojected history resolve
+  // into history color[current], which the display pass then reads.
+  stamp(16);
+  const uint32_t taaCurrent = r.taaCurrent;
+  if (request.enableTAA) {
+    auto& history = *targets->history;
+    const bool historyValid = r.taaValid && r.taaCamera == request.cameraId;
+    ImageBarrier(*r.context, cmd, *targets->cameraDepth,
+                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    ImageBarrier(*r.context, cmd, *history.color[taaCurrent ^ 1],
+                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    ImageBarrier(*r.context, cmd, *history.color[taaCurrent],
+                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    // Camera-relative reprojection in double, as for inverseViewRotationProjection.
+    const glm::dvec3 eye = glm::dvec3(glm::inverse(glm::dmat4(request.view))[3]);
+    const glm::dmat4 recenter = glm::translate(glm::dmat4(1), eye);
+    TAAPass::Constants constants;
+    constants.reprojection = glm::mat4(
+        glm::dmat4(prevProjection) * glm::dmat4(prevView) * recenter *
+        glm::inverse(glm::dmat4(request.projection) * glm::dmat4(request.view) * recenter));
+    constants.invResolution = 1.f / glm::vec2(extent.width, extent.height);
+    constants.historyWeight = historyValid ? 1.f : 0.f;
+    constants.clearDepth = cameraClearDepth;
+    const std::array<VkImageView, 1> resolveView{history.color[taaCurrent]->vkImageView()};
+    DynamicRendering::beginRenderingCmd(v, cmd, targets->extent, resolveView, VK_NULL_HANDLE,
+                                        {}, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
+    r.taaPass->bind(cmd);
+    r.taaPass->bindDescriptorSets(cmd, std::span(&targets->taaSets[taaCurrent], 1));
+    r.taaPass->updatePushConstants(cmd, VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(constants),
+                                   &constants);
+    v.vkCmdDraw(cmd, 4, 1, 0, 0);
+    v.vkCmdEndRendering(cmd);
+    ImageBarrier(*r.context, cmd, *history.color[taaCurrent],
+                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    r.taaCurrent ^= 1;
+    r.taaCamera = request.cameraId;
+  }
+  r.taaValid = request.enableTAA;
+  stamp(17);
+  // Display transform: the one write of the host color output.
+  stamp(14);
+  DynamicRendering::beginRenderingCmd(v, cmd, targets->extent, targets->outputColorView,
+                                      VK_NULL_HANDLE, {}, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
+  r.displayPass->bind(cmd);
+  r.displayPass->bindDescriptorSets(
+      cmd, std::span(request.enableTAA ? &targets->displayTaaSets[taaCurrent]
+                                       : &targets->displaySet,
+                     1));
+  const uint32_t encodeSRGB = request.encodeSRGB;
+  r.displayPass->updatePushConstants(cmd, VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(encodeSRGB),
+                                     &encodeSRGB);
+  v.vkCmdDraw(cmd, 4, 1, 0, 0);
+  v.vkCmdEndRendering(cmd);
+  stamp(15);
   r.previousView = request.view;
+  r.previousProjection = request.projection;
   r.previousCamera = request.cameraId;
   r.haveHistory = true;
   ++r.frameIndex;
@@ -1811,6 +2041,7 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   r.stats["deferredFrames"]++;
   r.stats["cullingPasses"] += request.enableCulling;
   r.stats["ssaoPasses"] += request.enableSSAO;
+  r.stats["taaPasses"] += request.enableTAA;
   r.stats["shadowPasses"] += shadowFaces;
   r.stats["activeLights"] = data.ambientCount.w;
   return {{VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,

@@ -187,6 +187,30 @@ int main(int argc, char** argv) {
               << int(color[1]) << "," << int(color[2]) << "\n";
     return 1;
   }
+  // TAA: the quad's left edge lies at x = 3.2 px, so pixel 3 is 80% covered.
+  // Aliased, it is fully lit; resolved over the jitter sequence it converges
+  // toward its coverage while the interior stays unchanged.
+  {
+    auto pixel = [&](int x, int y) {
+      return int(static_cast<const unsigned char*>(pixels->map())[(y * 32 + x) * 4]);
+    };
+    const int aliasedEdge = pixel(3, 16);
+    frame.enableTAA = true;
+    for (int i = 0; i < 24; ++i) render(i % 2);
+    const int resolvedEdge = pixel(3, 16), resolvedCenter = pixel(16, 16);
+    const auto stats = renderer->GetStats();
+    frame.enableTAA = false;
+    render(0);
+    const int restoredEdge = pixel(3, 16);
+    if (aliasedEdge < 120 || resolvedEdge > 120 || resolvedEdge < 70 ||
+        std::abs(resolvedCenter - 128) > 2 || restoredEdge != aliasedEdge ||
+        stats.at("taaPasses") != 24 || !stats.contains("taaGpuMs")) {
+      std::cerr << "TAA did not resolve the edge: aliased " << aliasedEdge << ", resolved "
+                << resolvedEdge << ", center " << resolvedCenter << ", restored "
+                << restoredEdge << "\n";
+      return 1;
+    }
+  }
   // Transform-only edits move geometry through per-draw transforms, without
   // rebuilding or re-uploading batches.
   {

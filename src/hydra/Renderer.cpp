@@ -542,6 +542,7 @@ void HdWolfiRenderer::_Render(const HdxRenderTaskParams& params,
     request.enableShadows = setting("wolfi:enableShadows", request.enableShadows);
     request.enableCameraLight = setting("wolfi:enableCameraLight", true);
     request.showDomeBackground = setting("wolfi:domeBackground", true);
+    request.enableTAA = setting("wolfi:enableTAA", false);
     request.encodeSRGB = _encodeSRGB;
     const auto units = settingValue("wolfi:metersPerUnit");
     request.lightDistanceScale = units.IsHolding<double>()
@@ -725,6 +726,7 @@ HdWolfiRenderer::LegacyRenderControl::GetRenderSettingDescriptors() const {
       {"Shadows", TfToken("wolfi:enableShadows"), VtValue(true)},
       {"Automatic camera light", TfToken("wolfi:enableCameraLight"), VtValue(true)},
       {"Dome light background", TfToken("wolfi:domeBackground"), VtValue(true)},
+      {"Temporal anti-aliasing", TfToken("wolfi:enableTAA"), VtValue(false)},
       {"Scene meters per unit (lighting)", TfToken("wolfi:metersPerUnit"), VtValue(1.f)},
       {"First scene light (empty = scene order)", TfToken("wolfi:primaryLight"),
        VtValue(std::string())}};
@@ -736,6 +738,7 @@ VtValue HdWolfiRenderer::LegacyRenderControl::GetRenderSetting(
   if (name == TfToken("wolfi:primaryLight")) return VtValue(std::string());
   if (name == TfToken("wolfi:metersPerUnit") || name == TfToken("wolfi:ssaoDistance"))
     return VtValue(1.f);
+  if (name == TfToken("wolfi:enableTAA")) return VtValue(false);
   if (name == TfToken("wolfi:enableCulling") || name == TfToken("wolfi:enableSSAO") ||
       name == TfToken("wolfi:enableShadows") ||
       name == TfToken("wolfi:enableCameraLight") ||
