@@ -12,9 +12,9 @@ float Halton(uint32_t index, uint32_t base) {
 }
 }  // namespace
 
-glm::vec2 TAAPass::Jitter(uint32_t frame) {
+glm::vec2 TAAPass::Jitter(uint32_t frame, uint32_t cycle) {
   // Index from one: Halton(0) is zero in both dimensions.
-  const uint32_t i = frame % jitterCount + 1;
+  const uint32_t i = frame % cycle + 1;
   return {Halton(i, 2) - .5f, Halton(i, 3) - .5f};
 }
 

@@ -189,25 +189,46 @@ int main(int argc, char** argv) {
   }
   // TAA: the quad's left edge lies at x = 3.2 px, so pixel 3 is 80% covered.
   // Aliased, it is fully lit; resolved over the jitter sequence it converges
-  // toward its coverage while the interior stays unchanged.
+  // toward its coverage while the interior stays unchanged. A still image
+  // must settle (no flicker) and then freeze.
   {
     auto pixel = [&](int x, int y) {
       return int(static_cast<const unsigned char*>(pixels->map())[(y * 32 + x) * 4]);
     };
     const int aliasedEdge = pixel(3, 16);
     frame.enableTAA = true;
-    for (int i = 0; i < 24; ++i) render(i % 2);
+    // One frame starts the history, the next 64 accumulate, then it freezes.
+    // Late frames change by at most the 1/n running-average step.
+    int previousEdge = -1, lateFlicker = 0;
+    for (int i = 0; i < 65; ++i) {
+      render(i % 2);
+      if (i >= 48)
+        lateFlicker = std::max(lateFlicker, std::abs(pixel(3, 16) - previousEdge));
+      previousEdge = pixel(3, 16);
+    }
+    const bool convergedBeforeFreeze = renderer->GetStats().at("taaConverged") == 0;
+    render(0);
     const int resolvedEdge = pixel(3, 16), resolvedCenter = pixel(16, 16);
+    render(1);
+    const int frozenEdge = pixel(3, 16);
     const auto stats = renderer->GetStats();
+    // Any change to the frame resumes accumulation.
+    frame.clearColor.a = .5f;
+    render(0);
+    const bool resumed = renderer->GetStats().at("taaConverged") == 0;
+    frame.clearColor.a = 1;
     frame.enableTAA = false;
     render(0);
     const int restoredEdge = pixel(3, 16);
     if (aliasedEdge < 120 || resolvedEdge > 120 || resolvedEdge < 70 ||
         std::abs(resolvedCenter - 128) > 2 || restoredEdge != aliasedEdge ||
-        stats.at("taaPasses") != 24 || !stats.contains("taaGpuMs")) {
+        lateFlicker > 2 || frozenEdge != resolvedEdge || !convergedBeforeFreeze ||
+        stats.at("taaConverged") != 1 || stats.at("taaPasses") != 65 || !resumed ||
+        !stats.contains("taaGpuMs")) {
       std::cerr << "TAA did not resolve the edge: aliased " << aliasedEdge << ", resolved "
-                << resolvedEdge << ", center " << resolvedCenter << ", restored "
-                << restoredEdge << "\n";
+                << resolvedEdge << ", frozen " << frozenEdge << ", late flicker "
+                << lateFlicker << ", center " << resolvedCenter << ", restored "
+                << restoredEdge << ", passes " << stats.at("taaPasses") << "\n";
       return 1;
     }
   }

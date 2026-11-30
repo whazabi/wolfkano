@@ -311,6 +311,26 @@ struct TaaHistory {
   std::array<std::shared_ptr<whzcore::Texture>, 2> color;
   VkExtent2D extent{};
 };
+// Everything that changes a TAA frame's image apart from the jitter. Equal keys
+// on consecutive frames make the frame still, so TAA accumulates it instead of
+// blending it with a fixed weight.
+struct TaaStillKey {
+  glm::mat4 view{1}, projection{1}, previousView{1};
+  bool hasPreviousView = false;
+  uint32_t width = 0, height = 0;
+  std::string cameraId, primaryLightId;
+  glm::vec4 clearColor{0};
+  float clearDepth = 0;
+  std::optional<float> forwardDepthClear;
+  bool enableCulling = false, enableSSAO = false, enableShadows = false,
+       enableCameraLight = false, showDomeBackground = false;
+  float lightDistanceScale = 0, ssaoDistance = 0;
+  std::set<std::string> visibleMeshes, visibleCurves;
+  // Scene versions and the number of completed texture loads.
+  std::array<uint64_t, 6> versions{};
+  double textureLoads = 0;
+  bool operator==(const TaaStillKey&) const = default;
+};
 struct TargetSet {
   std::shared_ptr<whzcore::Context> context;
   std::vector<std::shared_ptr<whzcore::Pipeline>> passes;
@@ -478,6 +498,9 @@ struct Renderer::Impl {
   uint32_t taaCurrent = 0;
   bool taaValid = false;
   std::string taaCamera;
+  // Consecutive still frames accumulated into the history, and their key.
+  uint32_t taaStillFrames = 0;
+  TaaStillKey taaKey;
   std::string previousCamera;
   uint32_t frameIndex = 0;
   bool haveHistory = false;
@@ -1200,6 +1223,7 @@ struct Renderer::Impl {
     taaHistory = history;
     taaCurrent = 0;
     taaValid = false;
+    taaStillFrames = 0;
   }
   std::shared_ptr<TargetSet> Targets(
       const FrameRequest& request, FrameSlot& slot, uint32_t shadowFaces,
@@ -1684,9 +1708,37 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   // translation. Velocity uses the same jittered projection for both
   // positions, so the jitter cancels; lighting reconstructs from the
   // unjittered matrices in FrameData.
-  glm::mat4 jitter{1};
+  //
+  // A still frame (same camera, request and scene as the last TAA frame) adds
+  // one more sample of a longer jitter sequence to a plain running average.
+  // Once it holds TAAPass::stillSamples samples, the image is final: the
+  // resolve is skipped, the history is displayed unchanged, and the G-buffer
+  // is rendered without jitter so the depth and ID outputs stop moving too.
+  const bool taaHistoryValid = request.enableTAA && r.taaValid &&
+                               r.taaCamera == request.cameraId;
+  bool taaStill = false, taaFrozen = false;
   if (request.enableTAA) {
-    const glm::vec2 offset = TAAPass::Jitter(r.frameIndex);
+    TaaStillKey key{request.view, request.projection, request.previousView,
+                    request.hasPreviousView, extent.width, extent.height,
+                    request.cameraId, request.primaryLightId, request.clearColor,
+                    request.clearDepth, request.forwardDepthClear, request.enableCulling,
+                    request.enableSSAO, request.enableShadows, request.enableCameraLight,
+                    request.showDomeBackground, request.lightDistanceScale,
+                    request.ssaoDistance, request.visibleMeshes, request.visibleCurves,
+                    {r.scene.sceneVersion, r.scene.meshVersion, r.scene.materialVersion,
+                     r.scene.subsetVersion, r.scene.lightingVersion,
+                     r.scene.transformVersion},
+                    r.stats.contains("textureLoads") ? r.stats.at("textureLoads") : 0.};
+    taaStill = taaHistoryValid && key == r.taaKey;
+    r.taaStillFrames = taaStill ? std::min(r.taaStillFrames + 1, TAAPass::stillSamples + 1)
+                                : 0;
+    taaFrozen = r.taaStillFrames > TAAPass::stillSamples;
+    r.taaKey = std::move(key);
+  }
+  glm::mat4 jitter{1};
+  if (request.enableTAA && !taaFrozen) {
+    const glm::vec2 offset = taaStill ? TAAPass::Jitter(r.taaStillFrames, TAAPass::stillSamples)
+                                      : TAAPass::Jitter(r.frameIndex, TAAPass::jitterCount);
     jitter[3][0] = 2.f * offset.x / float(extent.width);
     jitter[3][1] = 2.f * offset.y / float(extent.height);
   }
@@ -1981,10 +2033,11 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   // Temporal anti-aliasing: scene color and the reprojected history resolve
   // into history color[current], which the display pass then reads.
   stamp(16);
+  // A frozen frame displays the last resolved image, color[current ^ 1].
+  const uint32_t taaDisplayed = taaFrozen ? r.taaCurrent ^ 1 : r.taaCurrent;
   const uint32_t taaCurrent = r.taaCurrent;
-  if (request.enableTAA) {
+  if (request.enableTAA && !taaFrozen) {
     auto& history = *targets->history;
-    const bool historyValid = r.taaValid && r.taaCamera == request.cameraId;
     ImageBarrier(*r.context, cmd, *targets->cameraDepth,
                  VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
     ImageBarrier(*r.context, cmd, *history.color[taaCurrent ^ 1],
@@ -1999,8 +2052,11 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
         glm::dmat4(prevProjection) * glm::dmat4(prevView) * recenter *
         glm::inverse(glm::dmat4(request.projection) * glm::dmat4(request.view) * recenter));
     constants.invResolution = 1.f / glm::vec2(extent.width, extent.height);
-    constants.historyWeight = historyValid ? 1.f : 0.f;
+    constants.historyWeight = taaHistoryValid ? 1.f : 0.f;
     constants.clearDepth = cameraClearDepth;
+    // Running average: the history holds taaStillFrames earlier samples
+    // (counting the moving history as one).
+    constants.stillWeight = taaStill ? 1.f / float(r.taaStillFrames + 1) : 0.f;
     const std::array<VkImageView, 1> resolveView{history.color[taaCurrent]->vkImageView()};
     DynamicRendering::beginRenderingCmd(v, cmd, targets->extent, resolveView, VK_NULL_HANDLE,
                                         {}, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
@@ -2023,7 +2079,7 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
                                       VK_NULL_HANDLE, {}, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
   r.displayPass->bind(cmd);
   r.displayPass->bindDescriptorSets(
-      cmd, std::span(request.enableTAA ? &targets->displayTaaSets[taaCurrent]
+      cmd, std::span(request.enableTAA ? &targets->displayTaaSets[taaDisplayed]
                                        : &targets->displaySet,
                      1));
   const uint32_t encodeSRGB = request.encodeSRGB;
@@ -2041,7 +2097,8 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   r.stats["deferredFrames"]++;
   r.stats["cullingPasses"] += request.enableCulling;
   r.stats["ssaoPasses"] += request.enableSSAO;
-  r.stats["taaPasses"] += request.enableTAA;
+  r.stats["taaPasses"] += request.enableTAA && !taaFrozen;
+  r.stats["taaConverged"] = taaFrozen;
   r.stats["shadowPasses"] += shadowFaces;
   r.stats["activeLights"] = data.ambientCount.w;
   return {{VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,

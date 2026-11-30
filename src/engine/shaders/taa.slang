@@ -7,6 +7,12 @@
 // neighborhood in YCoCg (Salvi 2016, Karis 2014), sampled with a 5-tap
 // Catmull-Rom filter to avoid blurring, and blended with luminance weights so
 // isolated bright samples do not flicker.
+//
+// A still frame (nothing but the jitter changed) skips all of that: it adds
+// the new sample to a plain running average of the exact history texel, so
+// the image converges to the mean over the jitter sequence and stops changing.
+// A fixed blend weight with clipping would keep each edge pixel moving between
+// its jittered samples, which shows as flicker.
 [[vk::binding(0, 0)]] Sampler2D<float4> sceneColor;  // nearest
 [[vk::binding(1, 0)]] Sampler2D<float2> velocity;    // nearest; current minus previous UV
 [[vk::binding(2, 0)]] Sampler2D<float> depth;        // nearest; reversed depth
@@ -21,6 +27,8 @@ struct TAAConstants {
   float historyWeight;
   // The camera depth clear value: pixels with this depth have no geometry.
   float clearDepth;
+  // Nonzero for a still frame: the current sample's running-average weight.
+  float stillWeight;
 };
 [[vk::push_constant]] ConstantBuffer<TAAConstants> taa;
 
@@ -76,6 +84,10 @@ float4 fragmentMain(float4 position : SV_Position) : SV_Target {
   const int2 pixel = int2(position.xy);
   const float2 uv = position.xy * taa.invResolution;
   const float4 current = sceneColor.Load(int3(pixel, 0));
+  if (taa.stillWeight > 0.0) {
+    const float4 accumulated = history.Load(int3(pixel, 0));
+    return float4(lerp(accumulated.rgb, current.rgb, taa.stillWeight), current.a);
+  }
 
   // Neighborhood statistics and the nearest (largest reversed depth) sample,
   // whose motion carries foreground edges over the background.

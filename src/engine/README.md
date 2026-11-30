@@ -97,7 +97,13 @@ result along the G-buffer velocity of the nearest pixel in each 3x3
 neighborhood, or along the camera motion where there is no geometry, samples
 it with a Catmull-Rom filter, clips it to the YCoCg variance box of the
 current neighborhood and blends 10% of the new frame (more with fast motion)
-with luminance weights. History is two half-float images shared by all frame
+with luminance weights. A still frame, where the camera, request, scene
+versions and texture loads all match the previous TAA frame, instead adds one
+sample of a 64-point jitter sequence to a plain running average of the
+unfiltered history, so edges settle on their coverage rather than flickering
+between jittered samples. After 64 still samples the image is final: the
+resolve is skipped, the history is displayed as is, the G-buffer stops
+jittering, and `taaConverged` reports 1. History is two half-float images shared by all frame
 slots, so hosts must submit frames in order; it resets on a resize, a
 `cameraId` change or a frame without TAA. Known limits: velocity has camera
 motion only (moving objects rely on clipping), curves and the selection
