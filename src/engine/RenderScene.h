@@ -64,6 +64,8 @@ struct RenderLight {
   glm::vec3 color{1}, ambientColor{.03f, .12f, .24f};
   float intensity = 1, exposure = 0;
   float innerAngle = .523599f, outerAngle = 1.22173f;
+  // Dome latlong image. Without a file the dome is uniformly white, tinted by color.
+  TextureBinding texture;
   bool visible = true;
 };
 struct RenderCurve {
@@ -81,5 +83,8 @@ struct RenderScene {
   std::map<std::string, RenderCurve> curves;
   uint64_t sceneVersion = 0, meshVersion = 0, materialVersion = 0, subsetVersion = 0,
            lightingVersion = 0;
+  // Bumped when only mesh transforms changed. Mesh revisions stay the same, so the
+  // renderer updates per-draw transforms without rebuilding geometry or batches.
+  uint64_t transformVersion = 0;
 };
 }  // namespace whzengine

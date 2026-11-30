@@ -2,6 +2,7 @@
 #include <array>
 #include <cmath>
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/packing.hpp>
 #include <iostream>
 #include <stdexcept>
 
@@ -11,6 +12,7 @@
 #include "core/Sampler.h"
 #include "core/Texture.h"
 #include "engine/Camera.h"
+#include "engine/EnvironmentPass.h"
 #include "engine/FrameData.h"
 #include "engine/LightingPass.h"
 #include "engine/MeshData.h"
@@ -178,7 +180,8 @@ int main(int argc, char**) {
                fragmentStage}}},
           {2, {{0, VK_DESCRIPTOR_TYPE_SAMPLER, 2, fragmentStage}}},
           {3, {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4, vertexStage | fragmentStage},
-               {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, fragmentStage}}},
+               {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, fragmentStage},
+               {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, vertexStage}}},
       },
       .vertexShader = geometryVertex,
       .fragmentShader = geometryFragment,
@@ -223,6 +226,12 @@ int main(int argc, char**) {
       {material->vkBuffer(), 0, material->size()},
   }};
   const VkDescriptorBufferInfo idBuffer{ids->vkBuffer(), 0, ids->size()};
+  // The draw's meshIndex (1) selects an identity object-to-world transform.
+  const std::array drawTransforms{whzengine::MakeDrawTransform(glm::mat4(1)),
+                                  whzengine::MakeDrawTransform(glm::mat4(1))};
+  auto transformsBuffer = buffer(drawTransforms.data(), sizeof(drawTransforms), storage);
+  const VkDescriptorBufferInfo transformBuffer{transformsBuffer->vkBuffer(), 0,
+                                               transformsBuffer->size()};
   const std::array geometryWrites{
       Pipeline::bufferDescriptorWrite(geometrySets[0], 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
                                       std::span(&transformInfo, 1)),
@@ -232,7 +241,9 @@ int main(int argc, char**) {
       Pipeline::bufferDescriptorWrite(geometrySets[3], 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                       geometryBuffers),
       Pipeline::bufferDescriptorWrite(geometrySets[3], 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                                      std::span(&idBuffer, 1))};
+                                      std::span(&idBuffer, 1)),
+      Pipeline::bufferDescriptorWrite(geometrySets[3], 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                      std::span(&transformBuffer, 1))};
   geometry->updateDescriptorSets(geometryWrites);
   auto drawGeometry = [&] {
     submit([&](VkCommandBuffer cmd) {
@@ -298,6 +309,21 @@ int main(int argc, char**) {
                                     i == 6 ? comparison->vkSampler() : nearest->vkSampler(), layout);
   }
   lighting->updateBufferDescriptor(lightSet, 8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, *uniform);
+  // A constant dome image for the background.
+  whzengine::EnvironmentPass environmentPass;
+  environmentPass.init(ctx);
+  const glm::vec4 sky(.5f, .25f, 1.f, 1.f);
+  whzengine::DecodedImage skyImage;
+  skyImage.width = 8;
+  skyImage.height = 4;
+  skyImage.floatingPoint = true;
+  for (int i = 0; i < skyImage.width * skyImage.height; ++i)
+    skyImage.floats.insert(skyImage.floats.end(), {sky.r, sky.g, sky.b, sky.a});
+  auto environment = environmentPass.create(skyImage);
+  std::vector<std::shared_ptr<whzcore::Buffer>> environmentUploads;
+  submit([&](VkCommandBuffer cmd) { environmentPass.record(cmd, *environment, environmentUploads); });
+  lighting->updateImageDescriptor(lightSet, 9, sampled, *environment->source,
+                                  environmentPass.latLongSampler());
   const std::array lightViews{lit->vkImageView()};
   auto cpuLight = [&](float visibility = .75f) {
     const glm::vec3 base(texels[0]), emissive(texels[3]);
@@ -370,6 +396,75 @@ int main(int argc, char**) {
     throw std::runtime_error("Lighting failed to publish forward depth for OpenUSD");
   std::cout << "PASS: spotlight BRDF, cone rejection, distance scaling, "
                "ambient/emissive/AO and fractional PCF\n";
+
+  {
+    // A constant dome has no suns; its radiance becomes the ambient fill.
+    const auto& uniformDome = environment->lighting;
+    if (!uniformDome.suns.empty())
+      throw std::runtime_error("Uniform dome produced suns");
+    expect(glm::vec4(uniformDome.ambient, 1), glm::vec4(glm::vec3(sky), 1), "Dome ambient",
+           1e-4f);
+
+    // Bright spots become suns, brightest first, carrying their integrated
+    // radiance. The remaining image becomes the ambient fill.
+    constexpr int width = 256, height = 128;
+    std::vector<float> spots(size_t(width) * height * 4, 0.f);
+    for (size_t i = 0; i < spots.size(); i += 4)
+      spots[i] = spots[i + 1] = spots[i + 2] = .1f;
+    auto paint = [&](int x0, int y0, int size, float value) {
+      double solidAngle = 0;
+      for (int y = y0; y < y0 + size; ++y)
+        for (int x = x0; x < x0 + size; ++x) {
+          float* p = &spots[(size_t(y) * width + x) * 4];
+          p[0] = p[1] = p[2] = value;
+          solidAngle += 2 * glm::pi<double>() / width *
+                        (std::cos(glm::pi<double>() * y / height) -
+                         std::cos(glm::pi<double>() * (y + 1) / height));
+        }
+      return float(solidAngle * value);
+    };
+    // The image center faces +Z, u = 0.25 faces +X and v = 0.25 is 45 degrees up.
+    const float strong = paint(127, 31, 2, 5000.f), weak = paint(63, 63, 2, 400.f);
+    // Too dim relative to the image mean to become a sun.
+    paint(10, 100, 2, .5f);
+    const auto extracted = whzengine::EnvironmentPass::Extract(spots, width, height);
+    if (extracted.suns.size() != 2) throw std::runtime_error("Expected two dome suns");
+    const glm::vec3 up45(0, std::sqrt(.5f), std::sqrt(.5f));
+    if (glm::dot(extracted.suns[0].direction, up45) < .999f ||
+        glm::dot(extracted.suns[1].direction, glm::vec3(1, 0, 0)) < .999f)
+      throw std::runtime_error("Dome suns point in the wrong directions");
+    expect(glm::vec4(extracted.suns[0].irradiance, 1), glm::vec4(glm::vec3(strong), 1),
+           "Strong dome sun", 1e-3f * strong);
+    expect(glm::vec4(extracted.suns[1].irradiance, 1), glm::vec4(glm::vec3(weak), 1),
+           "Weak dome sun", 1e-3f * weak);
+    if (extracted.ambient.r <= .09f || extracted.ambient.r >= .12f)
+      throw std::runtime_error("Dome ambient excludes the suns incorrectly");
+
+    // At most five suns are extracted.
+    for (int k = 0; k < 7; ++k) paint(8 + k * 32, 60, 2, 1000.f + k);
+    if (whzengine::EnvironmentPass::Extract(spots, width, height).suns.size() !=
+        whzengine::EnvironmentPass::maxSuns)
+      throw std::runtime_error("Dome sun count is not capped");
+
+    lighting->updateImageDescriptor(lightSet, 1, sampled, *outputs[3], nearest->vkSampler());
+    frame = referenceFrame;
+    frame.settings.y = 0.f;
+    frame.ambientCount = {0, 0, 0, 0};
+    frame.dome = {2, 2, 2, 0};
+    frame.domeRotation = glm::rotate(glm::mat4(1), .7f, glm::vec3(0, 1, 0));
+    const glm::vec3 radiance = glm::vec3(sky) * 2.f;
+
+    // Background pixels show the dome image along the view ray.
+    frame.display.x = 1;
+    glm::vec4 noSurface(0);
+    auto emptyPosition = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &noSurface, 16);
+    lighting->updateImageDescriptor(lightSet, 4, sampled, *emptyPosition, nearest->vkSampler());
+    auto background = drawLighting();
+    expect(static_cast<const glm::vec4*>(background->map())[pixel], glm::vec4(radiance, 1),
+           "Dome background", 1e-3f);
+    lighting->updateImageDescriptor(lightSet, 4, sampled, *outputs[4], nearest->vkSampler());
+  }
+  std::cout << "PASS: dome sun extraction, ambient fill and background\n";
   // The receiver passes through the reference pixel with a light-space slope
   // in both UV axes. Its own depth texels should leave it fully lit.
   frame = referenceFrame;

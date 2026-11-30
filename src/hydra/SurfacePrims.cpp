@@ -9,6 +9,7 @@
 #include <pxr/imaging/hd/materialNodeParameterSchema.h>
 #include <pxr/imaging/hd/materialNodeSchema.h>
 #include <pxr/imaging/hd/materialSchema.h>
+#include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hd/visibilitySchema.h>
 #include <pxr/imaging/hd/xformSchema.h>
 #include <pxr/usd/sdf/assetPath.h>
@@ -205,6 +206,19 @@ void HdWolfiLight::_Sync(const HdsiPrimManagingSceneIndexObserver* o) {
   data.exposure = P(node, "exposure", 0.f);
   data.coneAngle = P(node, "shaping:cone:angle", 180.f);
   data.coneSoftness = P(node, "shaping:cone:softness", 0.f);
+  if (_type == HdPrimTypeTokens->domeLight) {
+    const auto asset = P(node, "texture:file", SdfAssetPath());
+    data.textureFile =
+        asset.GetResolvedPath().empty() ? asset.GetAssetPath() : asset.GetResolvedPath();
+    const auto format = P(node, "texture:format", TfToken("automatic"));
+    if (!data.textureFile.empty() && format != TfToken("automatic") &&
+        format != TfToken("latlong")) {
+      TF_WARN("HdWolfi dome light %s: texture:format '%s' is unsupported; using a "
+              "uniform dome",
+              _primPath.GetText(), format.GetText());
+      data.textureFile.clear();
+    }
+  }
   if (P(node, "enableColorTemperature", false))
     data.color *=
         Vec(UsdLuxBlackbodyTemperatureAsRgb(P(node, "colorTemperature", 6500.f)));

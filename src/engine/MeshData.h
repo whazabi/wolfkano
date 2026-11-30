@@ -61,4 +61,17 @@ static_assert(sizeof(IndirectDrawAndMeshData) == 28 &&
               offsetof(IndirectDrawAndMeshData, meshIndex) == 20 &&
               offsetof(IndirectDrawAndMeshData, materialIndex) == 24);
 
+// Object-to-world transform of one draw, indexed by its meshIndex. Batches keep
+// object-space vertices, so moving an object rewrites only this record.
+struct DrawTransform {
+  glm::mat4 model{1};
+  glm::mat4 normal{1};                 // Inverse transpose of the upper 3x3
+  glm::vec4 handedness{1, 0, 0, 0};   // x: -1 for mirroring transforms
+};
+static_assert(sizeof(DrawTransform) == 144);
+inline DrawTransform MakeDrawTransform(const glm::mat4& model) {
+  const glm::mat3 linear(model);
+  return {model, glm::mat4(glm::inverseTranspose(linear)),
+          glm::vec4(glm::determinant(linear) < 0 ? -1.f : 1.f, 0, 0, 0)};
+}
 }  // namespace whzengine

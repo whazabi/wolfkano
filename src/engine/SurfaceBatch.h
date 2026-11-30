@@ -11,10 +11,8 @@
 
 namespace whzengine::detail {
 struct BatchSource {
+  // Object-space corners; draw transforms are applied by the vertex shaders.
   std::span<const Vertex> corners;
-  glm::mat4 transform{1};
-  glm::mat3 linear{1}, normalMatrix{1};
-  float handedness = 1;
   glm::ivec2 ids{};
   bool supported = false;
   float metallic = 0, roughness = 0;
@@ -100,6 +98,14 @@ void PlanSurfaceBatches(std::span<const BatchSource> sources, size_t maxVertices
   flush();
 }
 
+// A batch vertex: the object-space corner tagged with its material slot.
+inline Vertex BatchVertex(const Vertex& corner, int32_t material) {
+  Vertex vertex = corner;
+  vertex.material = material;
+  vertex._padding = 0;
+  return vertex;
+}
+
 struct SurfaceBatchData {
   // Allocate the GPU's byte representation without initializing gigabytes on
   // the render thread. Every slot receives one fully initialized Vertex.
@@ -117,18 +123,10 @@ inline SurfaceBatchData FillSurfaceBatch(std::span<const BatchSource> sources,
     const auto& range = plan.ranges[i];
     const auto& s = sources[range.group];
     for (size_t j = 0; j < range.count; ++j) {
-      const auto& v = s.corners[range.source + j];
       const size_t dest = range.destination + j;
       data.indices[dest] = static_cast<uint32_t>(dest);
-      const Vertex vertex{
-          glm::vec3(s.transform * glm::vec4(v.position, 1)),
-          s.normalMatrix * v.normal,
-          glm::vec4(s.linear * glm::vec3(v.tangent), v.tangent.w * s.handedness),
-          v.texCoord,
-          v.texCoord1,
-          range.material,
-          0};
-      data.vertices[dest] = std::bit_cast<SurfaceBatchData::PackedVertex>(vertex);
+      data.vertices[dest] = std::bit_cast<SurfaceBatchData::PackedVertex>(
+          BatchVertex(s.corners[range.source + j], range.material));
     }
   });
   return data;

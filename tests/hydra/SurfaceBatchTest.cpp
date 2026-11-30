@@ -87,10 +87,6 @@ void CheckBatching(size_t concurrency) {
   std::array<BatchSource, 3> sources;
   for (auto& s : sources) {
     s.corners = corners;
-    s.transform = glm::scale(glm::mat4(1), glm::vec3(-2, 4, 1));
-    s.linear = glm::mat3(s.transform);
-    s.normalMatrix = glm::inverseTranspose(s.linear);
-    s.handedness = -1;
     s.ids = {17, 3};
   }
   // One draw spans multiple jobs. Splitting it at the vertex limit resets firstIndex.
@@ -131,8 +127,9 @@ void CheckBatching(size_t concurrency) {
             "incorrect draw record or picking IDs");
       for (size_t j = 0; j < count; ++j) {
         const float x = float(group == 0 && batch == 1 ? maxVertices + j : j);
+        // Corners stay in object space; draw transforms are applied on the GPU.
         const Vertex expectedVertex{
-            {-2 * x, 8, 3}, {-1, 1, 1}, {-2, 4, 0, 1}, {0, 1}, {1, 0}, material, 0};
+            {x, 2, 3}, {2, 4, 1}, {1, 1, 0, -1}, {0, 1}, {1, 0}, material, 0};
         const auto v = std::bit_cast<Vertex>(data.vertices[first + j]);
         Check(v.position == expectedVertex.position &&
                   v.normal == expectedVertex.normal &&
@@ -140,7 +137,7 @@ void CheckBatching(size_t concurrency) {
                   v.texCoord == expectedVertex.texCoord &&
                   v.texCoord1 == expectedVertex.texCoord1 && v.material == material &&
                   v._padding == 0 && data.indices[first + j] == first + j,
-              "incorrect transformed corner or index");
+              "incorrect object-space corner or index");
       }
       first += count;
     }

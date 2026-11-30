@@ -105,8 +105,12 @@ rejected wait or signal retires the affected allocations and selects staging for
 that output on the next render. A shared GLX cleanup context lets WOLFI delete
 interop objects after the viewport context has been replaced or destroyed.
 
-Color correction/OCIO, bounding-box overlays, selection postprocessing and
-non-color AOV visualization are not implemented by this task bridge. Unsupported
+A color-correction task in `sRGB` mode (usdview's default) makes the lighting
+pass sRGB-encode its linear output, so the viewport matches Storm and dome
+images look like their source files; `disabled` keeps linear output and
+`openColorIO` is approximated by sRGB with a warning. Bounding-box overlays,
+selection postprocessing and non-color AOV visualization are not implemented by
+this task bridge. Unsupported
 task parameter types produce one warning per renderer/type. Existing WOLFI mesh
 highlighting remains available. Integer AOVs are rejected for direct presentation
 rather than sent to an incompatible interop sampler. This is viewport
@@ -136,6 +140,38 @@ uncached geometry and fill bindless batches. Set `HD_WOLFI_GEOMETRY_WORKERS` to
 a positive integer before starting the host to override the default. The OpenUSD
 work concurrency limit caps the effective count. A value of one runs inline.
 Texture decoding has its own concurrency setting.
+
+Mesh dirty notices rebuild geometry only for topology, `points`, `normals` and
+float2 (UV) primvars; other animated primvars, such as DCC custom attributes,
+are ignored. Edits that leave the renderer-visible state unchanged are dropped,
+and transform-only edits update the session without a mesh revision, so the
+engine moves draws without rebuilding geometry or batches. A notice that dirties
+only `xform` reads just the matrix, queued with the geometry work below so many
+moving prims are read in parallel.
+
+Mesh geometry work, including initial population, is queued and run in parallel
+by `HdWolfiSession::RunQueuedSyncs` at the start of each execution, using the
+OpenUSD Work concurrency limit. A dirty `points` (and optionally `normals`)
+primvar with an unchanged point count reuses the previous topology,
+triangulation and UVs, recomputing only positions, corner normals and the
+center; face-varying normal edits use the full path. `wolfiPrimSyncs` and
+`wolfiPrimSyncMs` count this work, and `wolfiBatchPatches` counts in-place
+engine batch updates.
+
+`HdWolfiAnimationBenchmark SCENE [frames] [width] [height]` loads a stage through
+UsdImaging scene indices and steps through its time range headlessly. It
+reports load time, per-frame cost, averaged GPU pass timestamps (independent of
+presentation pacing) and upload statistics. A stage without a time range
+measures stationary frames. `WOLFI_BENCH_WARMUP=N` renders N stationary frames
+first, keeping texture streaming and dome uploads out of the measurement.
+`WOLFI_BENCH_START` selects the start time and `WOLFI_BENCH_DUMP=FILE.ppm` writes the final image,
+so a run animated to time T can be compared with a fresh load at T. On
+`Highway_Accident_V02.usdc` (1039 meshes, 14.4M triangles, 60 animated
+transforms, 1280x720) playback went from 1100 ms to 22 ms per frame, and
+per-frame uploads from 2.9 GB to 148 KB of draw transforms. With 12 deforming
+393k-triangle grids added (animated `points`), playback went from 1093 ms to
+27 ms per frame, uploading only the deformed 75 MB, and the first frame from
+3.9 s to 2.6 s.
 
 `GetRenderStats()` reports the configured count as `wolfiGeometryWorkers`.
 `wolfiBatchPlanMs`, `wolfiBatchFillMs`, `wolfiGeometryPrepareMs`, and
@@ -169,16 +205,19 @@ representable inputs to the reference mesh shaders:
   and samplers are cached by asset path/color-space/wrap configuration.
 - Up to 16 visible scene lights with color, intensity, exposure, transform,
   color temperature and independent shadows. Sphere, rect and disk lights use
-  point-light shading unless they have a shaping cone. Dome lights use six
-  shadowed directions to approximate uniform diffuse illumination. Untextured
-  meshes use gray (0.5).
+  point-light shading unless they have a shaping cone. Dome lights read
+  `texture:file` (latlong or automatic `texture:format`; other formats warn and
+  fall back to a uniform dome). Up to five of the image's brightest spots
+  become shadowed directional suns, the rest a uniform ambient fill, and the
+  image shows as the background.
+  Untextured meshes use gray (0.5).
 - Geometry, depth, IDs and shadow maps remain opaque. CPU picking is geometric.
 
 This is a Preview Surface subset, not a general shader compiler. MaterialX,
 shader interface indirection, specular-workflow/clearcoat/IOR/displacement inputs,
 UV transform graphs, UDIMs, mip generation, filtered transparent compositing,
-light linking, area integration/normalization and textured dome
-lighting are not implemented. SSAO and scene-light shadows are enabled by default.
+light linking, area integration/normalization, dome `poleAxis`, mirrored-ball
+or cube-map dome formats and multiple simultaneous domes are not implemented. SSAO and scene-light shadows are enabled by default.
 Unsupported surface/node
 connections produce diagnostics. Camera/color-exposure and display transforms
 remain separate from these linear surface calculations; usdview's bright default
@@ -215,8 +254,9 @@ Opaque geometry needs no CPU depth sort.
 
 Render stats expose cumulative `wolfiSurfaceVertexUploads`,
 `wolfiSurfaceParameterUploads`, `wolfiLightingUploads`, `wolfiBindingUpdates` and
-`wolfiCurveVertexUploads`, plus the last `wolfiSnapshotMs`, `wolfiResourceSyncMs`
-and `wolfiDrawMs` CPU durations. The draw duration includes submission and any frame-slot wait;
+`wolfiCurveVertexUploads`, plus the last `wolfiSceneUpdateMs` (scene index notices
+and queued prim syncs), `wolfiSnapshotMs`, `wolfiResourceSyncMs` and `wolfiDrawMs`
+CPU durations. The draw duration includes submission and any frame-slot wait;
 it is not a GPU timestamp measurement. On queues supporting timestamps, the engine
 also exposes `wolfiGeometryGpuMs`, `wolfiLightingGpuMs`, `wolfiCullingGpuMs`,
 `wolfiSsaoGpuMs`, `wolfiShadowGpuMs` and `wolfiCurvesGpuMs`. These are GPU timings
@@ -337,6 +377,7 @@ Settings are exposed through the existing renderer settings interface:
 | `wolfi:enableSSAO` | true | Engine screen-space ambient occlusion |
 | `wolfi:enableShadows` | true | Shadow maps for every selected scene light |
 | `wolfi:enableCameraLight` | true | Automatic camera spotlight when there are no visible scene lights |
+| `wolfi:domeBackground` | true | Show the active dome light's image behind geometry |
 | `wolfi:metersPerUnit` | 1.0 | Scene-distance conversion for lighting; set to 0.01 for centimeter coordinates or 0.001 for millimeters |
 | `wolfi:primaryLight` | empty string | Preferred scene light path. Remaining slots are filled in scene-ID order |
 

@@ -11,6 +11,7 @@
 #include <pxr/imaging/hd/rprimCollection.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hdx/aovInputTask.h>
+#include <pxr/imaging/hdx/colorCorrectionTask.h>
 #include <pxr/imaging/hdx/hgiConversions.h>
 #include <pxr/imaging/hdx/pickFromRenderBufferTask.h>
 #include <pxr/imaging/hdx/pickTask.h>
@@ -236,7 +237,13 @@ HdWolfiRenderBuffer* HdWolfiRenderer::_GetRenderBuffer(const SdfPath& path) cons
 }
 
 void HdWolfiRenderer::_Execute(const SdfPathVector& taskPaths) {
+  const auto sceneUpdateStart = std::chrono::steady_clock::now();
   _sceneIndexObserver->Update();
+  // Geometry rebuilds queued by the notices above run in parallel here.
+  _session->RunQueuedSyncs();
+  _sceneUpdateMs = std::chrono::duration<double, std::milli>(
+                       std::chrono::steady_clock::now() - sceneUpdateStart)
+                       .count();
   const bool hasGL = HdWolfiSharedImage::HasCurrentGL();
   if (hasGL && (!_glContext || !_glContext->IsCurrent())) {
     _ResetGLResources();
@@ -253,6 +260,22 @@ void HdWolfiRenderer::_Execute(const SdfPathVector& taskPaths) {
       if (hgi) hgi->EndFrame();
     }
   } frame(_hgi && (_hgi->GetAPIName() != HgiTokens->OpenGL || hasGL) ? _hgi : nullptr);
+  // The color-correction task follows the render task, so resolve it first.
+  // WOLFI applies the requested display encoding in its lighting pass.
+  _encodeSRGB = false;
+  for (const SdfPath& path : taskPaths) {
+    const auto task =
+        HdLegacyTaskSchema::GetFromParent(_terminalSceneIndex->GetPrim(path).dataSource);
+    const auto source = task ? task.GetParameters() : nullptr;
+    const VtValue value = source ? source->GetValue(0.0f) : VtValue();
+    if (!value.IsHolding<HdxColorCorrectionTaskParams>()) continue;
+    const TfToken& mode = value.UncheckedGet<HdxColorCorrectionTaskParams>().colorCorrectionMode;
+    _encodeSRGB = mode == HdxColorCorrectionTokens->sRGB ||
+                  mode == HdxColorCorrectionTokens->openColorIO;
+    if (mode == HdxColorCorrectionTokens->openColorIO &&
+        _unsupportedTasks.insert("openColorIO").second)
+      TF_WARN("HdWolfi approximates OpenColorIO color correction with sRGB encoding");
+  }
   for (const SdfPath& path : taskPaths) {
     const HdSceneIndexPrim prim = _terminalSceneIndex->GetPrim(path);
     const HdLegacyTaskSchema task = HdLegacyTaskSchema::GetFromParent(prim.dataSource);
@@ -355,6 +378,8 @@ void HdWolfiRenderer::_Execute(const SdfPathVector& taskPaths) {
       } catch (const std::exception& error) {
         TF_RUNTIME_ERROR("WOLFI presentation failed: %s", error.what());
       }
+    } else if (value.IsHolding<HdxColorCorrectionTaskParams>()) {
+      // Applied while rendering; see the scan above.
     } else if (!value.IsEmpty() && _unsupportedTasks.insert(value.GetTypeName()).second) {
       TF_WARN("HdWolfi does not yet implement task parameters %s",
               value.GetTypeName().c_str());
@@ -516,6 +541,8 @@ void HdWolfiRenderer::_Render(const HdxRenderTaskParams& params,
     request.enableSSAO = setting("wolfi:enableSSAO", request.enableSSAO);
     request.enableShadows = setting("wolfi:enableShadows", request.enableShadows);
     request.enableCameraLight = setting("wolfi:enableCameraLight", true);
+    request.showDomeBackground = setting("wolfi:domeBackground", true);
+    request.encodeSRGB = _encodeSRGB;
     const auto units = settingValue("wolfi:metersPerUnit");
     request.lightDistanceScale = units.IsHolding<double>()
                                      ? float(units.UncheckedGet<double>())
@@ -687,6 +714,7 @@ HdWolfiRenderer::LegacyRenderControl::GetRenderSettingDescriptors() const {
       {"Screen-space ambient occlusion", TfToken("wolfi:enableSSAO"), VtValue(true)},
       {"Shadows", TfToken("wolfi:enableShadows"), VtValue(true)},
       {"Automatic camera light", TfToken("wolfi:enableCameraLight"), VtValue(true)},
+      {"Dome light background", TfToken("wolfi:domeBackground"), VtValue(true)},
       {"Scene meters per unit (lighting)", TfToken("wolfi:metersPerUnit"), VtValue(1.f)},
       {"First scene light (empty = scene order)", TfToken("wolfi:primaryLight"),
        VtValue(std::string())}};
@@ -700,7 +728,8 @@ VtValue HdWolfiRenderer::LegacyRenderControl::GetRenderSetting(
   if (name == TfToken("wolfi:enableCulling") ||
       name == TfToken("wolfi:enableSSAO") ||
       name == TfToken("wolfi:enableShadows") ||
-      name == TfToken("wolfi:enableCameraLight"))
+      name == TfToken("wolfi:enableCameraLight") ||
+      name == TfToken("wolfi:domeBackground"))
     return VtValue(true);
   return VtValue();
 }
@@ -747,6 +776,7 @@ VtDictionary HdWolfiRenderer::LegacyRenderControl::GetRenderStats() {
   result["wolfiPresentationMode"] = VtValue(_renderer->_presentationMode);
   result["wolfiPresentationOutputs"] = VtValue(_renderer->_presentationOutputs);
   result["wolfiPresentationFailures"] = VtValue(_renderer->_presentationFailures);
+  result["wolfiSceneUpdateMs"] = VtValue(_renderer->_sceneUpdateMs);
   result["wolfiSnapshotMs"] = VtValue(_renderer->_snapshotMs);
   result["wolfiResourceSyncMs"] = VtValue(_renderer->_resourceSyncMs);
   result["wolfiDrawMs"] = VtValue(_renderer->_drawMs);

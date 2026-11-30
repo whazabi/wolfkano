@@ -72,6 +72,10 @@ int main(int argc, char** argv) {
     queue.waitForCompletion();
   };
   RendererCreateInfo info{context, ENGINE_TEST_SHADERS, 2, submit};
+  // Submit copies from Sync so the injected failure below can roll back a sync.
+  // The transient renderer at the end uses the default deferred copies.
+  const auto deferredCopyBytes = info.deferredCopyBytes;
+  info.deferredCopyBytes = 0;
   bool rejectCopies = false;
   info.submitBufferCopies = [&](const auto& record) {
     if (rejectCopies) throw std::runtime_error("injected copy failure");
@@ -182,6 +186,58 @@ int main(int argc, char** argv) {
     std::cerr << "Engine-only deferred output incorrect: " << int(color[0]) << ","
               << int(color[1]) << "," << int(color[2]) << "\n";
     return 1;
+  }
+  // Transform-only edits move geometry through per-draw transforms, without
+  // rebuilding or re-uploading batches.
+  {
+    const auto before = renderer->GetStats();
+    scene.meshes.at("0").transform = glm::translate(glm::mat4(1), glm::vec3(5, 0, 0));
+    ++scene.transformVersion;
+    renderer->Sync(scene, noUnsupportedTextures);
+    render(0);
+    const auto* moved = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
+    const bool cleared = moved[2] == 5;
+    scene.meshes.at("0").transform = glm::mat4(1);
+    ++scene.transformVersion;
+    renderer->Sync(scene, noUnsupportedTextures);
+    render(0);
+    color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
+    const auto after = renderer->GetStats();
+    if (!cleared || std::abs(int(color[2]) - 128) > 1 ||
+        after.at("batchFillMs") != before.at("batchFillMs") ||
+        after.at("transformUpdates") !=
+            (before.contains("transformUpdates") ? before.at("transformUpdates") : 0) + 2 ||
+        !renderer->Pick({0, 0, 0}, {0, 0, 1}, {"0"}).size()) {
+      std::cerr << "Transform-only update failed to move the mesh without a rebuild\n";
+      return 1;
+    }
+  }
+  // Deformation with the same corner count patches the batch in place.
+  {
+    const auto before = renderer->GetStats();
+    const auto original = scene.meshes.at("0").geometry;
+    std::vector<Vertex> shifted(original->vertices.begin(), original->vertices.end());
+    for (auto& v : shifted) v.position.x += 5;
+    auto deform = [&](std::shared_ptr<const RenderGeometry> geometry) {
+      scene.meshes.at("0").geometry = std::move(geometry);
+      ++scene.meshes.at("0").revision;
+      ++scene.meshVersion;
+      renderer->Sync(scene, noUnsupportedTextures);
+      render(0);
+      return static_cast<const unsigned char*>(pixels->map())[(16 * 32 + 16) * 4 + 2];
+    };
+    const int movedAway = deform(MakeRenderGeometry(
+        shifted, std::vector<uint32_t>(original->indices.begin(), original->indices.end())));
+    const int restored = deform(original);
+    const auto after = renderer->GetStats();
+    if (movedAway != 5 || std::abs(restored - 128) > 1 ||
+        after.at("batchFillMs") != before.at("batchFillMs") ||
+        after.at("batchPatches") !=
+            (before.contains("batchPatches") ? before.at("batchPatches") : 0) + 2) {
+      std::cerr << "Deformation did not patch the batch in place: " << movedAway << ","
+                << restored << "\n";
+      return 1;
+    }
   }
   const auto uploads = renderer->GetStats().at("surfaceVertexUploads");
   render(0, 1);
@@ -334,22 +390,120 @@ int main(int argc, char** argv) {
   scene.meshes["blocker"].transform[3].x = 0;
   ++scene.meshes["blocker"].revision;
   ++scene.meshVersion;
+  // A dome whose bright top cap becomes a sun. Rotating the dome's +Y onto +Z
+  // places it above the blocker.
+  auto capImage = [](glm::vec3 top, glm::vec3 upper, glm::vec3 lower, glm::vec3 bottom) {
+    DecodedImage image;
+    image.width = 64;
+    image.height = 32;
+    image.floatingPoint = true;
+    for (int y = 0; y < image.height; ++y) {
+      const auto c = y == 0 ? top : y == image.height - 1 ? bottom : y < 16 ? upper : lower;
+      for (int x = 0; x < image.width; ++x)
+        image.floats.insert(image.floats.end(), {c.r, c.g, c.b, 1.f});
+    }
+    return image;
+  };
+  ImageProvider sunImages;
+  sunImages.decode = [&](const TextureBinding&, int) {
+    return capImage(glm::vec3(1000), glm::vec3(.05f), glm::vec3(.05f), glm::vec3(.05f));
+  };
   auto dome = directional;
   dome.type = RenderLight::Dome;
   dome.color = glm::vec3(1);
+  dome.texture.file = "sun.exr";
+  dome.transform = glm::rotate(glm::mat4(1), glm::half_pi<float>(), glm::vec3(1, 0, 0));
   scene.lights = {{"dome", dome}};
   ++scene.lightingVersion;
-  renderer->Sync(scene, {});
+  renderer->Sync(scene, sunImages);
   frame.enableShadows = false;
   render(0);
   const int skyLit = color[1];
   frame.enableShadows = true;
   render(0);
   if (skyLit < 30 || color[1] > skyLit / 2) {
-    std::cerr << "Dome light failed to shadow the receiver\n";
+    std::cerr << "Dome sun failed to shadow the receiver\n";
     return 1;
   }
   frame.view = originalView;
+
+  // A textured dome: red sky (+Y) over blue ground, each with a bright cap that
+  // becomes a sun. The plane faces +Z, so rotating the dome's +Y onto +Z lights
+  // it red, and the opposite rotation blue. Both halves add the same ambient.
+  ImageProvider skyImages;
+  int skyDecodes = 0;
+  skyImages.decode = [&](const TextureBinding& texture, int) {
+    if (texture.file != "sky.exr") throw std::runtime_error("Unexpected dome image");
+    ++skyDecodes;
+    return capImage({1000, 0, 0}, {1, 0, 0}, {0, 0, 1}, {0, 0, 1000});
+  };
+  const auto savedVisible = frame.visibleMeshes;
+  frame.visibleMeshes = {"0"};
+  frame.enableShadows = false;
+  dome.texture.file = "sky.exr";
+  auto domeColors = [&](float angle) {
+    dome.transform = glm::rotate(glm::mat4(1), angle, glm::vec3(1, 0, 0));
+    scene.lights = {{"dome", dome}};
+    ++scene.lightingVersion;
+    renderer->Sync(scene, skyImages);
+    render(0);
+    const auto* image = static_cast<const unsigned char*>(pixels->map());
+    const auto* center = image + (16 * 32 + 16) * 4;
+    return std::array<glm::ivec3, 2>{glm::ivec3(center[0], center[1], center[2]),
+                                     glm::ivec3(image[0], image[1], image[2])};
+  };
+  const auto skyward = domeColors(glm::half_pi<float>());
+  const auto groundward = domeColors(-glm::half_pi<float>());
+  if (skyDecodes != 1 || skyward[0].r < 40 || skyward[0].b > skyward[0].r / 2 ||
+      groundward[0].b < 40 || groundward[0].r > groundward[0].b / 2) {
+    std::cerr << "Textured dome orientation incorrect: " << skyward[0].r << ","
+              << skyward[0].b << " / " << groundward[0].r << "," << groundward[0].b << " ("
+              << skyDecodes << " decodes)\n";
+    return 1;
+  }
+  // The camera looks along -Z, which the +90 degree rotation maps to the blue ground.
+  if (skyward[1] != glm::ivec3(0, 0, 255) || groundward[1] != glm::ivec3(255, 0, 0)) {
+    std::cerr << "Dome background incorrect: " << skyward[1].r << "," << skyward[1].b
+              << " / " << groundward[1].r << "," << groundward[1].b << "\n";
+    return 1;
+  }
+  frame.showDomeBackground = false;
+  render(0);
+  if (static_cast<const unsigned char*>(pixels->map())[2] != 5) {
+    std::cerr << "Disabled dome background must keep the clear color\n";
+    return 1;
+  }
+  frame.showDomeBackground = true;
+  // An untextured white dome on the gray fallback material reflects about its albedo.
+  dome.texture = {};
+  dome.transform = glm::mat4(1);
+  scene.lights = {{"dome", dome}};
+  ++scene.lightingVersion;
+  renderer->Sync(scene, {});
+  frame.enableSSAO = false;
+  render(0);
+  color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
+  if (std::abs(int(color[1]) - 128) > 12) {
+    std::cerr << "Uniform white dome on gray albedo should be near 128: " << int(color[1])
+              << "\n";
+    return 1;
+  }
+  // Display encoding: the same linear result, sRGB-encoded for the host.
+  const int linearGray = color[1];
+  frame.encodeSRGB = true;
+  render(0);
+  color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
+  const float linearValue = linearGray / 255.f;
+  const int encoded =
+      int((1.055f * std::pow(linearValue, 1 / 2.4f) - .055f) * 255.f + .5f);
+  if (std::abs(int(color[1]) - encoded) > 2) {
+    std::cerr << "sRGB output encoding incorrect: " << int(color[1]) << " != " << encoded
+              << "\n";
+    return 1;
+  }
+  frame.encodeSRGB = false;
+  frame.enableSSAO = true;
+  frame.visibleMeshes = savedVisible;
 
   // Fill the light array and verify that one extra visible light is capped.
   scene.lights.clear();
@@ -530,6 +684,7 @@ int main(int argc, char** argv) {
   renderer.reset();
   // The completion token must retain every resource even if its renderer dies
   // before the command buffer is submitted (including samplers and query pools).
+  info.deferredCopyBytes = deferredCopyBytes;
   auto transient = std::make_unique<Renderer>(info);
   transient->Sync(makeScene(), {});
   auto command = queue.getCmdBufferToBegin();

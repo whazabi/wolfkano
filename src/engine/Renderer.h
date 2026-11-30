@@ -30,6 +30,10 @@ struct RendererCreateInfo {
   size_t geometryWorkers = 1;
   // Optional synchronous buffer-copy submission for hosts tracking upload waits.
   decltype(submitImmediate) submitBufferCopies;
+  // Sync leaves up to this many bytes of buffer copies for the next Record to
+  // record into its command buffer, avoiding a blocking submission. Larger
+  // uploads are submitted from Sync in bounded chunks. Zero submits every copy.
+  size_t deferredCopyBytes = 128ull << 20;
 };
 
 struct ExternalImageDesc {
@@ -57,6 +61,11 @@ struct FrameRequest {
   int clearPrimId = -1, clearInstanceId = -1;
   bool enableCulling = true, enableSSAO = true, enableShadows = true;
   bool enableCameraLight = true;
+  // Show the active dome light's image behind geometry instead of clearColor.
+  bool showDomeBackground = true;
+  // Encode the color output as sRGB for hosts that display it without their own
+  // color correction. Lighting stays linear; the native default keeps linear output.
+  bool encodeSRGB = false;
   // Convert scene distances to the lighting model's meter convention.
   // The native example uses millimeter coordinates; Hydra supplies its own scale.
   float lightDistanceScale = .001f;

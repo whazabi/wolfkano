@@ -16,8 +16,13 @@ There is no engine GLSL fallback. Installed bundles include the Slang compiler
 and SPIR-V optimizer library.
 
 The bindless path uses `common.slang`, `gbuffer.slang` and `shadowPass.slang`.
-The renderer packs world-space vertices and builds texture, material and draw
-tables. Each batch records one multi-draw indirect command per pass. The
+The renderer packs object-space vertices and builds texture, material and draw
+tables. Each batch records one multi-draw indirect command per pass. A
+`DrawTransform` record (model matrix, normal matrix and handedness, set 3
+binding 2, indexed by the draw's mesh ID) places each draw in the world, so
+transform edits rewrite 144 bytes per draw instead of re-uploading batches.
+Transforms and culling bounds are uploaded per frame slot only after a `Sync`
+changed them; static frames upload neither. The
 `fragmentWithPicking` entry point in `gbuffer.slang` adds primitive and instance
 IDs to the standard G-buffer outputs. The example uses one linear repeat sampler
 for all its material maps.
@@ -34,7 +39,7 @@ six G-buffer outputs, tangent-space normal reconstruction, metallic/roughness
 blue/green channels, emissive textures, velocity, spotlight BRDF/cone/distance
 calculations, 16-tap PCF, and 16-sample SSAO. Primitive/instance IDs occupy color
 attachments seven/eight. Devices must support eight fragment color outputs and
-eight fragment samplers. Selection is drawn as a separate Slang overlay.
+eleven fragment samplers. Selection is drawn as a separate Slang overlay.
 
 Supply `FrameRequest.view`, `projection`, `camera`, and a stable `cameraId`.
 Previous-view history follows recorded frames rather than frame-slot reuse;
@@ -49,12 +54,26 @@ The engine renders up to `maxLights` (16) visible lights in scene-ID order.
 `primaryLightId` gives a visible light the first slot. If the scene has no
 visible lights, the optional camera spotlight provides RGB (5,5,5) and ambient
 RGB (0.03,0.12,0.24). The first selected non-dome light supplies the ambient
-fill. Emissive surfaces also contribute without scene lights.
+fill, and an active dome adds its own. Emissive surfaces also contribute without scene lights.
 
 Point lights use six shadow faces, directional lights use an orthographic
 shadow map, and spotlights use a perspective map or six faces for wide cones.
-Dome lights approximate uniform diffuse illumination using six shadowed
-directions. Each shadow comparison uses reversed depth and receiver-plane PCF.
+Dome lights read `RenderLight::texture`, a latlong image
+with +Y at the top row and the image center facing +Z in the dome's local
+space; the dome transform rotates it. Without a file the dome is uniformly
+white. When `Sync` decodes a visible dome image, `EnvironmentPass` finds its
+five brightest spots whose luminance is at least eight times the image mean.
+Each spot gathers the connected bright texels within 0.25 radians of its peak
+and becomes an infinitely distant directional sun with its own shadow map. Its
+color is the radiance of those texels integrated over their solid angle. The
+mean radiance of the rest of the image becomes a uniform ambient fill.
+Only the first selected dome is used; other domes are skipped. Dome color,
+intensity and exposure scale the image. Eight-bit images are treated as
+sRGB and floating-point images as linear. `FrameRequest.showDomeBackground`
+(default on) draws the dome image behind geometry instead of `clearColor`.
+`FrameRequest.encodeSRGB` (default off) sRGB-encodes the final color for hosts
+that display it without their own color correction.
+Each shadow comparison uses reversed depth and receiver-plane PCF.
 Shadow-map resolution scales with the number of faces to limit GPU memory.
 SSAO and shadows are enabled by default and can be controlled through
 `FrameRequest` or Hydra settings.
@@ -81,6 +100,16 @@ The six internal G-buffer images total 56 bytes/pixel per frame slot, excluding
 allocation alignment, IDs, depth, AO, shadows and host color. `gbufferBytes` reports
 their Vulkan allocation requirements across retained slots. Texture loading stays
 bounded and incremental; camera, light and parameter edits retain geometry.
+`RenderScene.transformVersion` marks transform-only edits: mesh revisions stay
+the same and the renderer only updates group transforms. Buffer uploads use a
+pool of reusable 64 MB staging pages. Up to `RendererCreateInfo.deferredCopyBytes`
+(128 MB by default) of copies are recorded into the next `Record` command buffer
+instead of a blocking submission; larger uploads flush from `Sync` in 64 MB
+chunks. Subsets are indexed by mesh path once per sync. When only geometry
+changed and every group keeps its material, textures, IDs and corner count
+(deformation), the renderer patches those groups' vertex ranges in place
+instead of rebuilding batches; patch copies are preceded by a barrier against
+earlier reads of the same buffers.
 
 `WhazabiEngineRendererTest` exercises rendering, material defaults, primary-light
 selection/fallback, selection, picking, effects and frame lifetimes.

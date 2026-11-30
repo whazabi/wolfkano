@@ -12,6 +12,10 @@ layout(set = 0, binding = 7) Sampler2D emissive;
 #define FRAME_BINDING 8
 #include "frame.slang"
 
+// Dome light latlong image, shown behind geometry. Its lighting arrives as
+// directional suns and ambient fill.
+layout(set = 0, binding = 9) Sampler2D domeBackground;
+
 struct FragmentInput {
   float2 texCoord : TEXCOORD0;
 };
@@ -109,12 +113,7 @@ float PCF(float4x4 shadowVp, int layer, float4 worldPos, float3 geometricNormal)
 
 // RenderLight::Type values, shared with RenderScene.h.
 static const int directionalLight = 0;
-static const int domeLight = 2;
 static const int spotLight = 3;
-static const float3 domeDirections[6] = {
-    float3(1, 0, 0), float3(-1, 0, 0), float3(0, 1, 0),
-    float3(0, -1, 0), float3(0, 0, 1), float3(0, 0, -1)
-};
 
 int cubeFace(float3 direction) {
   float3 magnitude = abs(direction);
@@ -123,9 +122,35 @@ int cubeFace(float3 direction) {
   return direction.z >= 0 ? 4 : 5;
 }
 
+// UsdLux latlong mapping: +Y is the top row, the image center faces +Z.
+// EnvironmentPass.cpp inverts it to place the dome's suns.
+float2 latLongUv(float3 direction) {
+  static const float pi = 3.14159265359;
+  float3 d = normalize(direction);
+  float u = (atan2(d.z, d.x) + 0.5 * pi) / (2.0 * pi);
+  return float2(u - floor(u), acos(clamp(d.y, -1.0, 1.0)) / pi);
+}
+
+float3 toDome(float3 direction) {
+  return mul(frame.domeRotation, float4(direction, 0.0)).xyz;
+}
+
+float3 domeBackgroundColor(float2 texCoord) {
+  // The negative-height viewport maps the top row to clip-space Y = 1.
+  float2 ndc = float2(texCoord.x * 2.0 - 1.0, 1.0 - texCoord.y * 2.0);
+  // Reversed depth: 1 is the near plane, smaller values are farther away.
+  float4 nearPoint = mul(frame.inverseViewProjection, float4(ndc, 1.0, 1.0));
+  float4 farPoint = mul(frame.inverseViewProjection, float4(ndc, 0.5, 1.0));
+  float3 direction = farPoint.xyz / farPoint.w - nearPoint.xyz / nearPoint.w;
+  return domeBackground.SampleLevel(latLongUv(toDome(direction)), 0.0).rgb * frame.dome.rgb;
+}
+
 float4 shade(FragmentInput input, float4 worldPos) {
   float3 basecolor = gBufferBaseColor.Sample(input.texCoord).rgb;
-  if (worldPos.w == 0.0) return float4(basecolor, 1.0);
+  if (worldPos.w == 0.0) {
+    if (frame.display.x != 0.0) return float4(domeBackgroundColor(input.texCoord), 1.0);
+    return float4(basecolor, 1.0);
+  }
 
   float ao = ambientOcclusion.Sample(input.texCoord).r;
   float3 finalColor = frame.ambientCount.rgb * basecolor + emissive.Sample(input.texCoord).rgb;
@@ -143,18 +168,6 @@ float4 shade(FragmentInput input, float4 worldPos) {
     if (all(light.color.rgb == 0.0)) continue;
     int type = int(light.position.w);
     int layer = int(light.direction.w);
-    if (type == domeLight) {
-      // Six equal solid-angle samples approximate uniform diffuse environment light.
-      for (int face = 0; face < 6; ++face) {
-        float weight = saturate(dot(N, domeDirections[face]));
-        if (weight <= 0.0) continue;
-        float vis = PCF(light.shadowVp[face], layer + face, worldPos, geometricNormal);
-        finalColor += basecolor * (1.0 - specularData.r) * light.color.rgb *
-                      (weight * vis / 3.0);
-      }
-      continue;
-    }
-
     float3 L = light.direction.xyz;
     float attenuation = 1.0;
     int face = 0;
@@ -189,6 +202,11 @@ float4 shade(FragmentInput input, float4 worldPos) {
   return float4(finalColor * ao, 1.0);
 }
 
+float3 linearToSrgb(float3 color) {
+  float3 c = max(color, 0.0);
+  return select(c <= 0.0031308, c * 12.92, 1.055 * pow(c, 1.0 / 2.4) - 0.055);
+}
+
 struct FragmentOutput {
   float4 color : SV_Target;
   float depth : SV_Depth;
@@ -199,6 +217,7 @@ FragmentOutput fragmentMain(FragmentInput input, float4 position : SV_Position) 
   float4 worldPos = gBufferPosition.Sample(input.texCoord);
   FragmentOutput output;
   output.color = shade(input, worldPos);
+  if (frame.display.y != 0.0) output.color.rgb = linearToSrgb(output.color.rgb);
   output.depth = frame.settings.z;
   if (worldPos.w != 0.0) {
     float depth = gBufferDepth.Load(int3(int2(position.xy), 0));

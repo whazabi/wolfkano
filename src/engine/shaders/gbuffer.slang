@@ -1,4 +1,5 @@
 #include "common.slang"
+#include "drawTransform.slang"
 
 struct VSOutput {
   [[vk::location(0)]]
@@ -28,9 +29,13 @@ VSOutput vertexMain(uint vertexId: SV_VertexID, uint instanceId: SV_InstanceID,
   IndirectDrawDataAndMeshData meshData = LoadIndirectData(drawId);
 
   Vertex vertex = LoadVertexFromBuffer(vertexId + baseVertex);
+  DrawTransform xf = drawTransforms[meshData.meshId];
 
-  float3 pos = float3(vertex.posX, vertex.posY, vertex.posZ);
-  float3 normal = float3(vertex.normalX, vertex.normalY, vertex.normalZ);
+  float3 pos = mul(xf.model, float4(vertex.posX, vertex.posY, vertex.posZ, 1.0)).xyz;
+  float3 normal =
+      mul((float3x3)xf.normal, float3(vertex.normalX, vertex.normalY, vertex.normalZ));
+  float3 tangent =
+      mul((float3x3)xf.model, float3(vertex.tangentX, vertex.tangentY, vertex.tangentZ));
   float2 uv = float2(vertex.uvX, vertex.uvY);
 
   // Matrix multiplication - match GLSL order: MVP.projection * MVP.view * MVP.model * pos
@@ -44,8 +49,7 @@ VSOutput vertexMain(uint vertexId: SV_VertexID, uint instanceId: SV_InstanceID,
   output.outflatMeshId = meshData.meshId;
   output.outflatMaterialId = vertex.material;
   output.outNormal = normal;
-  output.outTangent =
-      float4(vertex.tangentX, vertex.tangentY, vertex.tangentZ, vertex.tangentW);
+  output.outTangent = float4(tangent, vertex.tangentW * xf.handedness.x);
   output.outModelSpacePos = pos;
   output.outClipSpacePos = clipPos;
   output.outPrevClipSpacePos = prevClipPos;

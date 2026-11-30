@@ -95,31 +95,183 @@ bool _Triangulate(const VtIntArray& counts, const VtIntArray& indices, size_t po
   return cursor == indices.size();
 }
 
+// Rebuild positions and normals of `old` for new points, reusing topology,
+// triangulation and UVs. Returns null when the full path is required.
+std::shared_ptr<HdWolfiMeshGeometry> _UpdatePoints(const HdWolfiMeshGeometry& old,
+                                                   const HdPrimvarsSchema& primvars,
+                                                   bool normalsDirty) {
+  const HdPrimvarSchema pointsPrimvar = primvars.GetPrimvar(HdPrimvarsSchemaTokens->points);
+  const VtVec3fArray points3f =
+      _GetSampledValue(pointsPrimvar.GetPrimvarValue(), VtVec3fArray());
+  const VtVec3dArray points3d =
+      points3f.empty() ? _GetSampledValue(pointsPrimvar.GetPrimvarValue(), VtVec3dArray())
+                       : VtVec3dArray();
+  const size_t count = points3f.empty() ? points3d.size() : points3f.size();
+  if (count != old.points.size()) return nullptr;
+  const HdPrimvarSchema normalsPrimvar =
+      primvars.GetPrimvar(HdPrimvarsSchemaTokens->normals);
+  const TfToken interpolation =
+      _GetValue(normalsPrimvar.GetInterpolation(), TfToken("vertex"));
+  // Face-varying normals need face-vertex corner indices, which only the full
+  // path recomputes.
+  if (normalsDirty && interpolation == HdPrimvarSchemaTokens->faceVarying) return nullptr;
+
+  auto geometry = std::make_shared<HdWolfiMeshGeometry>(old);
+  for (size_t i = 0; i < count; ++i)
+    geometry->points[i] = points3f.empty() ? _ToVec3(points3d[i]) : _ToVec3(points3f[i]);
+  if (normalsDirty) {
+    const VtVec3fArray normals3f =
+        _GetSampledValue(normalsPrimvar.GetPrimvarValue(), VtVec3fArray());
+    const VtVec3dArray normals3d =
+        normals3f.empty() ? _GetSampledValue(normalsPrimvar.GetPrimvarValue(), VtVec3dArray())
+                          : VtVec3dArray();
+    geometry->normals.clear();
+    for (const auto& n : normals3f) geometry->normals.push_back(_ToVec3(n));
+    for (const auto& n : normals3d) geometry->normals.push_back(_ToVec3(n));
+  }
+  // Authored, unchanged normals keep their corner normals. Otherwise rebuild them;
+  // indices[c] is the point of corner c in fan-triangulation order.
+  if (geometry->normals.empty() || normalsDirty) {
+    const auto& indices = geometry->indices;
+    const auto& normals = geometry->normals;
+    const bool constant = interpolation == HdPrimvarSchemaTokens->constant;
+    const bool uniform = interpolation == HdPrimvarSchemaTokens->uniform;
+    for (size_t t = 0; t + 2 < indices.size(); t += 3) {
+      const auto& points = geometry->points;
+      glm::vec3 n;
+      bool faceNormal = false;
+      for (size_t k = 0; k < 3; ++k) {
+        const size_t j = constant  ? 0
+                         : uniform ? size_t(geometry->triangleFaces[t / 3])
+                                   : size_t(indices[t + k]);
+        if (j < normals.size()) {
+          geometry->cornerNormals[t + k] = normals[j];
+          continue;
+        }
+        // Computed face normal for corners without an authored normal.
+        if (!faceNormal) {
+          const auto a = points[indices[t]];
+          n = glm::cross(points[indices[t + 1]] - a, points[indices[t + 2]] - a);
+          n = glm::dot(n, n) > 1e-12f ? glm::normalize(n) : glm::vec3(0, 0, 1);
+          faceNormal = true;
+        }
+        geometry->cornerNormals[t + k] = n;
+      }
+    }
+  }
+  geometry->localCenter = glm::vec3(0);
+  for (const auto& p : geometry->points) geometry->localCenter += p;
+  if (count) geometry->localCenter /= float(count);
+  return geometry;
+}
+
 }  // namespace
 
 HdWolfiMesh::HdWolfiMesh(HdContainerDataSourceHandle source, const SdfPath& primPath,
                          const HdsiPrimManagingSceneIndexObserver* observer,
                          HdWolfiSession* session)
     : HdWolfiPrimBase(std::move(source), primPath, session) {
-  _Sync(observer);
+  // Initial population also runs in parallel across prims.
+  _Queue(observer, _Scope::Geometry);
 }
 
-HdWolfiMesh::~HdWolfiMesh() { _session->RemoveMesh(_primPath, _registration); }
+HdWolfiMesh::~HdWolfiMesh() {
+  _session->CancelSync(this);
+  _session->RemoveMesh(_primPath, _registration);
+}
+
+void HdWolfiMesh::_Queue(const HdsiPrimManagingSceneIndexObserver* observer, _Scope scope,
+                         bool pointsOnly, bool normalsDirty) {
+  _pendingScope = std::max(_pendingScope, scope);
+  if (scope == _Scope::Geometry) {
+    _pendingPointsOnly = _pendingPointsOnly && pointsOnly;
+    _pendingNormals = _pendingNormals || normalsDirty;
+  }
+  if (_queued) return;
+  _queued = true;
+  _session->QueueSync(this, [this, observer] {
+    const _Scope scope = _pendingScope;
+    const bool pointsOnly = _pendingPointsOnly, normals = _pendingNormals;
+    _queued = false;
+    _pendingScope = _Scope::Transform;
+    _pendingPointsOnly = true;
+    _pendingNormals = false;
+    if (scope == _Scope::Transform)
+      _SyncTransform(observer);
+    else
+      _Sync(observer, scope == _Scope::Geometry, pointsOnly, normals);
+  });
+}
+
+void HdWolfiMesh::_SyncTransform(const HdsiPrimManagingSceneIndexObserver* observer) {
+  _source = _GetLatestSource(observer);
+  const glm::mat4 transform =
+      _ToGlm(_GetValue(HdXformSchema::GetFromParent(_source).GetMatrix(), GfMatrix4d(1.0)));
+  if (transform == _data.transform) return;
+  if (_session->UpdateMeshTransform(_primPath, transform)) {
+    _data.transform = transform;
+    return;
+  }
+  _Sync(observer, false);
+}
 
 void HdWolfiMesh::_Dirty(const HdSceneIndexObserver::DirtiedPrimEntry& entry,
                          const HdsiPrimManagingSceneIndexObserver* observer) {
+  // Transform-only edits (rigid animation) read just the matrix, in parallel,
+  // instead of resyncing every mesh property.
+  const auto& xform = HdXformSchema::GetDefaultLocator();
+  if (!entry.dirtyLocators.IsEmpty() &&
+      std::all_of(entry.dirtyLocators.begin(), entry.dirtyLocators.end(),
+                  [&](const HdDataSourceLocator& l) { return l.HasPrefix(xform); })) {
+    _Queue(observer, _Scope::Transform);
+    return;
+  }
   bool geometryDirty = entry.dirtyLocators.Intersects(HdMeshSchema::GetTopologyLocator());
   const auto primvars = HdPrimvarsSchema::GetDefaultLocator();
+  // Only points, normals and float2 (UV) primvars affect geometry. Animated
+  // custom primvars (common in DCC exports) must not trigger a rebuild.
+  TfTokenVector unknown;
+  // Points-only edits (deformation) take the fast path in _Sync.
+  bool pointsOnly = !geometryDirty, normalsDirty = false;
   for (const auto& locator : entry.dirtyLocators) {
-    if (primvars.HasPrefix(locator) ||
-        (locator.HasPrefix(primvars) && locator.GetElement(1) != HdTokens->displayColor))
+    if (primvars.HasPrefix(locator)) {
       geometryDirty = true;
+      pointsOnly = false;
+    } else if (locator.HasPrefix(primvars)) {
+      const TfToken& name = locator.GetElement(1);
+      if (name == HdPrimvarsSchemaTokens->points || name == HdPrimvarsSchemaTokens->normals) {
+        geometryDirty = true;
+        normalsDirty = normalsDirty || name == HdPrimvarsSchemaTokens->normals;
+      } else if (_data.geometry && _data.geometry->cornerUvs.contains(name)) {
+        geometryDirty = true;
+        pointsOnly = false;
+      } else if (name != HdTokens->displayColor) {
+        unknown.push_back(name);
+      }
+    }
   }
-  _Sync(observer, geometryDirty);
+  if (!geometryDirty && !unknown.empty()) {
+    // A primvar that is float2 now becomes a UV set.
+    const HdPrimvarsSchema schema = HdPrimvarsSchema::GetFromParent(_GetLatestSource(observer));
+    for (const TfToken& name : unknown)
+      if (!_GetSampledValue(schema.GetPrimvar(name).GetPrimvarValue(), VtVec2fArray())
+               .empty()) {
+        geometryDirty = true;
+        pointsOnly = false;
+      }
+  }
+  // Geometry work is deferred and run in parallel; a queued sync also picks up
+  // any other edits, so cheap edits wait for it instead of syncing twice.
+  if (geometryDirty)
+    _Queue(observer, _Scope::Geometry, pointsOnly, normalsDirty);
+  else if (_queued)
+    _Queue(observer, _Scope::Properties);
+  else
+    _Sync(observer, false);
 }
 
 void HdWolfiMesh::_Sync(const HdsiPrimManagingSceneIndexObserver* observer,
-                        bool geometryDirty) {
+                        bool geometryDirty, bool pointsOnly, bool normalsDirty) {
   _source = _GetLatestSource(observer);
 
   HdWolfiMeshData meshData;
@@ -145,6 +297,11 @@ void HdWolfiMesh::_Sync(const HdsiPrimManagingSceneIndexObserver* observer,
   }
 
   meshData.geometry = _data.geometry;
+  if (geometryDirty && pointsOnly && meshData.geometry)
+    if (auto updated = _UpdatePoints(*meshData.geometry, primvarsSchema, normalsDirty)) {
+      meshData.geometry = std::move(updated);
+      geometryDirty = false;
+    }
   if (geometryDirty || !meshData.geometry) {
     auto geometry = std::make_shared<HdWolfiMeshGeometry>();
     const HdMeshTopologySchema topologySchema = meshSchema.GetTopology();
@@ -189,9 +346,6 @@ void HdWolfiMesh::_Sync(const HdsiPrimManagingSceneIndexObserver* observer,
     _Triangulate(faceVertexCounts, faceVertexIndices, geometry->points.size(),
                  orientation == HdMeshTopologySchemaTokens->leftHanded,
                  geometry->indices);
-    const auto binding =
-        HdMaterialBindingsSchema::GetFromParent(_source).GetMaterialBinding();
-    meshData.materialPath = _GetValue(binding.GetPath(), SdfPath());
     // Keep corner order aligned with fan triangulation, including handedness.
     struct Corner {
       size_t point, face, corner;
@@ -251,6 +405,19 @@ void HdWolfiMesh::_Sync(const HdsiPrimManagingSceneIndexObserver* observer,
   const auto binding =
       HdMaterialBindingsSchema::GetFromParent(_source).GetMaterialBinding();
   meshData.materialPath = _GetValue(binding.GetPath(), SdfPath());
+  // Skip renderer-invisible edits, and send transform-only edits without a
+  // revision bump so the engine keeps its geometry and batches.
+  const bool sameSurface =
+      _registration && meshData.geometry == _data.geometry &&
+      meshData.materialPath == _data.materialPath &&
+      meshData.displayColor == _data.displayColor && meshData.purpose == _data.purpose &&
+      meshData.doubleSided == _data.doubleSided && meshData.visible == _data.visible &&
+      meshData.selected == _data.selected;
+  if (sameSurface && meshData.transform == _data.transform) return;
+  if (sameSurface && _session->UpdateMeshTransform(_primPath, meshData.transform)) {
+    _data.transform = meshData.transform;
+    return;
+  }
   _data = meshData;
   _registration = _session->UpsertMesh(_primPath, std::move(meshData));
 }

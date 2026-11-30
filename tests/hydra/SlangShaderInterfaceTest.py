@@ -174,10 +174,11 @@ def check(compiler, directory):
                 if 'frame' in parameters:
                     frame = parameters['frame']
                     assert frame['binding']['index'] == (8 if module == 'lighting' else 4 if module == 'ssao' else 7)
-                    assert frame['type']['elementVarLayout']['binding']['size'] == 7280
+                    assert frame['type']['elementVarLayout']['binding']['size'] == 7440
                     assert {k: v['binding']['offset'] for k, v in fields(frame).items()} == {
                         'view': 0, 'camera': 64, 'settings': 80,
-                        'ambientCount': 96, 'lights': 112,
+                        'ambientCount': 96, 'lights': 112, 'inverseViewProjection': 7280,
+                        'domeRotation': 7344, 'dome': 7408, 'display': 7424,
                     }
                 if 'draw' in parameters:
                     assert parameters['draw']['type']['elementVarLayout']['binding']['size'] == 96
@@ -188,6 +189,12 @@ def check(compiler, directory):
                         binding = parameters[param]['binding']
                         assert (binding.get('space', 0), binding['index']) == (index, 0)
                     assert parameters['bindlessBuffers']['type']['elementCount'] == 4
+                    if name == 'vertexMain':
+                        # Per-draw object-to-world transforms (DrawTransform, 144 bytes).
+                        binding = parameters['drawTransforms']['binding']
+                        assert (binding['space'], binding['index']) == (3, 2)
+                        stride = parameters['drawTransforms']['type']['resultType']
+                        assert stride['fields'][2]['name'] == 'handedness', stride
                 if module == 'shadowPass' and name == 'vertexMain':
                     assert parameters['shadowDraw']['type']['elementVarLayout']['binding']['size'] == 64
                 if module == 'gbuffer' and name.startswith('fragment'):
@@ -201,6 +208,7 @@ def check(compiler, directory):
                         'gBufferWorldNormal', 'gBufferSpecular', 'gBufferBaseColor',
                         'gBufferDepth', 'gBufferPosition', 'ambientOcclusion',
                         'shadowMap', 'emissive')] == list(range(8))
+                    assert parameters['domeBackground']['binding']['index'] == 9
                     # OpExecutionMode, DepthReplacing
                     assert any(opcode == 16 and args[1] == 12 for opcode, args in instructions)
                 if 'threadGroupSize' in entry:

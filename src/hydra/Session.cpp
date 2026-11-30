@@ -1,5 +1,11 @@
 #include "Session.h"
 
+#include <pxr/base/tf/diagnostic.h>
+#include <pxr/base/tf/pyLock.h>
+#include <pxr/base/work/loops.h>
+
+#include <chrono>
+
 PXR_NAMESPACE_OPEN_SCOPE
 
 TF_DEFINE_PUBLIC_TOKENS(HdWolfiRenderSettingsTokens, HD_WOLFI_RENDER_SETTINGS_TOKENS);
@@ -19,6 +25,54 @@ uint64_t HdWolfiSession::UpsertMesh(const SdfPath& id, HdWolfiMeshData mesh) {
   ++_meshVersion;
   _BumpSceneVersionLocked();
   return _registrations[{PrimKind::Mesh, id}] = ++_nextRegistration;
+}
+
+void HdWolfiSession::QueueSync(const void* key, std::function<void()> work) {
+  std::lock_guard lock(_queueMutex);
+  _queuedSyncs[key] = std::move(work);
+}
+
+void HdWolfiSession::CancelSync(const void* key) {
+  std::lock_guard lock(_queueMutex);
+  _queuedSyncs.erase(key);
+}
+
+void HdWolfiSession::RunQueuedSyncs() {
+  std::vector<std::function<void()>> work;
+  {
+    std::lock_guard lock(_queueMutex);
+    if (_queuedSyncs.empty()) return;
+    work.reserve(_queuedSyncs.size());
+    for (auto& [key, job] : _queuedSyncs) work.push_back(std::move(job));
+    _queuedSyncs.clear();
+  }
+  const auto start = std::chrono::steady_clock::now();
+  // Prim syncs read thread-safe Hydra data sources and publish under _mutex.
+  TF_PY_ALLOW_THREADS_IN_SCOPE();
+  WorkParallelForN(work.size(), [&](size_t begin, size_t end) {
+    for (size_t i = begin; i < end; ++i) {
+      try {
+        work[i]();
+      } catch (const std::exception& error) {
+        TF_RUNTIME_ERROR("HdWolfi prim sync failed: %s", error.what());
+      }
+    }
+  }, 1);
+  std::lock_guard lock(_queueMutex);
+  _queuedSyncRuns += static_cast<int64_t>(work.size());
+  _queuedSyncMs += std::chrono::duration<double, std::milli>(
+                       std::chrono::steady_clock::now() - start)
+                       .count();
+}
+
+bool HdWolfiSession::UpdateMeshTransform(const SdfPath& id, const glm::mat4& transform) {
+  std::lock_guard lock(_mutex);
+  const auto it = _meshes.find(id);
+  if (it == _meshes.end() || !_instancers.empty()) return false;
+  it->second.transform = transform;
+  ++_transformVersion;
+  _BumpSceneVersionLocked();
+  return true;
 }
 
 void HdWolfiSession::RemoveMesh(const SdfPath& id, uint64_t registration) {
@@ -183,6 +237,7 @@ HdWolfiSceneSnapshot HdWolfiSession::GetSceneSnapshot() const {
   result.meshVersion = _meshVersion;
   result.materialVersion = _materialVersion;
   result.subsetVersion = _subsetVersion;
+  result.transformVersion = _transformVersion;
   return result;
 }
 
@@ -208,6 +263,11 @@ void HdWolfiSession::UpdateRenderStats(VtDictionary* stats) const {
   (*stats)["wolfiCurves"] = VtValue(static_cast<int>(_curves.size()));
   (*stats)["wolfiCameras"] = VtValue(static_cast<int>(_cameras.size()));
   (*stats)["wolfiInstancers"] = VtValue(static_cast<int>(_instancers.size()));
+  {
+    std::lock_guard queueLock(_queueMutex);
+    (*stats)["wolfiPrimSyncs"] = VtValue(_queuedSyncRuns);
+    (*stats)["wolfiPrimSyncMs"] = VtValue(_queuedSyncMs);
+  }
 }
 
 void HdWolfiSession::MarkRendererSynced(uint64_t version) {

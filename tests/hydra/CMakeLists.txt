@@ -124,3 +124,10 @@ if(SLANGC_EXECUTABLE AND Python3_EXECUTABLE)
             "${SLANGC_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/src/engine/shaders")
     set_tests_properties(WhazabiSlangShaderInterfaceTest PROPERTIES LABELS "engine;cpu" TIMEOUT 60)
 endif()
+
+# Manual benchmark: HdWolfiAnimationBenchmark SCENE [frames] [width] [height].
+add_executable(HdWolfiAnimationBenchmark AnimationBenchmark.cpp)
+target_compile_features(HdWolfiAnimationBenchmark PRIVATE cxx_std_20)
+target_include_directories(HdWolfiAnimationBenchmark PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(HdWolfiAnimationBenchmark PRIVATE
+    ${HD_WOLFI_HOST_VULKAN} hdWolfi hd hdx hdsi hgi usd usdGeom usdImaging)

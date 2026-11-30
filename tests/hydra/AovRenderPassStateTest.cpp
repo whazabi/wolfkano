@@ -11,6 +11,11 @@
 #include <pxr/imaging/hd/cameraSchema.h>
 #include <pxr/imaging/hd/instancerTopologySchema.h>
 #include <pxr/imaging/hd/legacyTaskSchema.h>
+#include <pxr/imaging/hd/materialConnectionSchema.h>
+#include <pxr/imaging/hd/materialNetworkSchema.h>
+#include <pxr/imaging/hd/materialNodeParameterSchema.h>
+#include <pxr/imaging/hd/materialNodeSchema.h>
+#include <pxr/imaging/hd/materialSchema.h>
 #include <pxr/imaging/hd/meshSchema.h>
 #include <pxr/imaging/hd/meshTopologySchema.h>
 #include <pxr/imaging/hd/primvarSchema.h>
@@ -25,15 +30,19 @@
 #include <pxr/imaging/hd/visibilitySchema.h>
 #include <pxr/imaging/hd/xformSchema.h>
 #include <pxr/imaging/hdx/aovInputTask.h>
+#include <pxr/imaging/hdx/colorCorrectionTask.h>
 #include <pxr/imaging/hdx/pickTask.h>
 #include <pxr/imaging/hdx/presentTask.h>
 #include <pxr/imaging/hdx/renderSetupTask.h>
 #include <pxr/imaging/hgi/hgi.h>
 #include <pxr/imaging/hgi/tokens.h>
+#include <pxr/usd/sdf/assetPath.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 
@@ -224,6 +233,54 @@ HdContainerDataSourceHandle CurveDataSource() {
       HdBasisCurvesSchema::Builder().SetTopology(topology).Build(),
       HdPrimvarsSchemaTokens->primvars,
       HdPrimvarsSchema::BuildRetained(2, names, values));
+}
+
+// A UsdLux-style dome light whose network terminal carries the image path.
+HdContainerDataSourceHandle DomeLightDataSource(const std::string& file) {
+  const TfToken textureFile("texture:file");
+  const HdDataSourceBaseHandle parameter =
+      HdMaterialNodeParameterSchema::Builder()
+          .SetValue(HdRetainedTypedSampledDataSource<SdfAssetPath>::New(
+              SdfAssetPath(file, file)))
+          .Build();
+  const HdDataSourceBaseHandle node =
+      HdMaterialNodeSchema::Builder()
+          .SetNodeIdentifier(HdRetainedTypedSampledDataSource<TfToken>::New(
+              HdPrimTypeTokens->domeLight))
+          .SetParameters(HdRetainedContainerDataSource::New(textureFile, parameter))
+          .Build();
+  const TfToken light("light");
+  const HdDataSourceBaseHandle terminal =
+      HdMaterialConnectionSchema::Builder()
+          .SetUpstreamNodePath(HdRetainedTypedSampledDataSource<TfToken>::New(light))
+          .SetUpstreamNodeOutputName(HdRetainedTypedSampledDataSource<TfToken>::New(light))
+          .Build();
+  const HdDataSourceBaseHandle network =
+      HdMaterialNetworkSchema::Builder()
+          .SetNodes(HdRetainedContainerDataSource::New(light, node))
+          .SetTerminals(HdRetainedContainerDataSource::New(light, terminal))
+          .Build();
+  const TfToken universal;
+  return HdRetainedContainerDataSource::New(
+      HdMaterialSchemaTokens->material,
+      HdMaterialSchema::BuildRetained(1, &universal, &network));
+}
+
+// Write a run-length encoded Radiance image of one color, as image tools do
+// (OpenUSD 26.08 Hio misreads flat scanlines). 0.25/0.5/0.75 are exact in RGBE
+// with a shared exponent of zero.
+std::string WriteUniformHdr() {
+  constexpr int width = 16, height = 8;
+  const auto path =
+      std::filesystem::temp_directory_path() / "hdwolfi-dome-uniform.hdr";
+  std::ofstream out(path, std::ios::binary);
+  out << "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y " << height << " +X " << width << "\n";
+  for (int y = 0; y < height; ++y) {
+    out.put(2).put(2).put(char(width >> 8)).put(char(width & 0xff));
+    // One run per channel: count with the high bit set, then the value.
+    for (unsigned char value : {0x40, 0x80, 0xc0, 0x80}) out.put(char(0x80 | width)).put(char(value));
+  }
+  return path.string();
 }
 
 template <typename T>
@@ -493,10 +550,22 @@ int main(int argc, char** argv) {
   HdDataSourceLocatorSet geometryLocators(
       HdPrimvarsSchema::GetDefaultLocator().Append(HdPrimvarsSchemaTokens->points));
   geometryLocators.insert(HdSelectionsSchema::GetDefaultLocator());
+  const auto beforePoints = control->GetRenderStats();
   sceneIndex->DirtyPrims({{kMeshPath, geometryLocators}});
   control->Execute({kTaskPath});
   if (uploads() != initialUploads + 1) {
     std::cerr << "Geometry edit did not upload only the affected mesh\n";
+    return 1;
+  }
+  // A points-only edit takes the queued fast path and patches the batch in place.
+  const auto afterPoints = control->GetRenderStats();
+  if (Stat<int64_t>(afterPoints, "wolfiPrimSyncs") !=
+          Stat<int64_t>(beforePoints, "wolfiPrimSyncs") + 1 ||
+      Stat<int64_t>(afterPoints, "wolfiBatchPatches") !=
+          Stat<int64_t>(beforePoints, "wolfiBatchPatches") + 1 ||
+      Stat<double>(afterPoints, "wolfiBatchFillMs") !=
+          Stat<double>(beforePoints, "wolfiBatchFillMs")) {
+    std::cerr << "Points edit rebuilt batches instead of patching them\n";
     return 1;
   }
   const float* beforeDepth = static_cast<const float*>(depth->Map());
@@ -653,7 +722,64 @@ int main(int argc, char** argv) {
       return 1;
     }
   }
+
+  // A textured dome is visible behind the (now empty) scene.
+  const SdfPath domePath("/dome");
+  const auto domeImage = WriteUniformHdr();
+  sceneIndex->AddPrims(
+      {{domePath, HdPrimTypeTokens->domeLight, DomeLightDataSource(domeImage)}});
+  auto centerColor = [&](SdfPathVector tasks = {kTaskPath}) {
+    control->Execute(tasks);
+    auto* buffer = control->GetRenderBuffer(kAovScope.AppendChild(HdAovTokens->color));
+    const auto* data = static_cast<const unsigned char*>(buffer->Map());
+    std::array<int, 3> rgb{-1, -1, -1};
+    if (data) {
+      const auto* center = data + (resizedHeight / 2 * resizedWidth + resizedWidth / 2) * 4;
+      rgb = {center[0], center[1], center[2]};
+    }
+    buffer->Unmap();
+    return rgb;
+  };
+  auto background = centerColor();
+  if (std::abs(background[0] - 64) > 1 || std::abs(background[1] - 128) > 1 ||
+      std::abs(background[2] - 191) > 1) {
+    std::cerr << "Dome image background incorrect: " << background[0] << ","
+              << background[1] << "," << background[2] << "\n";
+    return 1;
+  }
+  // usdview's default sRGB color correction is applied to the linear output.
+  const SdfPath correctionPath("/tasks/colorCorrection");
+  HdxColorCorrectionTaskParams correction;
+  correction.colorCorrectionMode = HdxColorCorrectionTokens->sRGB;
+  sceneIndex->AddPrims(
+      {{correctionPath, HdPrimTypeTokens->task,
+        HdRetainedContainerDataSource::New(
+            HdLegacyTaskSchemaTokens->task,
+            HdLegacyTaskSchema::Builder()
+                .SetParameters(
+                    HdRetainedTypedSampledDataSource<HdxColorCorrectionTaskParams>::New(
+                        correction))
+                .Build())}});
+  background = centerColor({kTaskPath, correctionPath});
+  if (std::abs(background[0] - 137) > 2 || std::abs(background[1] - 188) > 2 ||
+      std::abs(background[2] - 225) > 2) {
+    std::cerr << "sRGB color correction incorrect: " << background[0] << ","
+              << background[1] << "," << background[2] << "\n";
+    return 1;
+  }
+  sceneIndex->RemovePrims({correctionPath});
+  control->SetRenderSetting(TfToken("wolfi:domeBackground"), VtValue(false));
+  // Without the background the default dark clear color shows instead.
+  background = centerColor();
+  if (background[1] > 40 || background[2] > 60) {
+    std::cerr << "Disabled dome background was still drawn: " << background[0] << ","
+              << background[1] << "," << background[2] << "\n";
+    return 1;
+  }
+  control->SetRenderSetting(TfToken("wolfi:domeBackground"), VtValue(true));
+  sceneIndex->RemovePrims({domePath});
+  std::filesystem::remove(domeImage);
   std::cout << "PASS: Vulkan AOV rendering, no-reupload state changes, MRT "
-               "overlap/instance IDs, resync, picking, resize, and clearing\n";
+               "overlap/instance IDs, resync, picking, resize, clearing and dome image\n";
   return 0;
 }

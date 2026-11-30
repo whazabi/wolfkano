@@ -11,13 +11,16 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <mutex>
 #include <numeric>
+#include <set>
 #include <stdexcept>
 #include <tuple>
 #include <type_traits>
 
 #include "CullingComputePass.h"
 #include "DeferredShading.h"
+#include "EnvironmentPass.h"
 #include "FrameData.h"
 #include "LightingPass.h"
 #include "SSAOPass.h"
@@ -138,30 +141,75 @@ glm::mat4 DirectionalShadow(glm::vec3 direction, glm::vec3 center, float radius)
          glm::lookAtRH(center + direction * radius, center, LightUp(direction));
 }
 
+// Dome space to world space, ignoring scale.
+glm::mat3 DomeRotation(const RenderLight& dome) {
+  glm::mat3 rotation(dome.transform);
+  for (int axis = 0; axis < 3; ++axis)
+    rotation[axis] = glm::dot(rotation[axis], rotation[axis]) > 0
+                         ? glm::normalize(rotation[axis])
+                         : glm::vec3(axis == 0, axis == 1, axis == 2);
+  return rotation;
+}
+
+glm::vec3 LightScale(const RenderLight& light) {
+  return light.color * light.intensity * std::exp2(light.exposure);
+}
+
 uint32_t PrepareLights(FrameData& frame, const RenderScene& scene, const FrameRequest& request,
                        const std::vector<std::shared_ptr<Group>>& groups,
-                       const glm::mat4& cameraTransform) {
-  std::vector<const RenderLight*> lights;
-  lights.reserve(maxLights);
+                       const glm::mat4& cameraTransform,
+                       const std::function<const EnvironmentPass::Lighting&(const RenderLight&)>&
+                           domeLighting,
+                       const RenderLight*& dome) {
+  std::vector<const RenderLight*> candidates;
   if (const auto primary = scene.lights.find(request.primaryLightId);
       primary != scene.lights.end() && primary->second.visible)
-    lights.push_back(&primary->second);
-  for (const auto& [id, light] : scene.lights) {
+    candidates.push_back(&primary->second);
+  for (const auto& [id, light] : scene.lights)
+    if (light.visible && (candidates.empty() || candidates.front() != &light))
+      candidates.push_back(&light);
+  // Only the first selected dome lights the scene. Its brightest spots become
+  // directional suns, and the rest of its image a uniform ambient fill.
+  std::vector<RenderLight> suns;
+  suns.reserve(EnvironmentPass::maxSuns);
+  std::vector<const RenderLight*> lights;
+  lights.reserve(maxLights);
+  const RenderLight* ambientSource = nullptr;
+  glm::vec3 domeAmbient(0);
+  dome = nullptr;
+  for (const auto* light : candidates) {
     if (lights.size() == maxLights) break;
-    if (light.visible && (lights.empty() || lights.front() != &light)) lights.push_back(&light);
+    if (light->type != RenderLight::Dome) {
+      if (!ambientSource) ambientSource = light;
+      lights.push_back(light);
+      continue;
+    }
+    if (dome) continue;
+    dome = light;
+    const auto& lighting = domeLighting(*light);
+    const auto rotation = DomeRotation(*light);
+    const auto scale = LightScale(*light);
+    domeAmbient = lighting.ambient * scale;
+    for (const auto& sun : lighting.suns) {
+      if (lights.size() == maxLights) break;
+      auto& directional = suns.emplace_back();
+      directional.type = RenderLight::Directional;
+      directional.transform[2] = glm::vec4(rotation * sun.direction, 0);
+      directional.color = sun.irradiance * scale;
+      lights.push_back(&directional);
+    }
   }
   RenderLight cameraLight;
-  if (lights.empty() && request.enableCameraLight) {
+  if (lights.empty() && !dome && request.enableCameraLight) {
     cameraLight.type = RenderLight::Spot;
     cameraLight.transform = cameraTransform;
     cameraLight.color = glm::vec3(5);
     lights.push_back(&cameraLight);
+    ambientSource = &cameraLight;
   }
   // Keep the scene's ambient fill independent of the number of direct lights.
-  const auto ambient = std::find_if(lights.begin(), lights.end(),
-                                    [](auto light) { return light->type != RenderLight::Dome; });
-  frame.ambientCount = glm::vec4(ambient == lights.end() ? glm::vec3(0) : (*ambient)->ambientColor,
-                                 lights.size());
+  frame.ambientCount = glm::vec4(
+      (ambientSource ? ambientSource->ambientColor : glm::vec3(0)) + domeAmbient, lights.size());
 
   glm::vec3 center(frame.camera);
   float radius = 1.f;
@@ -187,7 +235,7 @@ uint32_t PrepareLights(FrameData& frame, const RenderScene& scene, const FrameRe
     direction = glm::dot(direction, direction) > 0 ? glm::normalize(direction) : glm::vec3(0, 0, 1);
     gpu.position = glm::vec4(position, light.type);
     gpu.direction = glm::vec4(direction, layers);
-    gpu.color = glm::vec4(light.color * light.intensity * std::exp2(light.exposure), 0);
+    gpu.color = glm::vec4(LightScale(light), 0);
     const float outer = glm::clamp(light.outerAngle, .001f, glm::pi<float>());
     const bool cube = light.type == RenderLight::Point ||
                       (light.type == RenderLight::Spot && outer >= glm::half_pi<float>());
@@ -197,10 +245,6 @@ uint32_t PrepareLights(FrameData& frame, const RenderScene& scene, const FrameRe
     if (light.type == RenderLight::Directional) {
       gpu.shadowVp[0] = DirectionalShadow(direction, center, radius);
       ++layers;
-    } else if (light.type == RenderLight::Dome) {
-      for (size_t face = 0; face < cubeDirections.size(); ++face)
-        gpu.shadowVp[face] = DirectionalShadow(cubeDirections[face], center, radius);
-      layers += cubeDirections.size();
     } else {
       const float far = std::max(4000.f, glm::length(position - center) + radius);
       if (cube) {
@@ -229,6 +273,8 @@ struct BindlessBatch {
   std::vector<Image> textures;
   std::vector<IndirectDrawAndMeshData> commands;
   std::vector<size_t> groups;
+  // Where each group's corners live in the vertex buffer, for in-place patches.
+  std::vector<detail::SurfaceBatchPlan::Range> ranges;
 };
 using BindlessBatches = std::vector<BindlessBatch>;
 struct BindlessDescriptors {
@@ -236,8 +282,11 @@ struct BindlessDescriptors {
     std::array<VkDescriptorSet, 4> sets{};
     VkDescriptorSet culledStorageSet = VK_NULL_HANDLE;
     CullingComputePass::DescriptorSets cullingSets{};
-    std::shared_ptr<whzcore::Buffer> commands, culled, bounds, drawCount;
+    // Per-draw transforms, rewritten when Impl::drawDataGeneration changes.
+    std::shared_ptr<whzcore::Buffer> commands, culled, bounds, drawCount, transforms;
   };
+  // Impl::drawDataGeneration last written to every batch's transforms and bounds.
+  uint64_t transformGeneration = ~uint64_t(0), boundsGeneration = ~uint64_t(0);
 
   std::shared_ptr<whzcore::Pipeline> pass, cullingPass;
   std::shared_ptr<const BindlessBatches> batches;
@@ -263,6 +312,7 @@ struct TargetSet {
   std::shared_ptr<whzcore::Sampler> sampler, comparison;
   std::array<std::shared_ptr<whzcore::Texture>, 6> gbuffer;
   std::shared_ptr<whzcore::Texture> ao, cameraDepth, shadow;
+  std::shared_ptr<EnvironmentPass::Environment> environment;
   VkDescriptorSet lightingSet = VK_NULL_HANDLE, ssaoSet = VK_NULL_HANDLE,
                   selectionSet = VK_NULL_HANDLE;
   std::array<VkImage, 4> outputs{};
@@ -321,6 +371,62 @@ void ImageBarrier(whzcore::Context& c, VkCommandBuffer cmd, whzcore::Texture& t,
                               nullptr, 1, &b);
   t.setImageLayout(next);
 }
+// Reusable host-visible staging memory. A page returns to the pool when the last
+// pending copy or frame lifetime that references it is released.
+class StagingPool : public std::enable_shared_from_this<StagingPool> {
+ public:
+  static constexpr VkDeviceSize pageBytes = 64ull << 20, maxCachedBytes = 512ull << 20;
+  struct Page {
+    std::shared_ptr<whzcore::Buffer> buffer;
+    VkDeviceSize used = 0;
+  };
+  explicit StagingPool(std::shared_ptr<whzcore::Context> c) : context(std::move(c)) {}
+  std::shared_ptr<Page> Acquire(VkDeviceSize bytes) {
+    std::unique_ptr<Page> page;
+    {
+      std::lock_guard lock(mutex);
+      auto it = std::find_if(free.begin(), free.end(),
+                             [&](const auto& p) { return p->buffer->size() >= bytes; });
+      if (it != free.end()) {
+        cachedBytes -= (*it)->buffer->size();
+        page = std::move(*it);
+        free.erase(it);
+      }
+    }
+    if (!page) {
+      page = std::make_unique<Page>();
+      page->buffer = context->createStagingBuffer(std::max(bytes, pageBytes),
+                                                  VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                                  "staging page");
+      page->buffer->map();
+      ++created;
+    }
+    page->used = 0;
+    std::weak_ptr<StagingPool> pool = weak_from_this();
+    return std::shared_ptr<Page>(page.release(), [pool](Page* released) {
+      if (auto owner = pool.lock())
+        owner->Release(released);
+      else
+        delete released;
+    });
+  }
+  size_t created = 0;
+
+ private:
+  void Release(Page* page) {
+    std::lock_guard lock(mutex);
+    if (cachedBytes + page->buffer->size() > maxCachedBytes) {
+      delete page;
+      return;
+    }
+    cachedBytes += page->buffer->size();
+    free.emplace_back(page);
+  }
+  std::shared_ptr<whzcore::Context> context;
+  std::mutex mutex;
+  std::vector<std::unique_ptr<Page>> free;
+  VkDeviceSize cachedBytes = 0;
+};
 }  // namespace
 struct Renderer::Impl {
   RendererCreateInfo info;
@@ -331,6 +437,10 @@ struct Renderer::Impl {
   LightingPass lighting;
   SSAOPass ssao;
   CullingComputePass culling;
+  EnvironmentPass environmentPass;
+  // Dome images by file, plus the uniform white fallback.
+  std::map<std::string, std::shared_ptr<EnvironmentPass::Environment>> environments;
+  std::shared_ptr<EnvironmentPass::Environment> whiteEnvironment;
   std::shared_ptr<whzcore::Pipeline> geometryPass, lightingPass, shadowPass, ssaoPass,
       cullingPass, linePass, selectionPass;
   std::shared_ptr<whzcore::Sampler> nearest, comparison;
@@ -345,51 +455,170 @@ struct Renderer::Impl {
   Image defaultImage;
   std::map<std::string, std::shared_ptr<CurveResource>> curves;
   struct Copy {
-    std::shared_ptr<whzcore::Buffer> source, destination;
+    std::shared_ptr<StagingPool::Page> source;
+    VkDeviceSize offset;
+    std::shared_ptr<whzcore::Buffer> destination;
     size_t bytes;
+    VkDeviceSize destinationOffset = 0;
   };
+  std::shared_ptr<StagingPool> stagingPool;
+  std::shared_ptr<StagingPool::Page> stagingPage;
   std::vector<Copy> pendingCopies;
   size_t pendingBytes = 0;
+  void RecordCopies(VkCommandBuffer cmd) {
+    // Patches overwrite buffers that earlier submissions may still read.
+    VkMemoryBarrier before{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    before.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    before.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    context->vk().vkCmdPipelineBarrier(
+        cmd, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &before, 0, nullptr, 0, nullptr);
+    for (const auto& c : pendingCopies) {
+      VkBufferCopy copy{c.offset, c.destinationOffset, c.bytes};
+      context->vk().vkCmdCopyBuffer(cmd, c.source->buffer->vkBuffer(),
+                                    c.destination->vkBuffer(), 1, &copy);
+    }
+    VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_INDEX_READ_BIT |
+                            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+    context->vk().vkCmdPipelineBarrier(
+        cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT |
+            VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        0, 1, &barrier, 0, nullptr, 0, nullptr);
+    stats["bufferCopyBytes"] += pendingBytes;
+  }
+  // Submit pending copies and wait. Their staging pages are reusable afterwards.
   void FlushCopies() {
     if (pendingCopies.empty()) return;
     const auto start = Clock::now();
     const auto& submit =
         info.submitBufferCopies ? info.submitBufferCopies : info.submitImmediate;
-    submit([&](VkCommandBuffer cmd) {
-      for (const auto& c : pendingCopies) {
-        VkBufferCopy copy{0, 0, c.bytes};
-        context->vk().vkCmdCopyBuffer(cmd, c.source->vkBuffer(),
-                                      c.destination->vkBuffer(), 1, &copy);
-      }
-      VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-      barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-      barrier.dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT |
-                              VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
-      context->vk().vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                         VK_PIPELINE_STAGE_VERTEX_INPUT_BIT |
-                                             VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
-                                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                                         0, 1, &barrier, 0, nullptr, 0, nullptr);
-    });
+    submit([&](VkCommandBuffer cmd) { RecordCopies(cmd); });
     stats["bufferCopySubmitMs"] += Ms(start);
     stats["bufferCopyFlushes"]++;
-    stats["bufferCopyBytes"] += pendingBytes;
+    ResetPendingCopies();
+  }
+  void ResetPendingCopies() {
     pendingCopies.clear();
+    stagingPage.reset();
     pendingBytes = 0;
+  }
+  // Record pending copies into a frame; the frame lifetime keeps their staging.
+  void RecordDeferredCopies(VkCommandBuffer cmd,
+                            std::vector<std::shared_ptr<const void>>& keep) {
+    if (pendingCopies.empty()) return;
+    RecordCopies(cmd);
+    stats["bufferCopyDeferred"]++;
+    for (auto& c : pendingCopies) keep.push_back(std::move(c.source));
+    ResetPendingCopies();
+  }
+  // Reserve staging memory for a copy into destination at destinationOffset.
+  // The caller fills the returned pointer and then calls FinishStaging.
+  std::byte* StageCopy(const std::shared_ptr<whzcore::Buffer>& destination,
+                       VkDeviceSize destinationOffset, size_t size) {
+    if (!stagingPage || stagingPage->buffer->size() - stagingPage->used < size)
+      stagingPage = stagingPool->Acquire(size);
+    const VkDeviceSize offset = stagingPage->used;
+    stagingPage->used = (offset + size + 15) & ~VkDeviceSize(15);
+    pendingCopies.push_back({stagingPage, offset, destination, size, destinationOffset});
+    pendingBytes += size;
+    return static_cast<std::byte*>(stagingPage->buffer->map()) + offset;
+  }
+  void FinishStaging(const Copy& copy) {
+    copy.source->buffer->upload(copy.offset, copy.bytes);
   }
   std::shared_ptr<whzcore::Buffer> UploadBuffer(const void* data, size_t size,
                                                 VkBufferUsageFlags usage) {
     auto buffer = context->createBuffer(size, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                         VMA_MEMORY_USAGE_GPU_ONLY);
     const auto stageStart = Clock::now();
-    auto staging = context->createStagingBuffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
-    staging->copyDataToBuffer(data, size);
-    staging->upload();
+    std::memcpy(StageCopy(buffer, 0, size), data, size);
+    FinishStaging(pendingCopies.back());
     stats["bufferStagingMs"] += Ms(stageStart);
-    pendingCopies.push_back({staging, buffer, size});
-    pendingBytes += size;
-    if (pendingBytes >= 64ull * 1024 * 1024) FlushCopies();
+    if (pendingBytes >= StagingPool::pageBytes) FlushCopies();
     return buffer;
+  }
+  // Overwrite the vertices of groups whose geometry changed in place, when the
+  // batch layout is unaffected (same groups, materials, textures, IDs and
+  // corner counts). Returns false when the batches must be rebuilt instead.
+  bool PatchBindlessBatches(const std::vector<std::shared_ptr<Group>>& next) {
+    if (!batches || next.size() != groups.size()) return false;
+    std::vector<char> changed(next.size(), 0);
+    bool any = false;
+    for (size_t i = 0; i < next.size(); ++i) {
+      if (next[i] == groups[i]) continue;
+      const Group &a = *groups[i], &b = *next[i];
+      if (a.object != b.object || a.material != b.material ||
+          a.materialRevision != b.materialRevision ||
+          a.materialSupported != b.materialSupported || a.metallic != b.metallic ||
+          a.roughness != b.roughness || a.primId != b.primId ||
+          a.instanceId != b.instanceId || !a.geometry || !b.geometry ||
+          a.geometry->corners.size() != b.geometry->corners.size())
+        return false;
+      for (size_t t = 0; t < a.textures.size(); ++t)
+        if (a.textures[t].texture != b.textures[t].texture) return false;
+      changed[i] = any = true;
+    }
+    if (!any) return true;
+    const auto start = Clock::now();
+    struct Job {
+      std::byte* destination;
+      const Vertex* source;
+      size_t count;
+      int32_t material;
+    };
+    std::vector<Job> jobs;
+    std::vector<size_t> copies;
+    size_t jobVertices = 0, bytes = 0;
+    auto run = [&] {
+      workers.Run(jobs.size(), jobVertices, [&](size_t j) {
+        const auto& job = jobs[j];
+        for (size_t k = 0; k < job.count; ++k) {
+          const Vertex vertex = detail::BatchVertex(job.source[k], job.material);
+          std::memcpy(job.destination + k * sizeof(Vertex), &vertex, sizeof(Vertex));
+        }
+      });
+      for (size_t c : copies) FinishStaging(pendingCopies[c]);
+      jobs.clear();
+      copies.clear();
+      jobVertices = 0;
+      if (pendingBytes > std::max<size_t>(info.deferredCopyBytes, StagingPool::pageBytes))
+        FlushCopies();
+    };
+    for (const auto& batch : *batches)
+      for (size_t r = 0; r < batch.ranges.size();) {
+        const auto& range = batch.ranges[r];
+        if (!changed[range.group]) {
+          ++r;
+          continue;
+        }
+        // Merge the contiguous chunks of one group into a single copy.
+        size_t count = range.count, end = r + 1;
+        while (end < batch.ranges.size() && batch.ranges[end].group == range.group &&
+               batch.ranges[end].destination == range.destination + count &&
+               batch.ranges[end].material == range.material) {
+          count += batch.ranges[end].count;
+          ++end;
+        }
+        auto* staged = StageCopy(batch.buffers[0], range.destination * sizeof(Vertex),
+                                 count * sizeof(Vertex));
+        copies.push_back(pendingCopies.size() - 1);
+        jobs.push_back({staged, next[range.group]->geometry->corners.data() + range.source,
+                        count, range.material});
+        jobVertices += count;
+        bytes += count * sizeof(Vertex);
+        if (jobVertices * sizeof(Vertex) >= StagingPool::pageBytes) run();
+        r = end;
+      }
+    if (!jobs.empty()) run();
+    stats["batchPatches"]++;
+    stats["batchPatchBytes"] += bytes;
+    stats["batchPatchMs"] += Ms(start);
+    if (pendingBytes > info.deferredCopyBytes) FlushCopies();
+    return true;
   }
   struct MeshEntry {
     std::shared_ptr<const RenderGeometry> geometry;
@@ -402,7 +631,23 @@ struct Renderer::Impl {
   RenderScene scene;
   std::map<std::string, double> stats;
   uint64_t meshVersion = ~uint64_t(0), materialVersion = ~uint64_t(0),
-           subsetVersion = ~uint64_t(0), lightVersion = ~uint64_t(0);
+           subsetVersion = ~uint64_t(0), lightVersion = ~uint64_t(0),
+           transformVersion = ~uint64_t(0);
+  // Bumped whenever group transforms or geometry bounds may have changed, so
+  // Record re-uploads per-draw transforms and culling bounds only then.
+  uint64_t drawDataGeneration = 0;
+  // Apply transform-only edits to the cached groups and the picking scene.
+  void UpdateTransforms(const RenderScene& input) {
+    for (const auto& [key, mesh] : input.meshes) {
+      if (auto entry = meshes.find(key); entry != meshes.end())
+        for (const auto& group : entry->second.groups) group->transform = mesh.transform;
+      if (auto cached = scene.meshes.find(key); cached != scene.meshes.end())
+        cached->second.transform = mesh.transform;
+    }
+    transformVersion = input.transformVersion;
+    ++drawDataGeneration;
+    stats["transformUpdates"]++;
+  }
   VkFormat outputFormat = VK_FORMAT_UNDEFINED;
   explicit Impl(RendererCreateInfo i)
       : info(std::move(i)), workers(info.geometryWorkers), context(info.context) {
@@ -432,10 +677,10 @@ struct Renderer::Impl {
     stats["bindlessRendering"] = 1;
     if (limits.maxColorAttachments < 8 || limits.maxFragmentOutputAttachments < 8 ||
         limits.maxFragmentCombinedOutputResources < 8 ||
-        limits.maxPerStageDescriptorSamplers < 8 || limits.maxPushConstantsSize < 96)
+        limits.maxPerStageDescriptorSamplers < 11 || limits.maxPushConstantsSize < 96)
       throw std::runtime_error(
-          "Deferred engine requires eight color attachments/samplers and 96-byte push "
-          "constants");
+          "Deferred engine requires eight color attachments, eleven samplers and 96-byte "
+          "push constants");
     slots.resize(info.frameSlots);
     for (auto& f : slots) {
       f = std::make_shared<FrameSlot>();
@@ -480,6 +725,7 @@ struct Renderer::Impl {
           (VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))
         throw std::runtime_error("Deferred engine G-buffer formats are unsupported");
     }
+    stagingPool = std::make_shared<StagingPool>(context);
     stats["curveVertexUploads"] = 0;
     stats["textureWorkingBudgetBytes"] = 512ull * 1024 * 1024;
   }
@@ -520,6 +766,35 @@ struct Renderer::Impl {
     stats["textureConvertMs"] += pixels.convertMs;
     stats["textureUploadMs"] += Ms(start);
     return image;
+  }
+  void EnsureEnvironmentPass() {
+    if (!environmentPass.initialized()) environmentPass.init(context);
+  }
+  // Decode, analyze and stage the images of visible domes; uploads are recorded per frame.
+  void SyncEnvironments(const std::map<std::string, RenderLight>& lights,
+                        const ImageProvider& provider) {
+    std::map<std::string, TextureBinding> files;
+    for (const auto& [id, light] : lights)
+      if (light.type == RenderLight::Dome && light.visible && !light.texture.file.empty())
+        files.emplace(light.texture.file, light.texture);
+    std::erase_if(environments, [&](const auto& item) { return !files.contains(item.first); });
+    for (const auto& [file, texture] : files) {
+      if (environments.contains(file)) continue;
+      if (!provider.decode) throw std::invalid_argument("Texture image provider is missing");
+      EnsureEnvironmentPass();
+      const auto start = Clock::now();
+      environments[file] = environmentPass.create(provider.decode(texture, 0));
+      stats["environmentLoads"]++;
+      stats["environmentLoadMs"] += Ms(start);
+    }
+  }
+  std::shared_ptr<EnvironmentPass::Environment> Environment(const RenderLight* dome) {
+    EnsureEnvironmentPass();
+    if (dome && !dome->texture.file.empty())
+      if (auto it = environments.find(dome->texture.file); it != environments.end())
+        return it->second;
+    if (!whiteEnvironment) whiteEnvironment = environmentPass.create({});
+    return whiteEnvironment;
   }
   Image Texture(const TextureBinding& t, int slot, const ImageProvider& provider) {
     auto key = Key(t, slot);
@@ -719,10 +994,6 @@ struct Renderer::Impl {
     for (const auto& group : nextGroups) {
       auto& source = sources.emplace_back();
       source.corners = group->geometry->corners;
-      source.transform = group->transform;
-      source.linear = glm::mat3(group->transform);
-      source.normalMatrix = glm::inverseTranspose(source.linear);
-      source.handedness = glm::determinant(source.linear) < 0 ? -1.f : 1.f;
       source.ids = {group->primId, group->instanceId};
       source.supported = group->materialSupported;
       source.metallic = group->metallic;
@@ -745,6 +1016,7 @@ struct Renderer::Impl {
           if (batch.textures.empty()) batch.textures.push_back(defaultImage);
           batch.commands = std::move(plan.commands);
           batch.groups = std::move(plan.groups);
+          batch.ranges = std::move(plan.ranges);
           batch.buffers = {
               UploadBuffer(data.vertices.get(), plan.count * sizeof(Vertex), storage),
               UploadBuffer(data.indices.get(), plan.count * sizeof(uint32_t),
@@ -760,7 +1032,9 @@ struct Renderer::Impl {
           next->push_back(std::move(batch));
           planStart = Clock::now();
         });
-    FlushCopies();
+    // Small updates are recorded into the next frame instead of blocking here.
+    if (pendingBytes > info.deferredCopyBytes) FlushCopies();
+    stats["stagingPages"] = stagingPool->created;
     stats["bindlessBatches"] = next->size();
     batches = std::move(next);
   }
@@ -806,6 +1080,10 @@ struct Renderer::Impl {
         buffers[i] = {batch.buffers[i]->vkBuffer(), 0, batch.buffers[i]->size()};
       const VkDescriptorBufferInfo ids{batch.pickingIds->vkBuffer(), 0,
                                        batch.pickingIds->size()};
+      draw.transforms = context->createPersistentBuffer(
+          batch.commands.size() * sizeof(DrawTransform), storage, "draw transforms");
+      const VkDescriptorBufferInfo transforms{draw.transforms->vkBuffer(), 0,
+                                              draw.transforms->size()};
       constexpr auto storageBuffer = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
       const std::array writes{
           Pipeline::imageDescriptorWrite(sets[1], 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
@@ -813,7 +1091,9 @@ struct Renderer::Impl {
           Pipeline::imageDescriptorWrite(sets[2], 0, VK_DESCRIPTOR_TYPE_SAMPLER,
                                          std::span(&sampler, 1)),
           Pipeline::bufferDescriptorWrite(sets[3], 0, storageBuffer, buffers),
-          Pipeline::bufferDescriptorWrite(sets[3], 1, storageBuffer, std::span(&ids, 1))};
+          Pipeline::bufferDescriptorWrite(sets[3], 1, storageBuffer, std::span(&ids, 1)),
+          Pipeline::bufferDescriptorWrite(sets[3], 2, storageBuffer,
+                                          std::span(&transforms, 1))};
       pass.updateDescriptorSets(writes);
 
       const size_t commandBytes = batch.commands.size() * sizeof(IndirectDrawAndMeshData);
@@ -840,15 +1120,18 @@ struct Renderer::Impl {
           Pipeline::bufferDescriptorWrite(draw.culledStorageSet, 0, storageBuffer,
                                           buffers),
           Pipeline::bufferDescriptorWrite(draw.culledStorageSet, 1, storageBuffer,
-                                          std::span(&ids, 1))};
+                                          std::span(&ids, 1)),
+          Pipeline::bufferDescriptorWrite(draw.culledStorageSet, 2, storageBuffer,
+                                          std::span(&transforms, 1))};
       pass.updateDescriptorSets(culledWrites);
     }
     return frame.bindless = descriptors;
   }
-  std::shared_ptr<TargetSet> Targets(const FrameRequest& request, FrameSlot& slot,
-                                     uint32_t shadowFaces) {
+  std::shared_ptr<TargetSet> Targets(
+      const FrameRequest& request, FrameSlot& slot, uint32_t shadowFaces,
+      const std::shared_ptr<EnvironmentPass::Environment>& environment) {
     const uint32_t shadowLayers = std::max(1u, shadowFaces);
-    // Bound memory per frame slot, including the six faces of point and dome lights.
+    // Bound memory per frame slot, including the six faces of point lights.
     const uint32_t shadowSize = shadowFaces == 0 ? 1 : shadowLayers == 1 ? 4096
                                 : shadowLayers <= 12 ? 2048
                                 : shadowLayers <= 48 ? 1024 : 512;
@@ -859,7 +1142,8 @@ struct Renderer::Impl {
         slot.targets->outputs == images && slot.targets->extent.width == extent.width &&
         slot.targets->extent.height == extent.height &&
         slot.targets->shadow->numLayers() == shadowLayers &&
-        slot.targets->shadow->vkExtents().width == shadowSize)
+        slot.targets->shadow->vkExtents().width == shadowSize &&
+        slot.targets->environment == environment)
       return slot.targets;
     auto t = std::make_shared<TargetSet>();
     t->context = context;
@@ -919,6 +1203,13 @@ struct Renderer::Impl {
     lightingWrites.back() = Pipeline::bufferDescriptorWrite(
         t->lightingSet, 8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, std::span(&frameData, 1));
     lightingPass->updateDescriptorSets(lightingWrites);
+    t->environment = environment;
+    constexpr auto readOnly = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    const VkDescriptorImageInfo domeImage{environmentPass.latLongSampler(),
+                                          environment->source->vkImageView(), readOnly};
+    const std::array domeWrites{Pipeline::imageDescriptorWrite(
+        t->lightingSet, 9, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, std::span(&domeImage, 1))};
+    lightingPass->updateDescriptorSets(domeWrites);
     t->ssaoSet = ssaoPass->allocateDescriptorSet();
     constexpr auto sampled = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     ssaoPass->updateImageDescriptor(t->ssaoSet, 0, sampled, *t->gbuffer[4],
@@ -992,18 +1283,26 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
     r.scene.curves = input.curves;
     r.scene.sceneVersion = input.sceneVersion;
   }
-  if (r.meshVersion == input.meshVersion && r.materialVersion == input.materialVersion &&
-      r.subsetVersion == input.subsetVersion && r.lightVersion == input.lightingVersion)
-    return;
+  const bool surfacesUnchanged = r.meshVersion == input.meshVersion &&
+                                 r.materialVersion == input.materialVersion &&
+                                 r.subsetVersion == input.subsetVersion;
+  if (surfacesUnchanged && r.transformVersion != input.transformVersion)
+    r.UpdateTransforms(input);
+  if (surfacesUnchanged && r.lightVersion == input.lightingVersion) return;
   if (r.lightVersion != input.lightingVersion) {
+    r.SyncEnvironments(input.lights, images);
     r.scene.lights = input.lights;
     r.stats["lightingUploads"]++;
     r.lightVersion = input.lightingVersion;
   }
-  if (r.meshVersion == input.meshVersion && r.materialVersion == input.materialVersion &&
-      r.subsetVersion == input.subsetVersion)
-    return;
+  if (surfacesUnchanged) return;
   r.Prefetch(input, images);
+  // Index subsets by their mesh path once, instead of scanning all subsets per mesh.
+  std::map<std::string_view, std::vector<std::pair<const std::string*, const RenderSubset*>>>
+      subsetsBySource;
+  for (const auto& [path, subset] : input.subsets)
+    subsetsBySource[std::string_view(path).substr(0, path.rfind('/'))].emplace_back(&path,
+                                                                                &subset);
   std::map<Impl::GeometryKey, Impl::GeometryRequest> misses;
   std::map<std::string, Impl::MeshEntry> updates;
   std::vector<std::shared_ptr<Group>> groups;
@@ -1014,14 +1313,16 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
     const auto& old = cachedMesh == r.meshes.end() ? empty : cachedMesh->second;
     std::map<std::string, uint64_t> dependencies;
     const auto source = mesh.source.empty() ? key : mesh.source;
-    for (const auto& [path, subset] : input.subsets)
-      if (path.substr(0, path.rfind('/')) == source && subset.faces &&
-          !subset.material.empty())
-        dependencies[path] = subset.revision;
+    if (auto found = subsetsBySource.find(source); found != subsetsBySource.end())
+      for (const auto& [path, subset] : found->second)
+        if (subset->faces && !subset->material.empty())
+          dependencies[*path] = subset->revision;
     bool rebuild = old.geometry != mesh.geometry || old.dependencies != dependencies ||
                    old.material != mesh.material;
     if (cachedMesh != r.meshes.end() && !rebuild && old.revision == mesh.revision &&
         r.materialVersion == input.materialVersion) {
+      // Transform-only edits keep the revision; refresh the reused groups.
+      for (const auto& group : old.groups) group->transform = mesh.transform;
       groups.insert(groups.end(), old.groups.begin(), old.groups.end());
       continue;
     }
@@ -1056,6 +1357,7 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
         if (cached != old.groups.end() &&
             (*cached)->materialRevision == material.revision &&
             (*cached)->materialSupported == material.supported) {
+          (*cached)->transform = mesh.transform;
           next.push_back(*cached);
           continue;
         }
@@ -1117,11 +1419,17 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
   if (!r.batches || groups != r.groups) {
     if (!groups.empty() && !r.defaultImage.texture)
       r.defaultImage = r.Texture({}, 0, images);
+    // Earlier deferred copies belong to published batches; discard only this build's.
+    const size_t copiesBefore = r.pendingCopies.size();
+    const size_t bytesBefore = r.pendingBytes;
+    const auto flushesBefore = r.stats["bufferCopyFlushes"];
     try {
-      r.BuildBindlessBatches(groups);
+      if (!r.PatchBindlessBatches(groups)) r.BuildBindlessBatches(groups);
     } catch (...) {
-      r.pendingCopies.clear();
-      r.pendingBytes = 0;
+      const bool flushed = r.stats["bufferCopyFlushes"] != flushesBefore;
+      r.pendingCopies.resize(flushed ? 0 : copiesBefore);
+      r.pendingBytes = flushed ? 0 : bytesBefore;
+      r.stagingPage.reset();
       throw;
     }
   }
@@ -1139,6 +1447,8 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
   r.meshVersion = input.meshVersion;
   r.materialVersion = input.materialVersion;
   r.subsetVersion = input.subsetVersion;
+  r.transformVersion = input.transformVersion;
+  ++r.drawDataGeneration;
   r.stats["surfaceMeshes"] = input.meshes.size();
   r.stats["resourceSyncMs"] = Ms(start);
 }
@@ -1164,8 +1474,27 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   FrameData data;
   data.view = request.view;
   data.camera = cameraTransform[3];
-  const uint32_t shadowFaces = PrepareLights(data, r.scene, request, r.groups, cameraTransform);
-  auto targets = r.Targets(request, f, shadowFaces);
+  const RenderLight* dome = nullptr;
+  const uint32_t shadowFaces = PrepareLights(
+      data, r.scene, request, r.groups, cameraTransform,
+      [&](const RenderLight& light) -> const EnvironmentPass::Lighting& {
+        return r.Environment(&light)->lighting;
+      },
+      dome);
+  data.inverseViewProjection = glm::inverse(request.projection * request.view);
+  data.display.y = request.encodeSRGB;
+  if (dome) {
+    data.domeRotation = glm::mat4(glm::inverse(DomeRotation(*dome)));
+    data.dome = glm::vec4(LightScale(*dome), 0);
+    data.display.x = request.showDomeBackground;
+  }
+  // Every frame binds a dome image; without a dome it is the white fallback.
+  const auto environment = r.Environment(dome);
+  std::vector<std::shared_ptr<whzcore::Buffer>> environmentUploads;
+  r.environmentPass.record(cmd, *environment, environmentUploads);
+  std::vector<std::shared_ptr<const void>> deferredStaging;
+  r.RecordDeferredCopies(cmd, deferredStaging);
+  auto targets = r.Targets(request, f, shadowFaces, environment);
   for (int i = 0; i < 4; ++i) {
     auto attachment = i == 1 ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
                              : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -1229,6 +1558,11 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
     }
     std::vector<IndirectDrawAndMeshData> commands;
     std::vector<Bounds> boxes;
+    std::vector<DrawTransform> drawTransforms;
+    // Transforms and bounds only change with Sync; static frames skip them.
+    const bool uploadTransforms = bindless->transformGeneration != r.drawDataGeneration;
+    const bool uploadBounds =
+        request.enableCulling && bindless->boundsGeneration != r.drawDataGeneration;
     for (size_t i = 0; i < r.batches->size(); ++i) {
       const auto& batch = (*r.batches)[i];
       const auto& gpu = bindless->draws[i];
@@ -1241,19 +1575,30 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
       gpu.commands->copyDataToBuffer(commands.data(),
                                      commands.size() * sizeof(IndirectDrawAndMeshData));
       gpu.commands->upload();
+      if (uploadTransforms) {
+        // Command j's meshIndex is j.
+        drawTransforms.resize(commands.size());
+        for (size_t j = 0; j < commands.size(); ++j)
+          drawTransforms[j] = MakeDrawTransform(r.groups[batch.groups[j]]->transform);
+        gpu.transforms->copyDataToBuffer(drawTransforms.data(),
+                                         drawTransforms.size() * sizeof(DrawTransform));
+        gpu.transforms->upload();
+        r.stats["transformUploadBytes"] += drawTransforms.size() * sizeof(DrawTransform);
+      }
       if (!request.enableCulling) continue;
 
-      boxes.clear();
-      boxes.reserve(batch.groups.size());
-      for (size_t groupIndex : batch.groups) {
-        const auto& group = *r.groups[groupIndex];
-        boxes.push_back(WorldBounds(group));
+      if (uploadBounds) {
+        boxes.clear();
+        boxes.reserve(batch.groups.size());
+        for (size_t groupIndex : batch.groups) boxes.push_back(WorldBounds(*r.groups[groupIndex]));
+        gpu.bounds->copyDataToBuffer(boxes.data(), boxes.size() * sizeof(Bounds));
+        gpu.bounds->upload();
       }
-      gpu.bounds->copyDataToBuffer(boxes.data(), boxes.size() * sizeof(Bounds));
-      gpu.bounds->upload();
       r.culling.record(cmd, gpu.cullingSets, *gpu.drawCount,
                        static_cast<uint32_t>(commands.size()));
     }
+    bindless->transformGeneration = r.drawDataGeneration;
+    if (request.enableCulling) bindless->boundsGeneration = r.drawDataGeneration;
   }
   stamp(1);
   auto draw = [&](const std::shared_ptr<whzcore::Pipeline>& pass, bool shadows) {
@@ -1364,6 +1709,7 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   stamp(10);
   struct Lifetime {
     std::shared_ptr<whzcore::Context> context;
+    std::vector<std::shared_ptr<const void>> staging;
     std::shared_ptr<TargetSet> targets;
     std::vector<std::shared_ptr<Group>> groups;
     std::vector<std::shared_ptr<whzcore::Buffer>> buffers;
@@ -1372,12 +1718,15 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   };
   auto lifetime = std::make_shared<Lifetime>();
   lifetime->slot = slot;
+  lifetime->staging = std::move(deferredStaging);
   lifetime->bindless = bindless;
   lifetime->context = r.context;
   lifetime->targets = targets;
   lifetime->groups = r.groups;
   lifetime->buffers = {f.uniform};
-  lifetime->buffers.reserve(1 + r.curves.size());
+  lifetime->buffers.reserve(1 + r.curves.size() + environmentUploads.size());
+  lifetime->buffers.insert(lifetime->buffers.end(), environmentUploads.begin(),
+                           environmentUploads.end());
   std::vector<glm::ivec2> selectedIds;
   for (const auto& g : r.groups)
     if (g->selected && g->visible && request.visibleMeshes.contains(g->object))

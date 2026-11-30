@@ -85,7 +85,8 @@ class HD_WOLFI_API HdWolfiRenderer final : public HdRenderer {
   std::unique_ptr<HdWolfiSceneIndex> _sceneIndexObserver;
   std::map<SdfPath, std::unique_ptr<HdWolfiRenderBuffer>> _renderBuffers;
   HdRenderSettingsMap _settings;
-  double _snapshotMs = 0, _resourceSyncMs = 0, _drawMs = 0;
+  // Scene index notice processing and queued prim syncs of the last Execute.
+  double _sceneUpdateMs = 0, _snapshotMs = 0, _resourceSyncMs = 0, _drawMs = 0;
   std::unique_ptr<HdWolfiEngineAdapter> _engine;
   std::shared_ptr<HdWolfiGLContext> _glContext;
   std::unique_ptr<Hgi> _ownedPresentationHgi;
@@ -97,6 +98,8 @@ class HD_WOLFI_API HdWolfiRenderer final : public HdRenderer {
   bool _renderConverged = true;
   std::map<std::string, SdfPath> _outputPaths;
   std::set<std::string> _unsupportedTasks;
+  // Host color correction requested by an HdxColorCorrectionTask.
+  bool _encodeSRGB = false;
   LegacyRenderControl _legacyRenderControl;
 };
 

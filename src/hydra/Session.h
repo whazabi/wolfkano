@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <glm/glm.hpp>
 #include <map>
 #include <memory>
@@ -56,6 +57,7 @@ struct HdWolfiLightData {
   glm::vec3 color{1.0f};
   float intensity = 1.0f, exposure = 0.0f;
   float coneAngle = 180.0f, coneSoftness = 0.0f;
+  std::string textureFile;  // Dome latlong image
   bool visible = true;
 };
 struct HdWolfiSubsetData {
@@ -138,6 +140,8 @@ struct HdWolfiSceneSnapshot {
   uint64_t sceneVersion = 0;
   uint64_t lightingVersion = 0;
   uint64_t meshVersion = 0, materialVersion = 0, subsetVersion = 0;
+  // Bumped by transform-only mesh updates, which keep mesh revisions.
+  uint64_t transformVersion = 0;
 };
 
 // Renderer-owned scene state populated solely from Hydra 2.0 data sources.
@@ -146,6 +150,9 @@ class HD_WOLFI_API HdWolfiSession final {
   HdWolfiSession() = default;
 
   uint64_t UpsertMesh(const SdfPath& id, HdWolfiMeshData mesh);
+  // Update only a mesh's transform. Returns false when the caller must upsert
+  // instead (unknown mesh, or instancers that expand prototype transforms).
+  bool UpdateMeshTransform(const SdfPath& id, const glm::mat4& transform);
   void RemoveMesh(const SdfPath& id, uint64_t registration = 0);
   uint64_t UpsertCurve(const SdfPath& id, HdWolfiCurveData curve);
   void RemoveCurve(const SdfPath& id, uint64_t registration = 0);
@@ -162,6 +169,13 @@ class HD_WOLFI_API HdWolfiSession final {
   void RemoveMaterial(const SdfPath& id, uint64_t registration = 0);
   uint64_t UpsertLight(const SdfPath&, HdWolfiLightData);
   void RemoveLight(const SdfPath& id, uint64_t registration = 0);
+
+  // Expensive prim work deferred from scene index notices. RunQueuedSyncs runs
+  // it in parallel before the next snapshot. Queuing a key again keeps one entry;
+  // a prim cancels its entry when it is destroyed.
+  void QueueSync(const void* key, std::function<void()> work);
+  void CancelSync(const void* key);
+  void RunQueuedSyncs();
 
   HdWolfiSceneSnapshot GetSceneSnapshot() const;
   SdfPath GetRprimPathFromPrimId(int primId) const;
@@ -203,9 +217,14 @@ class HD_WOLFI_API HdWolfiSession final {
   uint64_t _sceneVersion = 0;
   uint64_t _lightingVersion = 0;
   uint64_t _meshVersion = 0, _materialVersion = 0, _subsetVersion = 0;
+  uint64_t _transformVersion = 0;
   mutable uint64_t _expandedMeshVersion = ~uint64_t(0);
   mutable std::map<SdfPath, HdWolfiMeshData> _expandedMeshes;
   uint64_t _lastRendererSyncVersion = 0;
+  mutable std::mutex _queueMutex;
+  std::map<const void*, std::function<void()>> _queuedSyncs;
+  int64_t _queuedSyncRuns = 0;
+  double _queuedSyncMs = 0;
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE

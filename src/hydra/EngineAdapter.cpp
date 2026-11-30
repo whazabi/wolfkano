@@ -376,11 +376,19 @@ void HdWolfiEngineAdapter::Sync(const HdWolfiSceneSnapshot& snapshot) {
       _scene.meshes[path.GetString()] = std::move(out);
     }
     _scene.meshVersion = _meshVersion = snapshot.meshVersion;
+    _scene.transformVersion = _transformVersion = snapshot.transformVersion;
     for (auto it = _geometry.begin(); it != _geometry.end();)
       if (it->second.expired())
         it = _geometry.erase(it);
       else
         ++it;
+  }
+  if (_transformVersion != snapshot.transformVersion) {
+    // Transform-only edits: update the cached records in place.
+    for (const auto& [path, m] : snapshot.meshes)
+      if (auto it = _scene.meshes.find(path.GetString()); it != _scene.meshes.end())
+        it->second.transform = m.transform;
+    _scene.transformVersion = _transformVersion = snapshot.transformVersion;
   }
   if (_sceneVersion != snapshot.sceneVersion) {
     _scene.curves.clear();
@@ -450,6 +458,8 @@ void HdWolfiEngineAdapter::Sync(const HdWolfiSceneSnapshot& snapshot) {
         out.outerAngle = glm::radians(l.coneAngle);
         out.innerAngle = out.outerAngle * (1.f - glm::clamp(l.coneSoftness, 0.f, 1.f));
       }
+      // Dome images are decoded raw; the engine treats 8-bit panoramas as sRGB.
+      if (out.type == whzengine::RenderLight::Dome) out.texture.file = l.textureFile;
       out.visible = l.visible;
       _scene.lights[path.GetString()] = out;
     }

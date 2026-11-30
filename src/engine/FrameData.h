@@ -15,8 +15,13 @@ struct FrameData {
     std::array<glm::mat4, 6> shadowVp{};
   };
   std::array<Light, maxLights> lights{};
+  glm::mat4 inverseViewProjection{1};
+  glm::mat4 domeRotation{1};  // World to dome texture space
+  glm::vec4 dome{};           // Dome background radiance scale RGB; w is unused
+  glm::vec4 display{};        // Dome background enable, sRGB output encoding
 };
 static_assert(sizeof(FrameData::Light) == 448);
 static_assert(offsetof(FrameData, lights) == 112);
-static_assert(sizeof(FrameData) == 112 + maxLights * 448);
+static_assert(offsetof(FrameData, inverseViewProjection) == 112 + maxLights * 448);
+static_assert(sizeof(FrameData) == 112 + maxLights * 448 + 160);
 }  // namespace whzengine::detail
