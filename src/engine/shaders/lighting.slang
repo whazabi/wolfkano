@@ -1,9 +1,14 @@
-// Texture bindings
+// Deferred lighting in two passes sharing one descriptor layout:
+// - fragmentDirect writes the direct radiance of scene lights and dome suns,
+//   plus emission, which SSAO reads for indirect light.
+// - fragmentMain composites direct light with world (dome probe and ambient
+//   fill) and indirect light, occluded by SSAO.
 layout(set = 0, binding = 0) Sampler2D gBufferWorldNormal;
 layout(set = 0, binding = 1) Sampler2D gBufferSpecular;
 layout(set = 0, binding = 2) Sampler2D gBufferBaseColor;
 layout(set = 0, binding = 3) Sampler2D<float> gBufferDepth;
 layout(set = 0, binding = 4) Sampler2D gBufferPosition;
+// SSAO: world-space bent normal (zero for the surface normal) and visibility.
 layout(set = 0, binding = 5) Sampler2D ambientOcclusion;
 
 layout(set = 0, binding = 6) Sampler2DArrayShadow shadowMap;
@@ -11,10 +16,16 @@ layout(set = 0, binding = 7) Sampler2D emissive;
 
 #define FRAME_BINDING 8
 #include "frame.slang"
+#include "dome.slang"
 
-// Dome light latlong image, shown behind geometry. Its lighting arrives as
-// directional suns and ambient fill.
-layout(set = 0, binding = 9) Sampler2D domeBackground;
+// Dome light image as a mipmapped cube in dome space, shown behind geometry.
+layout(set = 0, binding = 9) SamplerCube domeBackground;
+// SSAO indirect diffuse radiance.
+layout(set = 0, binding = 10) Sampler2D indirectDiffuse;
+// fragmentDirect's output.
+layout(set = 0, binding = 11) Sampler2D directRadiance;
+// Dome world probe: the residual image prefiltered for GGX roughness per mip.
+layout(set = 0, binding = 12) SamplerCube worldProbe;
 
 struct FragmentInput {
   float2 texCoord : TEXCOORD0;
@@ -122,40 +133,101 @@ int cubeFace(float3 direction) {
   return direction.z >= 0 ? 4 : 5;
 }
 
-// UsdLux latlong mapping: +Y is the top row, the image center faces +Z.
-// EnvironmentPass.cpp inverts it to place the dome's suns.
-float2 latLongUv(float3 direction) {
-  static const float pi = 3.14159265359;
-  float3 d = normalize(direction);
-  float u = (atan2(d.z, d.x) + 0.5 * pi) / (2.0 * pi);
-  return float2(u - floor(u), acos(clamp(d.y, -1.0, 1.0)) / pi);
-}
-
 float3 toDome(float3 direction) {
-  return mul(frame.domeRotation, float4(direction, 0.0)).xyz;
+  return mul(frame.dome.rotation, float4(direction, 0.0)).xyz;
 }
 
+// Like Storm's skydome: a trilinear cube lookup with the hardware-selected mip,
+// so detail smaller than a pixel filters instead of aliasing. Call it in uniform
+// control flow, where the implicit derivatives are defined.
 float3 domeBackgroundColor(float2 texCoord) {
   // The negative-height viewport maps the top row to clip-space Y = 1.
   float2 ndc = float2(texCoord.x * 2.0 - 1.0, 1.0 - texCoord.y * 2.0);
-  // Reversed depth: 1 is the near plane, smaller values are farther away.
-  float4 nearPoint = mul(frame.inverseViewProjection, float4(ndc, 1.0, 1.0));
-  float4 farPoint = mul(frame.inverseViewProjection, float4(ndc, 0.5, 1.0));
+  // Reversed depth: 1 is the near plane, smaller values are farther away. The
+  // points are relative to the camera, so their difference keeps full precision
+  // and also covers the parallel rays of orthographic cameras.
+  float4 nearPoint = mul(frame.inverseViewRotationProjection, float4(ndc, 1.0, 1.0));
+  float4 farPoint = mul(frame.inverseViewRotationProjection, float4(ndc, 0.5, 1.0));
   float3 direction = farPoint.xyz / farPoint.w - nearPoint.xyz / nearPoint.w;
-  return domeBackground.SampleLevel(latLongUv(toDome(direction)), 0.0).rgb * frame.dome.rgb;
+  return domeBackground.Sample(toDome(direction)).rgb * frame.dome.scaleMips.rgb;
 }
 
-float4 shade(FragmentInput input, float4 worldPos) {
-  float3 basecolor = gBufferBaseColor.Sample(input.texCoord).rgb;
-  if (worldPos.w == 0.0) {
-    if (frame.display.x != 0.0) return float4(domeBackgroundColor(input.texCoord), 1.0);
-    return float4(basecolor, 1.0);
-  }
+// Cosine-convolved residual dome irradiance.
+float3 domeIrradianceAt(float3 direction) {
+  float basis[9];
+  shBasis(normalize(toDome(direction)), basis);
+  float3 irradiance = float3(0.0);
+  for (int k = 0; k < 9; ++k) irradiance += frame.dome.irradiance[k].rgb * basis[k];
+  return max(irradiance, 0.0);
+}
 
-  float ao = ambientOcclusion.Sample(input.texCoord).r;
-  float3 finalColor = frame.ambientCount.rgb * basecolor + emissive.Sample(input.texCoord).rgb;
-  float4 specularData = gBufferSpecular.Sample(input.texCoord);
-  float4 normalData = gBufferWorldNormal.Sample(input.texCoord);
+// Analytic split-sum environment BRDF (Karis, "Physically Based Shading on Mobile").
+float2 environmentBrdf(float NdotV, float roughness) {
+  const float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022);
+  const float4 c1 = float4(1.0, 0.0425, 1.04, -0.04);
+  float4 r = roughness * c0 + c1;
+  float a004 = min(r.x * r.x, exp2(-9.28 * NdotV)) * r.x + r.y;
+  return float2(-1.04, 1.04) * a004 + r.zw;
+}
+
+// Interreflections inside occluded regions brighten AO on light surfaces
+// (Jimenez et al. 2016, "Practical Real-Time Strategies for Accurate Indirect Occlusion").
+float3 multiBounce(float visibility, float3 albedo) {
+  float3 a = 2.0404 * albedo - 0.3324;
+  float3 b = -4.7951 * albedo + 0.6417;
+  float3 c = 2.7552 * albedo + 0.6903;
+  return saturate(max(visibility, ((visibility * a + b) * visibility + c) * visibility));
+}
+
+// Specular occlusion from diffuse visibility (Lagarde and de Rousiers 2014).
+float specularOcclusion(float NdotV, float visibility, float roughness) {
+  return saturate(pow(NdotV + visibility, exp2(-16.0 * roughness - 1.0)) - 1.0 + visibility);
+}
+
+struct HorizonResult {
+  float3 bentNormal;  // World space, from the geometric normal
+  float visibility;
+  float3 indirect;
+};
+
+// SSAO rotates its horizon slices in a 4x4 pattern. Average each 4x4
+// neighborhood over samples on the same surface to resolve the pattern.
+HorizonResult resolveHorizon(float2 texCoord, float3 position, float3 normal) {
+  float2 size;
+  gBufferPosition.GetDimensions(size.x, size.y);
+  const float tolerance = 0.02 * length(frame.camera.xyz - position) + 1e-6;
+  HorizonResult result = {float3(0.0), 0.0, float3(0.0)};
+  float weightSum = 0.0;
+  for (int y = -2; y < 2; ++y) {
+    for (int x = -2; x < 2; ++x) {
+      float2 uv = texCoord + float2(x, y) / size;
+      float4 samplePosition = gBufferPosition.SampleLevel(uv, 0.0);
+      if (samplePosition.w == 0.0) continue;
+      float3 sampleNormal = normalize(gBufferWorldNormal.SampleLevel(uv, 0.0).xyz);
+      float plane = abs(dot(normal, samplePosition.xyz - position)) / tolerance;
+      float weight = x == 0 && y == 0
+          ? 1.0
+          : pow(saturate(dot(normal, sampleNormal)), 8.0) * saturate(1.0 - plane);
+      if (weight <= 0.0) continue;
+      float4 h = ambientOcclusion.SampleLevel(uv, 0.0);
+      result.bentNormal += weight * h.xyz;
+      result.visibility += weight * h.w;
+      result.indirect += weight * indirectDiffuse.SampleLevel(uv, 0.0).rgb;
+      weightSum += weight;
+    }
+  }
+  result.visibility /= weightSum;
+  result.indirect /= weightSum;
+  return result;
+}
+
+// Direct light of scene lights and dome suns, plus emission. Background is black.
+float3 shadeDirect(float2 texCoord, float4 worldPos) {
+  if (worldPos.w == 0.0) return float3(0.0);
+  float3 basecolor = gBufferBaseColor.Sample(texCoord).rgb;
+  float3 finalColor = emissive.Sample(texCoord).rgb;
+  float4 specularData = gBufferSpecular.Sample(texCoord);
+  float4 normalData = gBufferWorldNormal.Sample(texCoord);
   float3 geometricNormal = float3(specularData.ba, normalData.a);
   float3 N = normalize(normalData.xyz);
   float3 V = normalize(frame.camera.xyz - worldPos.xyz);
@@ -199,12 +271,54 @@ float4 shade(FragmentInput input, float4 worldPos) {
     float3 diffuse = (1.0 - F) * basecolor / 3.14159265359;
     finalColor += (diffuse + specular) * light.color.rgb * (NdotL * attenuation * vis);
   }
-  return float4(finalColor * ao, 1.0);
+  return finalColor;
 }
 
-float3 linearToSrgb(float3 color) {
-  float3 c = max(color, 0.0);
-  return select(c <= 0.0031308, c * 12.92, 1.055 * pow(c, 1.0 / 2.4) - 0.055);
+float4 shade(FragmentInput input, float4 worldPos, float3 background) {
+  float3 basecolor = gBufferBaseColor.Sample(input.texCoord).rgb;
+  if (worldPos.w == 0.0) {
+    if (frame.dome.flags.x != 0.0) return float4(background, 1.0);
+    return float4(basecolor, 1.0);
+  }
+  float3 finalColor = directRadiance.SampleLevel(input.texCoord, 0.0).rgb;
+  float4 specularData = gBufferSpecular.Sample(input.texCoord);
+  float4 normalData = gBufferWorldNormal.Sample(input.texCoord);
+  float3 geometricNormal = normalize(float3(specularData.ba, normalData.a));
+  float3 N = normalize(normalData.xyz);
+  float3 V = normalize(frame.camera.xyz - worldPos.xyz);
+  float NdotV = saturate(dot(N, V));
+  float metallic = specularData.r;
+  float3 F0 = lerp(float3(0.04), basecolor, metallic);
+  float roughness = max(specularData.g, 0.04);
+
+  HorizonResult h = resolveHorizon(input.texCoord, worldPos.xyz, N);
+  // Bend the shading normal as the scan bent the geometric normal.
+  float3 bentNormal = dot(h.bentNormal, h.bentNormal) > 0.25
+      ? normalize(N + normalize(h.bentNormal) - geometricNormal)
+      : N;
+  float3 occlusion = multiBounce(h.visibility, basecolor);
+
+  // Fill light: the scene's ambient color, unaffected by the surface material.
+  finalColor += frame.ambientCount.rgb * basecolor * occlusion;
+  // Dome world probe and screen-space indirect light.
+  float3 F = F0 + (max(float3(1.0 - roughness), F0) - F0) * pow(1.0 - NdotV, 5.0);
+  float3 diffuseAlbedo = (1.0 - F) * (1.0 - metallic) * basecolor;
+  float3 worldRadiance = frame.dome.scaleMips.rgb * domeIrradianceAt(bentNormal) / domePi;
+  finalColor += diffuseAlbedo * (worldRadiance * occlusion + h.indirect);
+  if (frame.dome.scaleMips.w > 0.0) {
+    float3 R = reflect(-V, N);
+    float lod = roughness * (frame.dome.scaleMips.w - 1.0);
+    float3 prefiltered = worldProbe.SampleLevel(toDome(R), lod).rgb * frame.dome.scaleMips.rgb;
+    float2 brdf = environmentBrdf(NdotV, roughness);
+    finalColor += prefiltered * (F0 * brdf.x + brdf.y) *
+                  specularOcclusion(NdotV, h.visibility, roughness);
+  }
+  return float4(finalColor, 1.0);
+}
+
+[shader("fragment")]
+float4 fragmentDirect(FragmentInput input) : SV_Target {
+  return float4(shadeDirect(input.texCoord, gBufferPosition.Sample(input.texCoord)), 1.0);
 }
 
 struct FragmentOutput {
@@ -216,8 +330,9 @@ struct FragmentOutput {
 FragmentOutput fragmentMain(FragmentInput input, float4 position : SV_Position) {
   float4 worldPos = gBufferPosition.Sample(input.texCoord);
   FragmentOutput output;
-  output.color = shade(input, worldPos);
-  if (frame.display.y != 0.0) output.color.rgb = linearToSrgb(output.color.rgb);
+  // Sampled before shade() branches on coverage, for valid derivatives.
+  const float3 background = domeBackgroundColor(input.texCoord);
+  output.color = shade(input, worldPos, background);
   output.depth = frame.settings.z;
   if (worldPos.w != 0.0) {
     float depth = gBufferDepth.Load(int3(int2(position.xy), 0));

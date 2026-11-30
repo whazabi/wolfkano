@@ -467,6 +467,55 @@ int main(int argc, char** argv) {
               << " / " << groundward[1].r << "," << groundward[1].b << "\n";
     return 1;
   }
+  // The background depends only on the view direction: a camera far from the
+  // origin with a small near plane must see the same smooth sky as one at the
+  // origin. Un-projecting world-space points quantizes those rays into blocks.
+  {
+    ImageProvider gradientImages;
+    gradientImages.decode = [](const TextureBinding&, int) {
+      DecodedImage image;
+      image.width = 256;
+      image.height = 128;
+      image.floatingPoint = true;
+      for (int y = 0; y < image.height; ++y)
+        for (int x = 0; x < image.width; ++x)
+          image.floats.insert(image.floats.end(), {(x + .5f) / image.width,
+                                                   (y + .5f) / image.height, .5f, 1.f});
+      return image;
+    };
+    dome.texture.file = "gradient.exr";
+    dome.transform = glm::mat4(1);
+    scene.lights = {{"dome", dome}};
+    ++scene.lightingVersion;
+    renderer->Sync(scene, gradientImages);
+    const auto savedView = frame.view;
+    const auto savedProjection = frame.projection;
+    const auto savedCamera = frame.camera;
+    frame.visibleMeshes.clear();
+    frame.projection = PerspectiveProjection(glm::radians(60.0), 1, .01, 1e5);
+    auto backgroundFrom = [&](glm::vec3 camera) {
+      frame.camera = camera;
+      frame.view = glm::lookAtRH(camera, camera + glm::vec3(1, .2f, -1), glm::vec3(0, 1, 0));
+      render(0);
+      const auto* image = static_cast<const unsigned char*>(pixels->map());
+      return std::vector<unsigned char>(image, image + 32 * 32 * 4);
+    };
+    const auto atOrigin = backgroundFrom(glm::vec3(0));
+    const auto farAway = backgroundFrom(glm::vec3(3e4f, 1e4f, -2e4f));
+    int worst = 0;
+    for (size_t i = 0; i < atOrigin.size(); ++i)
+      worst = std::max(worst, std::abs(int(atOrigin[i]) - int(farAway[i])));
+    if (worst > 2) {
+      std::cerr << "Dome background depends on the camera position: max difference " << worst
+                << "\n";
+      return 1;
+    }
+    frame.view = savedView;
+    frame.projection = savedProjection;
+    frame.camera = savedCamera;
+    frame.visibleMeshes = {"0"};
+    dome.texture.file = "sky.exr";
+  }
   frame.showDomeBackground = false;
   render(0);
   if (static_cast<const unsigned char*>(pixels->map())[2] != 5) {

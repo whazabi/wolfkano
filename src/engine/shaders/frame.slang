@@ -4,6 +4,16 @@ struct Lights {
     float4 position, direction, color, cone;
     column_major float4x4 shadowVp[6];
 };
+struct Dome {
+    // World to dome texture space.
+    column_major float4x4 rotation;
+    // Radiance scale RGB, world probe mip count (0 without an active dome).
+    float4 scaleMips;
+    // Background enable.
+    float4 flags;
+    // Residual irradiance spherical harmonics, in dome space.
+    float4 irradiance[9];
+};
 struct Frame {
     column_major float4x4 view;
     float4 camera;
@@ -11,13 +21,9 @@ struct Frame {
     float4 settings;
     float4 ambientCount;
     Lights lights[maxLights];
-    column_major float4x4 inverseViewProjection;
-    // World to dome texture space.
-    column_major float4x4 domeRotation;
-    // Dome background radiance scale; w is unused.
-    float4 dome;
-    // Dome background enable, sRGB output encoding.
-    float4 display;
+    // NDC to camera-relative world space (projection * view without translation)^-1.
+    column_major float4x4 inverseViewRotationProjection;
+    Dome dome;
 };
 #ifndef FRAME_BINDING
 #define FRAME_BINDING 7

@@ -17,7 +17,6 @@
 #include "engine/LightingPass.h"
 #include "engine/Renderer.h"
 #include "engine/RingBuffer.h"
-#include "engine/SSAOPass.h"
 
 GLFWwindow* window = nullptr;
 whzengine::Camera camera(glm::vec3(-1000.f, -200.f, -200.f),

@@ -65,7 +65,7 @@ def check_examples(compiler, examples, work):
         'direct': {'MVP': (0, 0), 'BindlessImage2D': (1, 0), 'BindlessSampler': (1, 1),
                    'vertexBuffer': (2, 0), 'indexBuffer': (2, 1), 'materials': (3, 0)},
         'indirect': {'MVP': (0, 0), 'BindlessImage2D': (1, 0), 'BindlessSampler': (2, 0),
-                     'bindlessBuffers': (3, 0)},
+                     'bindlessBuffers': (3, 0), 'drawTransforms': (3, 2)},
     }
     varyings_by_module = {
         'triangle': {'color': (0, 'float32', 4)},
@@ -161,9 +161,11 @@ def check(compiler, directory):
         'shadowPass': ('vertexMain', 'fragmentMain'),
         'fullscreen': ('vertexMain', 'fragmentMain'),
         'lines': ('vertexMain', 'fragmentMain'),
-        'lighting': ('fragmentMain',), 'selection': ('fragmentMain',),
+        'lighting': ('fragmentMain', 'fragmentDirect'), 'selection': ('fragmentMain',),
+        'display': ('fragmentMain',),
         'ssao': ('main',), 'culling': ('main',),
         'hierarchicaldepthgen': ('main',),
+        'environment': ('equirectToCube', 'prefilterGGX'),
     }
     with tempfile.TemporaryDirectory(prefix='wolfi-slang-') as work:
         work = Path(work)
@@ -174,11 +176,16 @@ def check(compiler, directory):
                 if 'frame' in parameters:
                     frame = parameters['frame']
                     assert frame['binding']['index'] == (8 if module == 'lighting' else 4 if module == 'ssao' else 7)
-                    assert frame['type']['elementVarLayout']['binding']['size'] == 7440
+                    assert frame['type']['elementVarLayout']['binding']['size'] == 7584
                     assert {k: v['binding']['offset'] for k, v in fields(frame).items()} == {
                         'view': 0, 'camera': 64, 'settings': 80,
-                        'ambientCount': 96, 'lights': 112, 'inverseViewProjection': 7280,
-                        'domeRotation': 7344, 'dome': 7408, 'display': 7424,
+                        'ambientCount': 96, 'lights': 112, 'inverseViewRotationProjection': 7280,
+                        'dome': 7344,
+                    }
+                    dome = fields(frame)['dome']
+                    assert dome['type']['name'] == 'Dome'
+                    assert {f['name']: f['binding']['offset'] for f in dome['type']['fields']} == {
+                        'rotation': 0, 'scaleMips': 64, 'flags': 80, 'irradiance': 96,
                     }
                 if 'draw' in parameters:
                     assert parameters['draw']['type']['elementVarLayout']['binding']['size'] == 96
@@ -203,18 +210,38 @@ def check(compiler, directory):
                 if module == 'gbuffer' and name == 'fragmentWithPicking':
                     binding = parameters['pickingIds']['binding']
                     assert (binding['space'], binding['index']) == (3, 1)
-                if module == 'lighting':
+                if module == 'lighting' and name == 'fragmentMain':
                     assert [parameters[p]['binding']['index'] for p in (
                         'gBufferWorldNormal', 'gBufferSpecular', 'gBufferBaseColor',
                         'gBufferDepth', 'gBufferPosition', 'ambientOcclusion',
-                        'shadowMap', 'emissive')] == list(range(8))
-                    assert parameters['domeBackground']['binding']['index'] == 9
+                        'shadowMap', 'emissive', 'frame', 'domeBackground',
+                        'indirectDiffuse', 'directRadiance', 'worldProbe')] == list(range(13))
                     # OpExecutionMode, DepthReplacing
                     assert any(opcode == 16 and args[1] == 12 for opcode, args in instructions)
-                if 'threadGroupSize' in entry:
+                if module == 'lighting' and name == 'fragmentDirect':
+                    # Shares the composite's layout but writes no depth.
+                    assert parameters['shadowMap']['binding']['index'] == 6
+                    assert not any(opcode == 16 and args[1] == 12 for opcode, args in instructions)
+                if module == 'display':
+                    assert descriptor_bindings(parameters) == {'sceneColor': (0, 0)}
+                    assert parameters['display']['type']['elementVarLayout']['binding']['size'] == 4
+                if module == 'environment':
+                    assert parameters['constants']['type']['elementVarLayout']['binding']['size'] == 16
+                    used = {'equirectToCube': {'source': 0, 'outputCube': 2},
+                            'prefilterGGX': {'environment': 1, 'outputCube': 2}}[name]
+                    bindings = descriptor_bindings(parameters)
+                    assert all(bindings[p] == (0, i) for p, i in used.items()), bindings
+                    assert entry['threadGroupSize'] == [8, 8, 1]
+                elif 'threadGroupSize' in entry:
                     assert entry['threadGroupSize'] == ([256, 1, 1] if module.startswith('culling') else [16, 16, 1])
                 if module == 'ssao':
                     assert parameters['pushConstant']['type']['elementVarLayout']['binding']['size'] == 80
+                    assert {p: parameters[p]['binding']['index'] for p in (
+                        'gBufferPosition', 'gBufferNormal', 'outputHorizon', 'gBufferSpecular',
+                        'frame', 'directRadiance', 'outputIndirect')} == {
+                        'gBufferPosition': 0, 'gBufferNormal': 1, 'outputHorizon': 2,
+                        'gBufferSpecular': 3, 'frame': 4, 'directRadiance': 5,
+                        'outputIndirect': 6}
                 if module == 'culling':
                     buffers = ('meshBboxDatas', 'inputIndirectDraws', 'outputIndirectDraws',
                                'outputDrawCount', 'viewData')

@@ -15,6 +15,7 @@
 #include <pxr/usd/sdf/assetPath.h>
 #include <pxr/usd/usdLux/blackbody.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 PXR_NAMESPACE_OPEN_SCOPE
@@ -72,6 +73,22 @@ std::string StringParam(const HdContainerDataSourceHandle& n, const char* key,
 }
 glm::vec3 Vec(const GfVec3f& v) { return {v[0], v[1], v[2]}; }
 glm::vec4 Vec(const GfVec4f& v) { return {v[0], v[1], v[2], v[3]}; }
+// Intensity scale of an unnormalized light approximated as a point source, as in
+// Storm: the emitter's largest facing area, or a distant light's solid angle.
+// Unauthored inputs are absent from the network, so fallbacks are UsdLux's.
+float EmitterSize(const TfToken& type, const HdContainerDataSourceHandle& node) {
+  if (type == HdPrimTypeTokens->sphereLight || type == HdPrimTypeTokens->diskLight) {
+    const float radius = P(node, "radius", .5f);
+    return float(M_PI) * radius * radius;
+  }
+  if (type == HdPrimTypeTokens->rectLight)
+    return P(node, "width", 1.f) * P(node, "height", 1.f);
+  if (type == HdPrimTypeTokens->distantLight) {
+    const double angle = P(node, "angle", .53f) * M_PI / 180.0;
+    return float(2.0 * M_PI * (1.0 - std::cos(angle / 2.0)));
+  }
+  return 1.f;
+}
 }  // namespace
 HdWolfiMaterial::HdWolfiMaterial(HdContainerDataSourceHandle s, const SdfPath& p,
                                  const HdsiPrimManagingSceneIndexObserver* o,
@@ -202,9 +219,15 @@ void HdWolfiLight::_Sync(const HdsiPrimManagingSceneIndexObserver* o) {
   const auto net = HdMaterialSchema::GetFromParent(_source).GetMaterialNetwork();
   const auto node = Terminal(net, "light");
   data.color = Vec(P(node, "color", GfVec3f(1)));
-  data.intensity = P(node, "intensity", 1.f);
+  // UsdLuxDistantLight overrides the intensity fallback to approximate the sun.
+  data.intensity =
+      P(node, "intensity", _type == HdPrimTypeTokens->distantLight ? 50000.f : 1.f);
   data.exposure = P(node, "exposure", 0.f);
+  if (!P(node, "normalize", false)) data.intensity *= EmitterSize(_type, node);
   data.coneAngle = P(node, "shaping:cone:angle", 180.f);
+  // Rect and disk lights emit only from their front (-Z) face.
+  if (_type == HdPrimTypeTokens->rectLight || _type == HdPrimTypeTokens->diskLight)
+    data.coneAngle = std::min(data.coneAngle, 90.f);
   data.coneSoftness = P(node, "shaping:cone:softness", 0.f);
   if (_type == HdPrimTypeTokens->domeLight) {
     const auto asset = P(node, "texture:file", SdfAssetPath());

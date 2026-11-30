@@ -69,6 +69,9 @@ struct FrameRequest {
   // Convert scene distances to the lighting model's meter convention.
   // The native example uses millimeter coordinates; Hydra supplies its own scale.
   float lightDistanceScale = .001f;
+  // SSAO search distance in meters: ambient occlusion,
+  // bent normals and screen-space indirect light come from geometry this close.
+  float ssaoDistance = 1.f;
   // Host-specific filtering is resolved before recording; no geometry changes.
   std::set<std::string> visibleMeshes, visibleCurves;
 };

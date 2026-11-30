@@ -3,8 +3,14 @@
 #include <cmath>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/packing.hpp>
+#ifndef GLM_ENABLE_EXPERIMENTAL
+#define GLM_ENABLE_EXPERIMENTAL
+#endif
+#include <glm/gtx/component_wise.hpp>
 #include <iostream>
 #include <stdexcept>
+#include <tuple>
+#include <vector>
 
 #include "core/Buffer.h"
 #include "core/DynamicRendering.h"
@@ -105,6 +111,10 @@ int main(int argc, char**) {
     });
     result->invalidate();
     return result;
+  };
+  // Direct radiance passes through a half-float target: about 1e-3 relative error.
+  auto halfTolerance = [](glm::vec4 expected) {
+    return 1e-3f * std::max(1.f, glm::compMax(glm::abs(glm::vec3(expected))));
   };
   auto expect = [](glm::vec4 actual, glm::vec4 expected, const char* name,
                    float tolerance = 1e-5f) {
@@ -283,8 +293,11 @@ int main(int argc, char**) {
   }
   std::cout << "PASS: six G-buffer channels, normal reconstruction, velocity and IDs\n";
 
-  glm::vec4 ao(.4f);
+  // SSAO input: a zero bent normal selects the surface normal.
+  glm::vec4 ao(0, 0, 0, .4f);
   auto aoMap = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &ao, 16);
+  glm::vec4 noIndirect(0);
+  auto indirectMap = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &noIndirect, 16);
   std::array<float, 16> shadowDepth;
   for (int i = 0; i < 16; ++i) shadowDepth[i] = i % 4 < 2 ? .75f : .25f;
   auto shadow =
@@ -298,7 +311,9 @@ int main(int argc, char**) {
   whzengine::LightingPass lightingPass;
   lightingPass.initPipeline(*ctx, shaders, lit->vkFormat(), publishedDepth->vkFormat());
   auto lighting = lightingPass.pipeline();
+  auto directLighting = lightingPass.directPipeline();
   auto lightSet = lighting->allocateDescriptorSet();
+  auto radiance = image(whzengine::LightingPass::radianceFormat, 4, 4, nullptr, 0);
   constexpr auto sampled = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
   std::array inputs{outputs[1], outputs[3], outputs[0], cameraDepth,
                     outputs[4], aoMap,      shadow,     outputs[2]};
@@ -309,9 +324,9 @@ int main(int argc, char**) {
                                     i == 6 ? comparison->vkSampler() : nearest->vkSampler(), layout);
   }
   lighting->updateBufferDescriptor(lightSet, 8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, *uniform);
-  // A constant dome image for the background.
+  // A constant dome image for the background and world probe.
   whzengine::EnvironmentPass environmentPass;
-  environmentPass.init(ctx);
+  environmentPass.init(ctx, shaders);
   const glm::vec4 sky(.5f, .25f, 1.f, 1.f);
   whzengine::DecodedImage skyImage;
   skyImage.width = 8;
@@ -322,9 +337,21 @@ int main(int argc, char**) {
   auto environment = environmentPass.create(skyImage);
   std::vector<std::shared_ptr<whzcore::Buffer>> environmentUploads;
   submit([&](VkCommandBuffer cmd) { environmentPass.record(cmd, *environment, environmentUploads); });
-  lighting->updateImageDescriptor(lightSet, 9, sampled, *environment->source,
-                                  environmentPass.latLongSampler());
+  lighting->updateImageDescriptor(lightSet, 9, sampled, *environment->background,
+                                  environmentPass.cubeSampler());
+  lighting->updateImageDescriptor(lightSet, 10, sampled, *indirectMap, nearest->vkSampler());
+  lighting->updateImageDescriptor(lightSet, 11, sampled, *radiance, nearest->vkSampler());
+  lighting->updateImageDescriptor(lightSet, 12, sampled, *environment->probe,
+                                  environmentPass.cubeSampler());
   const std::array lightViews{lit->vkImageView()};
+  const std::array radianceViews{radiance->vkImageView()};
+  // Jimenez multi-bounce visibility, as in lighting.slang.
+  auto multiBounce = [](float visibility, glm::vec3 albedo) {
+    const glm::vec3 a = 2.0404f * albedo - .3324f, b = -4.7951f * albedo + .6417f,
+                    c = 2.7552f * albedo + .6903f;
+    return glm::clamp(glm::max(glm::vec3(visibility), ((visibility * a + b) * visibility + c) * visibility),
+                      0.f, 1.f);
+  };
   auto cpuLight = [&](float visibility = .75f) {
     const glm::vec3 base(texels[0]), emissive(texels[3]);
     glm::vec3 V = glm::normalize(glm::vec3(0, 0, 2) - position);
@@ -347,13 +374,22 @@ int main(int argc, char**) {
                        glm::vec3(light.color) * (diffuse + specular);
     // At this pixel the 4x4 PCF's horizontal bilinear comparisons are
     // 0.25, 0.75, 1, 1, repeated across four rows: fractional visibility 0.75.
-    return glm::vec4((direct * visibility + glm::vec3(frame.ambientCount) * base + emissive) * .4f,
+    // Horizon visibility (0.4) occludes only the ambient fill.
+    return glm::vec4(direct * visibility + emissive +
+                         glm::vec3(frame.ambientCount) * base * multiBounce(ao.w, base),
                      1);
   };
   auto drawLighting = [&] {
     uniform->copyDataToBuffer(&frame, sizeof(frame));
     uniform->upload();
     submit([&](VkCommandBuffer cmd) {
+      transition(cmd, *radiance, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+      DynamicRendering::beginRenderingCmd(ctx->vk(), cmd, {4, 4}, radianceViews, VK_NULL_HANDLE);
+      directLighting->bind(cmd);
+      directLighting->bindDescriptorSets(cmd, std::span(&lightSet, 1));
+      ctx->vk().vkCmdDraw(cmd, 4, 1, 0, 0);
+      ctx->vk().vkCmdEndRendering(cmd);
+      transition(cmd, *radiance, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
       transition(cmd, *lit, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
       transition(cmd, *publishedDepth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
       DynamicRendering::beginRenderingCmd(ctx->vk(), cmd, {4, 4}, lightViews,
@@ -384,7 +420,7 @@ int main(int argc, char**) {
     }
     auto result = drawLighting();
     expect(static_cast<const glm::vec4*>(result->map())[pixel], cpuLight(),
-           "Reference spotlight/PCF/AO", 3e-5f);
+           "Reference spotlight/PCF/AO", halfTolerance(cpuLight()));
   }
   auto depthResult = read(*publishedDepth, sizeof(reversedDepth));
   if (static_cast<const float*>(depthResult->map())[pixel] != .25f)
@@ -398,73 +434,156 @@ int main(int argc, char**) {
                "ambient/emissive/AO and fractional PCF\n";
 
   {
-    // A constant dome has no suns; its radiance becomes the ambient fill.
+    using whzengine::EnvironmentPass;
+    // A constant dome has no suns; all of it lights through the world probe.
     const auto& uniformDome = environment->lighting;
     if (!uniformDome.suns.empty())
       throw std::runtime_error("Uniform dome produced suns");
-    expect(glm::vec4(uniformDome.ambient, 1), glm::vec4(glm::vec3(sky), 1), "Dome ambient",
-           1e-4f);
+    for (glm::vec3 n : {glm::vec3(0, 1, 0), glm::vec3(0, 0, -1), glm::normalize(glm::vec3(1, -1, 1))})
+      expect(glm::vec4(EnvironmentPass::Irradiance(uniformDome, n), 1),
+             glm::vec4(glm::vec3(sky) * glm::pi<float>(), 1), "Uniform dome irradiance", .05f);
 
-    // Bright spots become suns, brightest first, carrying their integrated
-    // radiance. The remaining image becomes the ambient fill.
+    // Bright spots become suns, brightest first. Like EEVEE's sun threshold,
+    // each sun takes the radiance above the threshold; its texels keep the rest.
     constexpr int width = 256, height = 128;
     std::vector<float> spots(size_t(width) * height * 4, 0.f);
     for (size_t i = 0; i < spots.size(); i += 4)
       spots[i] = spots[i + 1] = spots[i + 2] = .1f;
+    auto rowSolidAngle = [&](int y) {
+      return 2 * glm::pi<double>() / width *
+             (std::cos(glm::pi<double>() * y / height) -
+              std::cos(glm::pi<double>() * (y + 1) / height));
+    };
     auto paint = [&](int x0, int y0, int size, float value) {
       double solidAngle = 0;
       for (int y = y0; y < y0 + size; ++y)
         for (int x = x0; x < x0 + size; ++x) {
           float* p = &spots[(size_t(y) * width + x) * 4];
           p[0] = p[1] = p[2] = value;
-          solidAngle += 2 * glm::pi<double>() / width *
-                        (std::cos(glm::pi<double>() * y / height) -
-                         std::cos(glm::pi<double>() * (y + 1) / height));
+          solidAngle += rowSolidAngle(y);
         }
-      return float(solidAngle * value);
+      return std::pair{float(solidAngle), value};
     };
     // The image center faces +Z, u = 0.25 faces +X and v = 0.25 is 45 degrees up.
-    const float strong = paint(127, 31, 2, 5000.f), weak = paint(63, 63, 2, 400.f);
+    const auto strong = paint(127, 31, 2, 5000.f), weak = paint(63, 63, 2, 400.f);
     // Too dim relative to the image mean to become a sun.
     paint(10, 100, 2, .5f);
-    const auto extracted = whzengine::EnvironmentPass::Extract(spots, width, height);
+    double total = 0;
+    for (int y = 0; y < height; ++y)
+      for (int x = 0; x < width; ++x) total += spots[(size_t(y) * width + x) * 4] * rowSolidAngle(y);
+    const auto extracted = EnvironmentPass::Extract(spots, width, height);
     if (extracted.suns.size() != 2) throw std::runtime_error("Expected two dome suns");
     const glm::vec3 up45(0, std::sqrt(.5f), std::sqrt(.5f));
     if (glm::dot(extracted.suns[0].direction, up45) < .999f ||
         glm::dot(extracted.suns[1].direction, glm::vec3(1, 0, 0)) < .999f)
       throw std::runtime_error("Dome suns point in the wrong directions");
-    expect(glm::vec4(extracted.suns[0].irradiance, 1), glm::vec4(glm::vec3(strong), 1),
-           "Strong dome sun", 1e-3f * strong);
-    expect(glm::vec4(extracted.suns[1].irradiance, 1), glm::vec4(glm::vec3(weak), 1),
-           "Weak dome sun", 1e-3f * weak);
-    if (extracted.ambient.r <= .09f || extracted.ambient.r >= .12f)
-      throw std::runtime_error("Dome ambient excludes the suns incorrectly");
+    for (auto [sun, spot, name] : {std::tuple{extracted.suns[0], strong, "Strong dome sun"},
+                                   std::tuple{extracted.suns[1], weak, "Weak dome sun"}}) {
+      const float expected = (spot.second - extracted.threshold) * spot.first;
+      expect(glm::vec4(sun.irradiance, 1), glm::vec4(glm::vec3(expected), 1), name,
+             1e-3f * expected);
+    }
+    // Suns and residual together keep the image's energy: the residual's
+    // band-zero irradiance is pi * 0.282095 times its integrated radiance.
+    const float residual = extracted.irradiance[0].r / (glm::pi<float>() * .282095f);
+    const float suns = extracted.suns[0].irradiance.r + extracted.suns[1].irradiance.r;
+    if (std::abs(residual + suns - float(total)) > 1e-3f * float(total))
+      throw std::runtime_error("Dome sun extraction does not conserve energy");
+
+    // A speck above the threshold that would barely light the scene stays in the world.
+    {
+      std::vector<float> overcast(size_t(width) * height * 4, .1f);
+      overcast[(size_t(64) * width + 100) * 4] = 2.f;
+      if (!EnvironmentPass::Extract(overcast, width, height).suns.empty())
+        throw std::runtime_error("A negligible bright speck became a dome sun");
+    }
 
     // At most five suns are extracted.
     for (int k = 0; k < 7; ++k) paint(8 + k * 32, 60, 2, 1000.f + k);
-    if (whzengine::EnvironmentPass::Extract(spots, width, height).suns.size() !=
-        whzengine::EnvironmentPass::maxSuns)
+    if (EnvironmentPass::Extract(spots, width, height).suns.size() != EnvironmentPass::maxSuns)
       throw std::runtime_error("Dome sun count is not capped");
 
+    // World lighting of the uniform dome: diffuse irradiance from spherical
+    // harmonics and specular from the prefiltered probe, both occluded by the
+    // SSAO, plus its indirect light. Scene lights are off.
     lighting->updateImageDescriptor(lightSet, 1, sampled, *outputs[3], nearest->vkSampler());
+    glm::vec4 bounce(.05f, .1f, .2f, 0);
+    auto bounceMap = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &bounce, 16);
+    lighting->updateImageDescriptor(lightSet, 10, sampled, *bounceMap, nearest->vkSampler());
     frame = referenceFrame;
     frame.settings.y = 0.f;
     frame.ambientCount = {0, 0, 0, 0};
-    frame.dome = {2, 2, 2, 0};
-    frame.domeRotation = glm::rotate(glm::mat4(1), .7f, glm::vec3(0, 1, 0));
+    frame.dome.scaleMips = {2, 2, 2, EnvironmentPass::probeMips};
+    frame.dome.rotation = glm::rotate(glm::mat4(1), .7f, glm::vec3(0, 1, 0));
+    for (int k = 0; k < 9; ++k) frame.dome.irradiance[k] = glm::vec4(uniformDome.irradiance[k], 0);
+    const glm::vec3 base(texels[0]), emissive(texels[3]);
+    const float metallic = .24f, roughness = .35f;
+    const glm::vec3 V = glm::normalize(glm::vec3(0, 0, 2) - position);
+    const float NdotV = std::max(glm::dot(normal, V), 0.f);
+    const glm::vec3 F0 = glm::mix(glm::vec3(.04f), base, metallic);
+    const glm::vec3 F =
+        F0 + (glm::max(glm::vec3(1 - roughness), F0) - F0) * std::pow(1 - NdotV, 5.f);
     const glm::vec3 radiance = glm::vec3(sky) * 2.f;
+    const glm::vec3 world =
+        2.f * EnvironmentPass::Irradiance(uniformDome, glm::mat3(frame.dome.rotation) * normal) /
+        glm::pi<float>();
+    const glm::vec4 r = roughness * glm::vec4(-1, -.0275f, -.572f, .022f) +
+                        glm::vec4(1, .0425f, 1.04f, -.04f);
+    const float a004 = std::min(r.x * r.x, std::exp2(-9.28f * NdotV)) * r.x + r.y;
+    const glm::vec2 ab = glm::vec2(-1.04f, 1.04f) * a004 + glm::vec2(r.z, r.w);
+    const float specularOcclusion = std::clamp(
+        std::pow(NdotV + ao.w, std::exp2(-16 * roughness - 1)) - 1 + ao.w, 0.f, 1.f);
+    const glm::vec3 dome =
+        (1.f - F) * (1 - metallic) * base * (world * multiBounce(ao.w, base) + glm::vec3(bounce)) +
+        radiance * (F0 * ab.x + ab.y) * specularOcclusion;
+    auto result = drawLighting();
+    expect(static_cast<const glm::vec4*>(result->map())[pixel], glm::vec4(dome + emissive, 1),
+           "Dome world lighting", 2e-3f);
+    lighting->updateImageDescriptor(lightSet, 10, sampled, *indirectMap, nearest->vkSampler());
 
     // Background pixels show the dome image along the view ray.
-    frame.display.x = 1;
+    frame.dome.flags.x = 1;
     glm::vec4 noSurface(0);
     auto emptyPosition = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &noSurface, 16);
     lighting->updateImageDescriptor(lightSet, 4, sampled, *emptyPosition, nearest->vkSampler());
     auto background = drawLighting();
     expect(static_cast<const glm::vec4*>(background->map())[pixel], glm::vec4(radiance, 1),
            "Dome background", 1e-3f);
+
+    // Minified background detail filters to its mean instead of aliasing: one
+    // bright column in eight (mean 1), seen through a 120-degree view where a
+    // pixel spans about 30 degrees. A full-resolution lookup returns 0 or 8.
+    whzengine::DecodedImage dots;
+    dots.width = 1024;
+    dots.height = 512;
+    dots.floatingPoint = true;
+    for (int y = 0; y < dots.height; ++y)
+      for (int x = 0; x < dots.width; ++x) {
+        const float value = x % 8 == 0 ? 8.f : 0.f;
+        dots.floats.insert(dots.floats.end(), {value, value, value, 1.f});
+      }
+    auto dotted = environmentPass.create(dots);
+    submit([&](VkCommandBuffer cmd) { environmentPass.record(cmd, *dotted, environmentUploads); });
+    if (dotted->background->vkExtents().width != 256 ||
+        dotted->background->numMipLevels() != 9) {
+      std::cerr << "Dome background cube should be a quarter of the image width with "
+                   "a full mip chain\n";
+      return 1;
+    }
+    lighting->updateImageDescriptor(lightSet, 9, sampled, *dotted->background,
+                                    environmentPass.cubeSampler());
+    frame.inverseViewRotationProjection =
+        glm::inverse(glm::perspective(glm::radians(120.f), 1.f, .1f, 100.f));
+    auto minified = drawLighting();
+    const auto* minifiedPixels = static_cast<const glm::vec4*>(minified->map());
+    for (int i = 0; i < 16; ++i)
+      expect(minifiedPixels[i], glm::vec4(glm::vec3(frame.dome.scaleMips), 1),
+             "Minified dome background", .15f * frame.dome.scaleMips.x);
+    lighting->updateImageDescriptor(lightSet, 9, sampled, *environment->background,
+                                    environmentPass.cubeSampler());
     lighting->updateImageDescriptor(lightSet, 4, sampled, *outputs[4], nearest->vkSampler());
   }
-  std::cout << "PASS: dome sun extraction, ambient fill and background\n";
+  std::cout << "PASS: dome sun extraction, energy split, world probe lighting and background\n";
   // The receiver passes through the reference pixel with a light-space slope
   // in both UV axes. Its own depth texels should leave it fully lit.
   frame = referenceFrame;
@@ -490,10 +609,10 @@ int main(int argc, char**) {
                                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
     auto result = drawLighting();
     expect(static_cast<const glm::vec4*>(result->map())[pixel], cpuLight(blocked ? .75f : 1.f),
-           "Sloped shadow receiver", 3e-5f);
+           "Sloped shadow receiver", halfTolerance(cpuLight(blocked ? .75f : 1.f)));
   }
-  // An unobstructed plane and zero-position background must both have neutral
-  // AO. The previous test incorrectly accepted a completely black flat plane.
+  // SSAO. An unobstructed plane and zero-position background must have
+  // full visibility, the surface normal as bent normal and no indirect light.
   frame.view =
       glm::lookAtRH(glm::vec3(0, 0, 2), glm::vec3(0, 0, .5f), glm::vec3(0, 1, 0));
   uniform->copyDataToBuffer(&frame, sizeof(frame));
@@ -501,61 +620,78 @@ int main(int argc, char**) {
   glm::vec4 flatNormal(0, 0, 1, 1), background(0);
   auto normals = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &flatNormal, 16);
   auto empty = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &background, 16);
-  auto aoOutput =
-      ctx->createTexture(VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, 0,
-                         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-                         {4, 4, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  auto dark = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &background, 16);
+  auto scanTarget = [&](uint32_t size) {
+    return ctx->createTexture(VK_IMAGE_TYPE_2D, VK_FORMAT_R16G16B16A16_SFLOAT, 0,
+                              VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                              {size, size, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  };
   whzengine::SSAOPass ssaoPass;
   ssaoPass.initPipeline(*ctx, shaders);
-  auto ssao = ssaoPass.pipeline();
-  auto aoSet = ssao->allocateDescriptorSet();
-  ssao->updateImageDescriptor(aoSet, 1, sampled, *normals, nearest->vkSampler());
-  ssao->updateImageDescriptor(aoSet, 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, *aoOutput,
-                              VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);
-  ssao->updateImageDescriptor(aoSet, 3, sampled, *outputs[3], nearest->vkSampler());
-  ssao->updateBufferDescriptor(aoSet, 4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, *uniform);
-  for (uint32_t scenario = 0; scenario < 6; ++scenario) {
-    ssao->updateImageDescriptor(aoSet, 0, sampled, scenario < 3 ? *outputs[4] : *empty,
-                                nearest->vkSampler());
-    struct AO {
-      glm::mat4 projection = whzengine::OrthographicProjection(-1, 1, -1, 1, .1, 10);
-      glm::uvec2 resolution{4, 4};
-      uint32_t frame, pad = 0;
-    } constants;
-    constants.frame = scenario;
-    auto result = ctx->createReadbackBuffer(64, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+  auto scan = ssaoPass.pipeline();
+  auto scanSet = scan->allocateDescriptorSet();
+  scan->updateImageDescriptor(scanSet, 1, sampled, *normals, nearest->vkSampler());
+  scan->updateImageDescriptor(scanSet, 3, sampled, *outputs[3], nearest->vkSampler());
+  scan->updateBufferDescriptor(scanSet, 4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, *uniform);
+  scan->updateImageDescriptor(scanSet, 5, sampled, *dark, nearest->vkSampler());
+  struct SSAOConstants {
+    glm::mat4 projection = whzengine::OrthographicProjection(-1, 1, -1, 1, .1, 10);
+    glm::uvec2 resolution{4, 4};
+    uint32_t frame = 0;
+    float radius = .5f;
+  };
+  static_assert(sizeof(SSAOConstants) == whzengine::SSAOPass::constantsSize);
+  // Dispatch, then read back {bent normal, visibility} and indirect light.
+  auto runScan = [&](const SSAOConstants& constants) {
+    const uint32_t size = constants.resolution.x;
+    std::array targets{scanTarget(size), scanTarget(size)};
+    scan->updateImageDescriptor(scanSet, 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, *targets[0],
+                                VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);
+    scan->updateImageDescriptor(scanSet, 6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, *targets[1],
+                                VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);
+    std::array<std::shared_ptr<whzcore::Buffer>, 2> readback;
+    for (auto& buffer : readback)
+      buffer = ctx->createReadbackBuffer(size * size * 8, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     submit([&](VkCommandBuffer cmd) {
-      transition(cmd, *aoOutput, VK_IMAGE_LAYOUT_GENERAL);
-      ssao->bind(cmd);
-      ssao->bindDescriptorSets(cmd, std::span(&aoSet, 1));
-      ssao->updatePushConstants(cmd, VK_SHADER_STAGE_COMPUTE_BIT, sizeof(constants), &constants);
-      ctx->vk().vkCmdDispatch(cmd, 1, 1, 1);
-      transition(cmd, *aoOutput, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-      VkBufferImageCopy copy{};
-      copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-      copy.imageExtent = {4, 4, 1};
-      ctx->vk().vkCmdCopyImageToBuffer(cmd, aoOutput->vkImage(),
-                                       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                       result->vkBuffer(), 1, &copy);
+      for (auto& target : targets) transition(cmd, *target, VK_IMAGE_LAYOUT_GENERAL);
+      scan->bind(cmd);
+      scan->bindDescriptorSets(cmd, std::span(&scanSet, 1));
+      scan->updatePushConstants(cmd, VK_SHADER_STAGE_COMPUTE_BIT, sizeof(constants), &constants);
+      ctx->vk().vkCmdDispatch(cmd, (size + 15) / 16, (size + 15) / 16, 1);
+      for (int i = 0; i < 2; ++i) {
+        transition(cmd, *targets[i], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        VkBufferImageCopy copy{};
+        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.imageExtent = {size, size, 1};
+        ctx->vk().vkCmdCopyImageToBuffer(cmd, targets[i]->vkImage(),
+                                         VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                         readback[i]->vkBuffer(), 1, &copy);
+      }
     });
-    result->invalidate();
-    auto bytes = static_cast<const unsigned char*>(result->map()) + pixel * 4;
-    for (int c = 0; c < 4; ++c)
-      if (bytes[c] != 255)
-        throw std::runtime_error("SSAO differs from flat-plane/background reference");
+    std::array<std::vector<glm::vec4>, 2> values;
+    for (int i = 0; i < 2; ++i) {
+      readback[i]->invalidate();
+      const auto* halves = static_cast<const glm::uint64*>(readback[i]->map());
+      for (uint32_t p = 0; p < size * size; ++p) values[i].push_back(glm::unpackHalf4x16(halves[p]));
+    }
+    return values;
+  };
+  for (uint32_t scenario = 0; scenario < 6; ++scenario) {
+    scan->updateImageDescriptor(scanSet, 0, sampled, scenario < 3 ? *outputs[4] : *empty,
+                                nearest->vkSampler());
+    SSAOConstants constants;
+    constants.frame = scenario;
+    const auto [horizon, indirect] = runScan(constants);
+    const glm::vec4 expected = scenario < 3 ? glm::vec4(0, 0, 1, 1) : glm::vec4(0, 0, 0, 1);
+    expect(horizon[pixel], expected, "SSAO flat plane/background", 2e-3f);
+    expect(indirect[pixel], glm::vec4(0), "SSAO flat plane/background indirect");
   }
-  std::cout << "PASS: 16-sample SSAO flat-plane and neutral background fixtures\n";
-  // A raised half-plane must occlude the adjacent receiver, and the result
-  // must survive a common world translation/rotation of geometry and camera.
-  // This exercises view transforms, normal transforms, projection order/Y and
-  // the depth comparison instead of merely accepting a constant neutral image.
-  auto largeAO =
-      ctx->createTexture(VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, 0,
-                         VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-                         {32, 32, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-  ssao->updateImageDescriptor(aoSet, 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, *largeAO,
-                              VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);
-  std::vector<unsigned char> baseline;
+  std::cout << "PASS: SSAO flat-plane and neutral background fixtures\n";
+  // A raised half-plane must occlude the adjacent receiver, bend its normal
+  // away and survive a common world translation/rotation of geometry and
+  // camera. This exercises view transforms, normal transforms, projection
+  // order/Y and the horizon angles instead of merely accepting a neutral image.
+  std::vector<glm::vec4> baseline;
   for (int testCase = 0; testCase < 8; ++testCase) {
     const int scenario = testCase % 3;
     const bool perspective = testCase >= 3;
@@ -590,54 +726,67 @@ int main(int argc, char**) {
     frame.view = glm::translate(glm::mat4(1), glm::vec3(0, 0, -2)) * glm::inverse(world);
     uniform->copyDataToBuffer(&frame, sizeof(frame));
     uniform->upload();
-    ssao->updateImageDescriptor(aoSet, 0, sampled, *positionsMap, nearest->vkSampler());
-    ssao->updateImageDescriptor(aoSet, 1, sampled, *normalsMap, nearest->vkSampler());
-    ssao->updateImageDescriptor(aoSet, 3, sampled, *specularMap, nearest->vkSampler());
-    struct AO {
-      glm::mat4 projection = whzengine::OrthographicProjection(-1, 1, -1, 1, .1, 10);
-      glm::uvec2 resolution{32, 32};
-      uint32_t frame = 0, pad = 0;
-    } constants;
+    scan->updateImageDescriptor(scanSet, 0, sampled, *positionsMap, nearest->vkSampler());
+    scan->updateImageDescriptor(scanSet, 1, sampled, *normalsMap, nearest->vkSampler());
+    scan->updateImageDescriptor(scanSet, 3, sampled, *specularMap, nearest->vkSampler());
+    SSAOConstants constants;
+    constants.resolution = {32, 32};
     if (perspective)
       constants.projection = whzengine::PerspectiveProjection(glm::radians(60.0), 1, .1, 4000);
-    auto result =
-        ctx->createReadbackBuffer(32 * 32 * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
-    submit([&](VkCommandBuffer cmd) {
-      transition(cmd, *largeAO, VK_IMAGE_LAYOUT_GENERAL);
-      ssao->bind(cmd);
-      ssao->bindDescriptorSets(cmd, std::span(&aoSet, 1));
-      ssao->updatePushConstants(cmd, VK_SHADER_STAGE_COMPUTE_BIT, sizeof(constants), &constants);
-      ctx->vk().vkCmdDispatch(cmd, 2, 2, 1);
-      transition(cmd, *largeAO, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-      VkBufferImageCopy copy{};
-      copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-      copy.imageExtent = {32, 32, 1};
-      ctx->vk().vkCmdCopyImageToBuffer(cmd, largeAO->vkImage(),
-                                       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                                       result->vkBuffer(), 1, &copy);
-    });
-    result->invalidate();
-    auto actual = static_cast<const unsigned char*>(result->map());
+    const auto [horizon, indirect] = runScan(constants);
+    auto at = [](const std::vector<glm::vec4>& values, int x, int y) {
+      return values[y * 32 + x];
+    };
     if (slopedPlane) {
-      for (size_t i = 0; i < 32 * 32 * 4; ++i)
-        if (actual[i] != 255) throw std::runtime_error("SSAO darkened an isolated sloped plane");
+      for (const auto& h : horizon)
+        if (h.w < .999f) throw std::runtime_error("SSAO darkened an isolated sloped plane");
     } else if (scenario == 0) {
-      baseline.assign(actual, actual + 32 * 32 * 4);
+      baseline = horizon;
       int occluded = 0;
       for (int y = 16; y < 21; ++y)
-        for (int x = 8; x < 24; ++x) occluded += actual[(y * 32 + x) * 4] < 250;
-      if (occluded < 5 || actual[(30 * 32 + 16) * 4] != 255)
+        for (int x = 8; x < 24; ++x) occluded += at(horizon, x, y).w < .98f;
+      if (occluded < 5 || at(horizon, 16, 30).w < .999f)
         throw std::runtime_error(
             "SSAO missed contact occlusion or darkened the distant plane");
+      // The raised half lies toward +Y, so the receiver's bent normal leans to -Y.
+      if (at(horizon, 16, 17).y > -.05f || at(horizon, 16, 30).y < -.01f)
+        throw std::runtime_error("SSAO bent normal ignores the occluder");
+      for (const auto& value : indirect)
+        if (glm::length(value) > 0) throw std::runtime_error("Dark occluders produced indirect light");
+      if (!perspective) {
+        // The raised half emits (1, 0.5, 0.25) toward the receiver; its light
+        // reaches the contact region only.
+        std::vector<glm::vec4> emitted(32 * 32), facing(32 * 32);
+        for (int i = 0; i < 32 * 32; ++i) {
+          const bool raised = i / 32 < 16;
+          emitted[i] = raised ? glm::vec4(1, .5f, .25f, 1) : glm::vec4(0);
+          facing[i] = raised ? glm::vec4(0, -1, 0, 1) : glm::vec4(0, 0, 1, 1);
+        }
+        auto emittedMap = image(VK_FORMAT_R32G32B32A32_SFLOAT, 32, 32, emitted.data(),
+                                emitted.size() * sizeof(glm::vec4));
+        auto facingMap = image(VK_FORMAT_R32G32B32A32_SFLOAT, 32, 32, facing.data(),
+                               facing.size() * sizeof(glm::vec4));
+        scan->updateImageDescriptor(scanSet, 1, sampled, *facingMap, nearest->vkSampler());
+        scan->updateImageDescriptor(scanSet, 5, sampled, *emittedMap, nearest->vkSampler());
+        const auto [_, lit] = runScan(constants);
+        const glm::vec4 contact = at(lit, 16, 17);
+        if (contact.r < .01f || std::abs(contact.g / contact.r - .5f) > .01f ||
+            std::abs(contact.b / contact.r - .25f) > .01f ||
+            contact.r > 1 - at(horizon, 16, 17).w + 1e-3f)
+          throw std::runtime_error("SSAO indirect light is missing or unbounded");
+        if (glm::length(at(lit, 16, 30)) > 0 || glm::length(at(lit, 16, 5)) > 0)
+          throw std::runtime_error("SSAO indirect light reached unoccluded pixels");
+        scan->updateImageDescriptor(scanSet, 5, sampled, *dark, nearest->vkSampler());
+      }
     } else {
       for (size_t i = 0; i < baseline.size(); ++i)
-        if (std::abs(int(actual[i]) - int(baseline[i])) > 2)
+        if (std::abs(horizon[i].w - baseline[i].w) > .01f)
           throw std::runtime_error("SSAO changed under a common scene/camera transform");
     }
   }
-  std::cout << "PASS: perspective/orthographic SSAO contact occlusion and scene/camera "
-               "transform invariance\n";
-  ssao->freeDescriptorSet(aoSet);
+  std::cout << "PASS: perspective/orthographic SSAO contact occlusion, bent normals, "
+               "indirect light and scene/camera transform invariance\n";
+  scan->freeDescriptorSet(scanSet);
 
   for (auto& v : vertices) v.material = -1;
   vertex->copyDataToBuffer(vertices.data(), sizeof(vertices));

@@ -41,9 +41,7 @@ PXR_NAMESPACE_OPEN_SCOPE
 // OpenUSD 26.08 omits HD_API on HdRenderer, so its out-of-line methods
 // are unavailable from the Windows DLL. Supply the base stubs locally.
 HdRenderer::~HdRenderer() = default;
-HdLegacyRenderControlInterface* HdRenderer::GetLegacyRenderControl() {
-  return nullptr;
-}
+HdLegacyRenderControlInterface* HdRenderer::GetLegacyRenderControl() { return nullptr; }
 #endif
 
 namespace {
@@ -109,10 +107,11 @@ glm::mat4 _Projection(const HdWolfiCameraData& camera, double aspect) {
   const HdWolfiCameraData defaults;
   const auto nearClip = camera.clippingRange.x;
   const auto farClip = camera.clippingRange.y;
-  const double nearPlane = std::isfinite(nearClip) && nearClip > 0
-                               ? nearClip : defaults.clippingRange.x;
+  const double nearPlane =
+      std::isfinite(nearClip) && nearClip > 0 ? nearClip : defaults.clippingRange.x;
   const double farPlane = std::isfinite(farClip) && farClip > nearPlane
-                              ? farClip : std::max<double>(defaults.clippingRange.y, 2 * nearPlane);
+                              ? farClip
+                              : std::max<double>(defaults.clippingRange.y, 2 * nearPlane);
   if (camera.projection == HdCameraSchemaTokens->orthographic) {
     const double halfHeight = std::max(camera.verticalAperture * 0.5, 0.001);
     const double halfWidth = std::max(camera.horizontalAperture * 0.5, 0.001);
@@ -123,7 +122,7 @@ glm::mat4 _Projection(const HdWolfiCameraData& camera, double aspect) {
   const double focalLength = std::max<double>(camera.focalLength, 0.001);
   const double fov = 2.0 * std::atan(aperture * 0.5 / focalLength);
   return whzengine::PerspectiveProjection(fov, std::max(aspect, 0.001), nearPlane,
-                                           farPlane);
+                                          farPlane);
 }
 
 bool _InCollection(const SdfPath& path, const HdRprimCollection& collection) {
@@ -261,7 +260,7 @@ void HdWolfiRenderer::_Execute(const SdfPathVector& taskPaths) {
     }
   } frame(_hgi && (_hgi->GetAPIName() != HgiTokens->OpenGL || hasGL) ? _hgi : nullptr);
   // The color-correction task follows the render task, so resolve it first.
-  // WOLFI applies the requested display encoding in its lighting pass.
+  // WOLFI applies the requested display encoding in its final display pass.
   _encodeSRGB = false;
   for (const SdfPath& path : taskPaths) {
     const auto task =
@@ -269,7 +268,8 @@ void HdWolfiRenderer::_Execute(const SdfPathVector& taskPaths) {
     const auto source = task ? task.GetParameters() : nullptr;
     const VtValue value = source ? source->GetValue(0.0f) : VtValue();
     if (!value.IsHolding<HdxColorCorrectionTaskParams>()) continue;
-    const TfToken& mode = value.UncheckedGet<HdxColorCorrectionTaskParams>().colorCorrectionMode;
+    const TfToken& mode =
+        value.UncheckedGet<HdxColorCorrectionTaskParams>().colorCorrectionMode;
     _encodeSRGB = mode == HdxColorCorrectionTokens->sRGB ||
                   mode == HdxColorCorrectionTokens->openColorIO;
     if (mode == HdxColorCorrectionTokens->openColorIO &&
@@ -548,6 +548,13 @@ void HdWolfiRenderer::_Render(const HdxRenderTaskParams& params,
                                      ? float(units.UncheckedGet<double>())
                                  : units.IsHolding<float>() ? units.UncheckedGet<float>()
                                                             : 1.f;
+    const auto distance = settingValue("wolfi:ssaoDistance");
+    const float scanDistance =
+        distance.IsHolding<double>()  ? float(distance.UncheckedGet<double>())
+        : distance.IsHolding<float>() ? distance.UncheckedGet<float>()
+                                      : request.ssaoDistance;
+    if (std::isfinite(scanDistance) && scanDistance > 0)
+      request.ssaoDistance = scanDistance;
     VtValue primary;
     if (auto it = _settings.find(TfToken("wolfi:primaryLight")); it != _settings.end())
       primary = it->second;
@@ -711,7 +718,10 @@ HdRenderSettingDescriptorList
 HdWolfiRenderer::LegacyRenderControl::GetRenderSettingDescriptors() const {
   return {
       {"GPU culling", TfToken("wolfi:enableCulling"), VtValue(true)},
-      {"Screen-space ambient occlusion", TfToken("wolfi:enableSSAO"), VtValue(true)},
+      {"Screen-space ambient occlusion and indirect light", TfToken("wolfi:enableSSAO"),
+       VtValue(true)},
+      {"Screen-space ambient occlusion distance (meters)", TfToken("wolfi:ssaoDistance"),
+       VtValue(1.f)},
       {"Shadows", TfToken("wolfi:enableShadows"), VtValue(true)},
       {"Automatic camera light", TfToken("wolfi:enableCameraLight"), VtValue(true)},
       {"Dome light background", TfToken("wolfi:domeBackground"), VtValue(true)},
@@ -724,9 +734,9 @@ VtValue HdWolfiRenderer::LegacyRenderControl::GetRenderSetting(
   const auto it = _renderer->_settings.find(name);
   if (it != _renderer->_settings.end()) return it->second;
   if (name == TfToken("wolfi:primaryLight")) return VtValue(std::string());
-  if (name == TfToken("wolfi:metersPerUnit")) return VtValue(1.f);
-  if (name == TfToken("wolfi:enableCulling") ||
-      name == TfToken("wolfi:enableSSAO") ||
+  if (name == TfToken("wolfi:metersPerUnit") || name == TfToken("wolfi:ssaoDistance"))
+    return VtValue(1.f);
+  if (name == TfToken("wolfi:enableCulling") || name == TfToken("wolfi:enableSSAO") ||
       name == TfToken("wolfi:enableShadows") ||
       name == TfToken("wolfi:enableCameraLight") ||
       name == TfToken("wolfi:domeBackground"))

@@ -392,9 +392,13 @@ void HdWolfiMesh::_Sync(const HdsiPrimManagingSceneIndexObserver* observer,
         const auto interp = _GetValue(pv.GetInterpolation(), TfToken("vertex"));
         auto& result = geometry->cornerUvs[name];
         result.reserve(corners.size());
+        // USD's st origin is the image's lower left; the engine samples images
+        // stored top row first (v = 0 at the top), like glTF. Flipping v here
+        // keeps dome images and the engine's normal-map convention unchanged.
         for (const auto& c : corners) {
           const size_t j = index(interp, c);
-          result.push_back(j < uv.size() ? glm::vec2(uv[j][0], uv[j][1]) : glm::vec2(0));
+          result.push_back(j < uv.size() ? glm::vec2(uv[j][0], 1.f - uv[j][1])
+                                         : glm::vec2(0, 1));
         }
       }
     for (const auto& p : geometry->points) geometry->localCenter += p;

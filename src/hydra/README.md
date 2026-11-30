@@ -105,8 +105,8 @@ rejected wait or signal retires the affected allocations and selects staging for
 that output on the next render. A shared GLX cleanup context lets WOLFI delete
 interop objects after the viewport context has been replaced or destroyed.
 
-A color-correction task in `sRGB` mode (usdview's default) makes the lighting
-pass sRGB-encode its linear output, so the viewport matches Storm and dome
+A color-correction task in `sRGB` mode (usdview's default) makes the engine's
+final display pass sRGB-encode its linear output, so the viewport matches Storm and dome
 images look like their source files; `disabled` keeps linear output and
 `openColorIO` is approximated by sRGB with a warning. Bounding-box overlays,
 selection postprocessing and non-color AOV visualization are not implemented by
@@ -205,18 +205,24 @@ representable inputs to the reference mesh shaders:
   and samplers are cached by asset path/color-space/wrap configuration.
 - Up to 16 visible scene lights with color, intensity, exposure, transform,
   color temperature and independent shadows. Sphere, rect and disk lights use
-  point-light shading unless they have a shaping cone. Dome lights read
+  point-light shading unless they have a shaping cone; rect and disk lights emit
+  only into their front (-Z) hemisphere. As in Storm, lights without `normalize`
+  scale their intensity by the emitter's facing area (`radius`, `width`/`height`)
+  and distant lights by the solid angle of `angle`. Unauthored inputs use the
+  UsdLux fallbacks, including the distant light's sun-like intensity of 50000. Dome lights read
   `texture:file` (latlong or automatic `texture:format`; other formats warn and
-  fall back to a uniform dome). Up to five of the image's brightest spots
-  become shadowed directional suns, the rest a uniform ambient fill, and the
-  image shows as the background.
+  fall back to a uniform dome). Like EEVEE's world lighting, the radiance
+  above a threshold in up to five of the image's brightest spots becomes
+  shadowed directional suns; the rest lights through spherical harmonics and
+  a prefiltered reflection probe, occluded by SSAO. The image
+  shows as the background.
   Untextured meshes use gray (0.5).
 - Geometry, depth, IDs and shadow maps remain opaque. CPU picking is geometric.
 
 This is a Preview Surface subset, not a general shader compiler. MaterialX,
 shader interface indirection, specular-workflow/clearcoat/IOR/displacement inputs,
 UV transform graphs, UDIMs, mip generation, filtered transparent compositing,
-light linking, area integration/normalization, dome `poleAxis`, mirrored-ball
+light linking, area integration, dome `poleAxis`, mirrored-ball
 or cube-map dome formats and multiple simultaneous domes are not implemented. SSAO and scene-light shadows are enabled by default.
 Unsupported surface/node
 connections produce diagnostics. Camera/color-exposure and display transforms
@@ -374,7 +380,8 @@ Settings are exposed through the existing renderer settings interface:
 | Setting | Default | Behavior |
 | --- | --- | --- |
 | `wolfi:enableCulling` | true | GPU frustum culling compacts visible draws per batch |
-| `wolfi:enableSSAO` | true | Engine screen-space ambient occlusion |
+| `wolfi:enableSSAO` | true | Engine SSAO (horizon scan): ambient occlusion, bent normals and one bounce of screen-space indirect light |
+| `wolfi:ssaoDistance` | 1.0 | SSAO search distance in meters |
 | `wolfi:enableShadows` | true | Shadow maps for every selected scene light |
 | `wolfi:enableCameraLight` | true | Automatic camera spotlight when there are no visible scene lights |
 | `wolfi:domeBackground` | true | Show the active dome light's image behind geometry |

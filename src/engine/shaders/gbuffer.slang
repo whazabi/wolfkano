@@ -1,5 +1,4 @@
 #include "common.slang"
-#include "drawTransform.slang"
 
 struct VSOutput {
   [[vk::location(0)]]
@@ -29,7 +28,7 @@ VSOutput vertexMain(uint vertexId: SV_VertexID, uint instanceId: SV_InstanceID,
   IndirectDrawDataAndMeshData meshData = LoadIndirectData(drawId);
 
   Vertex vertex = LoadVertexFromBuffer(vertexId + baseVertex);
-  DrawTransform xf = drawTransforms[meshData.meshId];
+  DrawTransform xf = LoadDrawTransform(meshData.meshId);
 
   float3 pos = mul(xf.model, float4(vertex.posX, vertex.posY, vertex.posZ, 1.0)).xyz;
   float3 normal =

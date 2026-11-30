@@ -37,9 +37,9 @@ throws if no physical device supports these features.
 The algorithms follow the original `examples/mesh/resources/shaders` sources:
 six G-buffer outputs, tangent-space normal reconstruction, metallic/roughness
 blue/green channels, emissive textures, velocity, spotlight BRDF/cone/distance
-calculations, 16-tap PCF, and 16-sample SSAO. Primitive/instance IDs occupy color
-attachments seven/eight. Devices must support eight fragment color outputs and
-eleven fragment samplers. Selection is drawn as a separate Slang overlay.
+calculations and 16-tap PCF. SSAO is a horizon scan (below).
+Primitive/instance IDs occupy color attachments seven/eight. Devices must support
+eight fragment color outputs and twelve fragment samplers. Selection is drawn as a separate Slang overlay.
 
 Supply `FrameRequest.view`, `projection`, `camera`, and a stable `cameraId`.
 Previous-view history follows recorded frames rather than frame-slot reuse;
@@ -54,39 +54,70 @@ The engine renders up to `maxLights` (16) visible lights in scene-ID order.
 `primaryLightId` gives a visible light the first slot. If the scene has no
 visible lights, the optional camera spotlight provides RGB (5,5,5) and ambient
 RGB (0.03,0.12,0.24). The first selected non-dome light supplies the ambient
-fill, and an active dome adds its own. Emissive surfaces also contribute without scene lights.
+fill. Emissive surfaces also contribute without scene lights.
 
 Point lights use six shadow faces, directional lights use an orthographic
 shadow map, and spotlights use a perspective map or six faces for wide cones.
 Dome lights read `RenderLight::texture`, a latlong image
 with +Y at the top row and the image center facing +Z in the dome's local
 space; the dome transform rotates it. Without a file the dome is uniformly
-white. When `Sync` decodes a visible dome image, `EnvironmentPass` finds its
-five brightest spots whose luminance is at least eight times the image mean.
-Each spot gathers the connected bright texels within 0.25 radians of its peak
-and becomes an infinitely distant directional sun with its own shadow map. Its
-color is the radiance of those texels integrated over their solid angle. The
-mean radiance of the rest of the image becomes a uniform ambient fill.
+white. Like EEVEE's world lighting, `EnvironmentPass` splits the image when
+`Sync` decodes it:
+
+- Sun extraction: texels brighter than eight times the image's mean luminance
+  are grouped into up to five spots, each the connected bright texels within
+  0.25 radians of its peak. The radiance above the threshold becomes an
+  infinitely distant directional sun with its own shadow map; its color is
+  that excess integrated over the spot's solid angle, its direction the
+  excess-weighted mean. The texels keep the threshold, so energy is conserved.
+- World probe: the remaining residual image becomes band-two spherical
+  harmonics of its irradiance (computed on the CPU, passed in the frame data)
+  for diffuse light, and a 128-pixel cube prefiltered for six GGX roughness
+  levels for specular light, with Karis' analytic environment BRDF.
+- Background: like Storm's skydome, the full image becomes a half-float cube
+  whose faces are a quarter of the image width (at most 2048) with a full mip
+  chain. It is sampled trilinearly with the hardware-selected mip, so detail
+  smaller than a pixel filters to its mean instead of aliasing.
+
 Only the first selected dome is used; other domes are skipped. Dome color,
 intensity and exposure scale the image. Eight-bit images are treated as
 sRGB and floating-point images as linear. `FrameRequest.showDomeBackground`
 (default on) draws the dome image behind geometry instead of `clearColor`.
-`FrameRequest.encodeSRGB` (default off) sRGB-encodes the final color for hosts
-that display it without their own color correction.
+Lighting, selection and curves render into an internal linear half-float scene
+color. A final display pass (`shaders/display.slang`) is the only pass that
+writes the host's color output; `FrameRequest.encodeSRGB` (default off) makes
+it sRGB-encode the image for hosts that display it without their own color
+correction.
 Each shadow comparison uses reversed depth and receiver-plane PCF.
 Shadow-map resolution scales with the number of faces to limit GPU memory.
 SSAO and shadows are enabled by default and can be controlled through
 `FrameRequest` or Hydra settings.
 
+Lighting runs in three passes after the G-buffer, without ray tracing:
+
+1. Direct lighting writes the radiance of scene lights, dome suns and emission
+   into a half-float target.
+2. SSAO (`SSAOPass`, `shaders/ssao.slang`, `enableSSAO`), a horizon scan after EEVEE's horizon
+   scan and GTAO, searches four screen-space slices per pixel, rotated in a 4x4
+   pattern, for the highest occluder on each side within
+   `FrameRequest.ssaoDistance` meters (default 1). It outputs the
+   cosine-weighted visibility, a bent normal and one bounce of indirect diffuse
+   light: each occluder that raises a horizon and faces the receiver adds its
+   direct radiance over the arc it hides. Only geometry clearly above the
+   tangent plane occludes. Disabling it leaves full visibility and no bounce.
+3. The composite averages each 4x4 horizon neighborhood on the same surface,
+   then adds the ambient fill and dome world light, occluded with Jimenez'
+   multi-bounce approximation and evaluated along the bent normal, the indirect
+   light, and the probe's specular light with Lagarde's specular occlusion.
+   Horizon visibility does not darken direct light or emission.
+
 `FrameRequest.lightDistanceScale` converts scene distances to meters. The native
 default is .001 for the original example, and Hydra defaults to 1.
 
-SSAO adapts the world-space G-buffer into RH view space through frame binding 4.
-It projects column vectors, flips UV Y for the negative viewport, compares depth
-with the RH sign and samples a hemisphere around the geometric normal. Samples
-from the source texel or on the receiver plane do not contribute occlusion.
-A stable noise seed avoids temporal
-noise reseeding without requiring history images or additional push-constant capacity.
+SSAO adapts the world-space G-buffer into RH view space through frame
+binding 4. UV Y flips for the negative viewport, and orthographic projections use
+a constant view vector. Its noise is stable from frame to frame and resolved
+spatially, so it needs no history images.
 
 Materials intentionally follow the example contract. Untextured base color is
 gray (0.5). Constant diffuse/emissive colors, texture scale/bias and opacity/cutout
@@ -97,7 +128,7 @@ without decoding the incompatible textures or baking. Authored tangents are kept
 missing tangents are generated from geometry/UVs.
 
 The six internal G-buffer images total 56 bytes/pixel per frame slot, excluding
-allocation alignment, IDs, depth, AO, shadows and host color. `gbufferBytes` reports
+allocation alignment, IDs, depth, SSAO and direct-radiance targets, shadows and host color. `gbufferBytes` reports
 their Vulkan allocation requirements across retained slots. Texture loading stays
 bounded and incremental; camera, light and parameter edits retain geometry.
 `RenderScene.transformVersion` marks transform-only edits: mesh revisions stay

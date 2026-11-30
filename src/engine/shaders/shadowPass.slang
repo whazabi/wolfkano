@@ -1,5 +1,4 @@
 #include "common.slang"
-#include "drawTransform.slang"
 
 struct ShadowDraw {
     column_major float4x4 vp;
@@ -16,7 +15,7 @@ VSOutput vertexMain(uint vertexId: SV_VertexID, uint baseVertex: SV_StartVertexL
                     uint drawId: SV_DrawIndex)
 {
     Vertex vertex = LoadVertexFromBuffer(vertexId+baseVertex);
-    DrawTransform xf = drawTransforms[LoadIndirectData(drawId).meshId];
+    DrawTransform xf = LoadDrawTransform(LoadIndirectData(drawId).meshId);
     float4 worldPos = mul(xf.model, float4(vertex.posX, vertex.posY, vertex.posZ, 1.0));
 
     VSOutput output;

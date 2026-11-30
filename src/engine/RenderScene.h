@@ -61,7 +61,8 @@ struct RenderSubset {
 struct RenderLight {
   enum Type { Directional, Point, Dome, Spot } type = Point;
   glm::mat4 transform{1}, shadowViewProjection{1};
-  glm::vec3 color{1}, ambientColor{.03f, .12f, .24f};
+  glm::vec3 color{1},
+      ambientColor{0.00719f, 0.00854f, 0.01341f};  // ambientColor{.03f, .12f, .24f};
   float intensity = 1, exposure = 0;
   float innerAngle = .523599f, outerAngle = 1.22173f;
   // Dome latlong image. Without a file the dome is uniformly white, tinted by color.

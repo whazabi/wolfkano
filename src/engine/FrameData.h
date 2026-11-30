@@ -15,13 +15,21 @@ struct FrameData {
     std::array<glm::mat4, 6> shadowVp{};
   };
   std::array<Light, maxLights> lights{};
-  glm::mat4 inverseViewProjection{1};
-  glm::mat4 domeRotation{1};  // World to dome texture space
-  glm::vec4 dome{};           // Dome background radiance scale RGB; w is unused
-  glm::vec4 display{};        // Dome background enable, sRGB output encoding
+  // NDC to camera-relative world space: the inverse of projection * view without
+  // the camera translation, so view rays stay precise far from the origin.
+  glm::mat4 inverseViewRotationProjection{1};
+  struct Dome {
+    glm::mat4 rotation{1};  // World to dome texture space
+    glm::vec4 scaleMips{};  // Radiance scale RGB, world probe mip count (0 = no dome)
+    glm::vec4 flags{};      // Background enable
+    // Residual irradiance spherical harmonics in dome space (EnvironmentPass::Lighting).
+    std::array<glm::vec4, 9> irradiance{};
+  } dome;
 };
 static_assert(sizeof(FrameData::Light) == 448);
+static_assert(sizeof(FrameData::Dome) == 240);
 static_assert(offsetof(FrameData, lights) == 112);
-static_assert(offsetof(FrameData, inverseViewProjection) == 112 + maxLights * 448);
-static_assert(sizeof(FrameData) == 112 + maxLights * 448 + 160);
+static_assert(offsetof(FrameData, inverseViewRotationProjection) == 112 + maxLights * 448);
+static_assert(offsetof(FrameData, dome) == 112 + maxLights * 448 + 64);
+static_assert(sizeof(FrameData) == 112 + maxLights * 448 + 64 + 240);
 }  // namespace whzengine::detail

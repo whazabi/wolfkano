@@ -59,6 +59,14 @@ struct MeshBboxData {
   float4 extents;
 };
 
+// Per-draw object-to-world transforms (DrawTransform in MeshData.h), indexed by
+// the draw record's meshId. Batches store object-space vertices.
+struct DrawTransform {
+  column_major float4x4 model;
+  column_major float4x4 normal;  // Inverse transpose of the upper 3x3
+  float4 handedness;             // x: -1 for mirroring transforms
+};
+
 #ifndef MESH_TYPES_ONLY
 
 // --- BINDINGS ---
@@ -74,6 +82,9 @@ SamplerState BindlessSampler[];
 
 [[vk::binding(0, 3)]]
 ByteAddressBuffer bindlessBuffers[4];
+
+[[vk::binding(2, 3)]]
+StructuredBuffer<DrawTransform> drawTransforms;
 
 static const int VERTEX_INDEX = 0;
 static const int INDICES_INDEX = 1;
@@ -93,6 +104,10 @@ uint LoadIndexFromBuffer(uint indexId) {
 IndirectDrawDataAndMeshData LoadIndirectData(uint drawId) {
   return bindlessBuffers[INDIRECT_DRAW_INDEX].Load<IndirectDrawDataAndMeshData>(
       drawId * sizeof(IndirectDrawDataAndMeshData));
+}
+
+DrawTransform LoadDrawTransform(uint meshId) {
+  return drawTransforms[meshId];
 }
 
 MaterialData LoadMaterialData(int materialIndex) {
