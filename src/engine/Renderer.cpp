@@ -258,19 +258,19 @@ uint32_t PrepareLights(FrameData& frame, const RenderScene& scene, const FrameRe
                     float(soft ? FrameData::ShadowPCSSOrthographic : FrameData::ShadowPCF)};
       ++layers;
     } else {
-      const float far = std::max(4000.f, glm::length(position - center) + radius);
+      const float shadowFar = std::max(4000.f, glm::length(position - center) + radius);
       const float halfFov = cube ? glm::quarter_pi<float>() : outer;
-      gpu.shadow = {light.size / (2 * std::tan(std::min(halfFov, 1.5f))), kShadowNear, far,
+      gpu.shadow = {light.size / (2 * std::tan(std::min(halfFov, 1.5f))), kShadowNear, shadowFar,
                     float(soft ? FrameData::ShadowPCSSPerspective : FrameData::ShadowPCF)};
       if (cube) {
         const auto projection =
-            PerspectiveProjection(glm::half_pi<double>(), 1.0, kShadowNear, far);
+            PerspectiveProjection(glm::half_pi<double>(), 1.0, kShadowNear, shadowFar);
         for (size_t face = 0; face < cubeDirections.size(); ++face)
           gpu.shadowVp[face] = projection *
               glm::lookAtRH(position, position + cubeDirections[face], cubeUps[face]);
         layers += cubeDirections.size();
       } else {
-        gpu.shadowVp[0] = PerspectiveProjection(2.0 * outer, 1.0, kShadowNear, far) *
+        gpu.shadowVp[0] = PerspectiveProjection(2.0 * outer, 1.0, kShadowNear, shadowFar) *
                           glm::lookAtRH(position, position - direction, LightUp(direction));
         ++layers;
       }

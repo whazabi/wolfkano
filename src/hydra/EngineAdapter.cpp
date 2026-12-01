@@ -208,8 +208,9 @@ void Transition(const whzcore::Context& context, VkCommandBuffer cmd,
   barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   barrier.image = texture.vkImage();
   barrier.subresourceRange = {
-      texture.isDepth() ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0,
-      1};
+      VkImageAspectFlags(texture.isDepth() ? VK_IMAGE_ASPECT_DEPTH_BIT
+                                            : VK_IMAGE_ASPECT_COLOR_BIT),
+      0, 1, 0, 1};
   context.vk().vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
                                     nullptr, 1, &barrier);
@@ -248,8 +249,9 @@ bool HdWolfiEngineAdapter::PresentShared(std::span<const PresentationImage> imag
         Transition(*_context, cmd, image, image.vkLayout(),
                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         const VkImageSubresourceLayers layers{
-            image.isDepth() ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 0,
-            1};
+            VkImageAspectFlags(image.isDepth() ? VK_IMAGE_ASPECT_DEPTH_BIT
+                                              : VK_IMAGE_ASPECT_COLOR_BIT),
+            0, 0, 1};
         const VkImageCopy copy{layers, {}, layers, {}, image.vkExtents()};
         _context->vk().vkCmdCopyImage(
             cmd, source.vkImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image.vkImage(),
@@ -270,8 +272,9 @@ bool HdWolfiEngineAdapter::PresentShared(std::span<const PresentationImage> imag
       barrier.dstQueueFamilyIndex = release ? VK_QUEUE_FAMILY_EXTERNAL : family;
       barrier.image = image.vkImage();
       barrier.subresourceRange = {
-          image.isDepth() ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1,
-          0, 1};
+          VkImageAspectFlags(image.isDepth() ? VK_IMAGE_ASPECT_DEPTH_BIT
+                                            : VK_IMAGE_ASPECT_COLOR_BIT),
+          0, 1, 0, 1};
       semaphores[i] = release ? shared.Ready() : shared.Returned();
     }
     _context->vk().vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
@@ -329,8 +332,9 @@ void HdWolfiEngineAdapter::Readback(whzcore::Texture& texture, std::span<uint8_t
     Transition(*_context, cmd, texture, layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     VkBufferImageCopy copy{};
     copy.imageSubresource = {
-        texture.isDepth() ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 0,
-        1};
+        VkImageAspectFlags(texture.isDepth() ? VK_IMAGE_ASPECT_DEPTH_BIT
+                                              : VK_IMAGE_ASPECT_COLOR_BIT),
+        0, 0, 1};
     copy.imageExtent = texture.vkExtents();
     _context->vk().vkCmdCopyImageToBuffer(cmd, texture.vkImage(),
                                           VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
