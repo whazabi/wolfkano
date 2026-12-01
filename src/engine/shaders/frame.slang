@@ -26,6 +26,8 @@ struct Frame {
     // NDC to camera-relative world space (projection * view without translation)^-1.
     column_major float4x4 inverseViewRotationProjection;
     Dome dome;
+    // X: temporal noise index, which changes every TAA frame.
+    float4 noise;
 };
 #ifndef FRAME_BINDING
 #define FRAME_BINDING 7

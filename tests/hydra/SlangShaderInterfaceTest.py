@@ -176,11 +176,11 @@ def check(compiler, directory):
                 if 'frame' in parameters:
                     frame = parameters['frame']
                     assert frame['binding']['index'] == (8 if module == 'lighting' else 4 if module == 'ssao' else 7)
-                    assert frame['type']['elementVarLayout']['binding']['size'] == 7840
+                    assert frame['type']['elementVarLayout']['binding']['size'] == 7856
                     assert {k: v['binding']['offset'] for k, v in fields(frame).items()} == {
                         'view': 0, 'camera': 64, 'settings': 80,
                         'ambientCount': 96, 'lights': 112, 'inverseViewRotationProjection': 7536,
-                        'dome': 7600,
+                        'dome': 7600, 'noise': 7840,
                     }
                     dome = fields(frame)['dome']
                     assert dome['type']['name'] == 'Dome'

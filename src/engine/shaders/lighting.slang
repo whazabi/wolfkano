@@ -149,8 +149,9 @@ static const int shadowPCSSPerspective = 1;
 static const int shadowPCSSOrthographic = 2;
 static const int pcssBlockerTaps = 16;
 static const int pcssFilterTaps = 16;
-// Largest search and filter radius, in shadow UV.
-static const float pcssMaxRadius = 0.04;
+// Largest search and filter radius, in shadow UV. Narrow spot lights spread a
+// penumbra over more UV than wide ones, so a tight cap hardens their shadows.
+static const float pcssMaxRadius = 0.1;
 
 // Distance from the light along its axis for a reversed shadow depth.
 // shadow.yz are the projection's near and far distances.
@@ -188,8 +189,11 @@ float2 spiralTap(int index, int count, float2 rotation) {
 // the blockers between the receiver and the light, estimate the penumbra
 // from it and the light's size, then filter over that radius.
 float PCSS(ShadowLookup s, float4 shadow, float2 pixel) {
-  // Interleaved gradient noise rotates the taps per pixel.
-  float noise = frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
+  // Interleaved gradient noise rotates the taps per pixel, offset along the
+  // pattern every frame (Jimenez 2014) so TAA averages the rotations instead
+  // of keeping each pixel's fixed undersampling pattern.
+  float2 shifted = pixel + 5.588238 * float(int(frame.noise.x) & 63);
+  float noise = frac(52.9829189 * frac(dot(shifted, float2(0.06711056, 0.00583715))));
   float2 rotation = float2(cos(6.28318531 * noise), sin(6.28318531 * noise));
   float2 texelSize = 1.0 / s.texSize;
   int2 lastTexel = int2(s.texSize) - 1;
@@ -199,7 +203,9 @@ float PCSS(ShadowLookup s, float4 shadow, float2 pixel) {
   // Blockers nearest the light cast the widest penumbra; search that far.
   float searchRadius = clamp(penumbraRadius(shadow, receiver, shadow.y), minRadius, maxRadius);
 
-  float blockerSum = 0.0, blockerCount = 0.0, occluders = 0.0;
+  float blockerSum = 0.0, blockerCount = 0.0;
+  // The occluder nearest the receiver in UV, for when no blocker is within reach.
+  float nearestOffset = 2.0, nearestBlocker = 0.0;
   for (int i = 0; i < pcssBlockerTaps; ++i) {
     int2 first;
     float2 weight;
@@ -209,26 +215,36 @@ float PCSS(ShadowLookup s, float4 shadow, float2 pixel) {
       int2 texel = clamp(first + int2(k & 1, k >> 1), 0, lastTexel);
       float2 center = (float2(texel) + 0.5) * texelSize;
       float depth = shadowDepth.Load(int4(texel, s.layer, 0));
+      float receiverHere = receiverDepthAt(s, center);
       // Reversed depth: blockers are nearer the light, so larger.
-      if (depth <= receiverDepthAt(s, center)) continue;
-      occluders += 1.0;
-      float blocker = shadowDistance(shadow, depth);
+      if (depth <= receiverHere) continue;
+      // Measure the gap to the receiver plane below the blocker rather than to
+      // the receiver point: on sloped receivers, blockers to the side are
+      // otherwise taken as farther above the receiver than they are.
+      float blocker = receiver - (shadowDistance(shadow, receiverHere) -
+                                  shadowDistance(shadow, depth));
+      float offset = length(center - s.uv);
+      if (offset < nearestOffset) {
+        nearestOffset = offset;
+        nearestBlocker = blocker;
+      }
       // Skip blockers too far to the side to cover any part of the light.
       float reach = max(penumbraRadius(shadow, receiver, blocker), minRadius);
-      if (length(center - s.uv) > reach) continue;
+      if (offset > reach) continue;
       blockerSum += blocker;
       blockerCount += 1.0;
     }
   }
-  if (occluders == 0.0) return 1.0;
+  if (nearestOffset > 1.0) return 1.0;
 
-  // At contact the penumbra keeps PCF's footprint of about 1.5 texels. Occluders
-  // that all fell outside their reach are close to the receiver, so the sparse
-  // search missed the texels near it: filter those at contact too instead of
-  // treating the receiver as lit.
-  float radius = blockerCount > 0.0
-      ? clamp(penumbraRadius(shadow, receiver, blockerSum / blockerCount), minRadius, maxRadius)
-      : minRadius;
+  // The sparse taps can miss every texel within reach although the receiver
+  // lies in a penumbra or a contact shadow. Then estimate from the occluder
+  // nearest the receiver: the edge or contact closest to it. An average of
+  // all occluders would let distant ones, which on sloped receivers lie much
+  // farther above the receiver, widen the penumbra.
+  // At contact the penumbra keeps PCF's footprint of about 1.5 texels.
+  float blocker = blockerCount > 0.0 ? blockerSum / blockerCount : nearestBlocker;
+  float radius = clamp(penumbraRadius(shadow, receiver, blocker), minRadius, maxRadius);
   // Rotate the filter taps differently from the search taps.
   rotation = float2(rotation.x * 0.70710678 - rotation.y * 0.70710678,
                     rotation.x * 0.70710678 + rotation.y * 0.70710678);

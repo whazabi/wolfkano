@@ -1774,6 +1774,12 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
     bindless->transforms->copyDataToBuffer(&transforms, sizeof(transforms));
     bindless->transforms->upload();
   }
+  // Stochastic filters (PCSS taps) take a new noise rotation each TAA frame.
+  // A still image steps through the sequence with its running average, so it
+  // converges to the same result every time; without TAA the noise stays fixed.
+  data.noise.x = !request.enableTAA ? 0.f
+                 : taaStill         ? float(r.taaStillFrames)
+                                    : float(r.frameIndex % 64);
   f.uniform->copyDataToBuffer(&data, sizeof(data));
   f.uniform->upload();
   stamp(0);

@@ -117,8 +117,12 @@ same maps without comparison) for the average blocker distance, then filters
 16 rotated bilinear taps over a penumbra that grows with `RenderLight::size`
 (radius for local lights, angular diameter for directional lights and dome
 suns, which assume the real sun's 0.53 degrees) and the blocker-receiver
-distance. Lights with zero size keep PCF. Interleaved gradient noise rotates
-the taps per pixel.
+distance. Each blocker's distance is measured to the receiver plane beneath
+it; when no blocker found lies within its own penumbra reach, the one nearest
+the receiver sets the penumbra. Search and penumbra radii are capped at 0.1
+shadow UV. Lights with zero size keep PCF. Interleaved gradient noise rotates
+the taps per pixel and, with TAA, shifts every frame (`FrameData::noise`), so
+TAA averages the rotations; a still image converges over its 64 samples.
 Shadow-map resolution scales with the number of faces to limit GPU memory.
 SSAO and shadows are enabled by default and can be controlled through
 `FrameRequest` or Hydra settings.

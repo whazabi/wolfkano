@@ -30,11 +30,15 @@ struct FrameData {
     // Residual irradiance spherical harmonics in dome space (EnvironmentPass::Lighting).
     std::array<glm::vec4, 9> irradiance{};
   } dome;
+  // X: this frame's index into the temporal noise sequence, which rotates
+  // stochastic filter taps from frame to frame so TAA averages them.
+  glm::vec4 noise{};
 };
 static_assert(sizeof(FrameData::Light) == 464);
 static_assert(sizeof(FrameData::Dome) == 240);
 static_assert(offsetof(FrameData, lights) == 112);
 static_assert(offsetof(FrameData, inverseViewRotationProjection) == 112 + maxLights * 464);
 static_assert(offsetof(FrameData, dome) == 112 + maxLights * 464 + 64);
-static_assert(sizeof(FrameData) == 112 + maxLights * 464 + 64 + 240);
+static_assert(offsetof(FrameData, noise) == 112 + maxLights * 464 + 64 + 240);
+static_assert(sizeof(FrameData) == 112 + maxLights * 464 + 64 + 240 + 16);
 }  // namespace whzengine::detail

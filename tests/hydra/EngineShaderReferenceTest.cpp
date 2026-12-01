@@ -632,36 +632,61 @@ int main(int argc, char**) {
     }
     light.shadow = glm::vec4(0);
   }
-  // PCSS contact shadow: an opaque plane just above the sloped receiver covers
-  // the whole map. On a large map the blocker search taps land many texels
-  // away, outside the blocker's tiny penumbra reach, but the receiver must
-  // still be fully shadowed rather than lit.
-  {
+  // PCSS on a large map, with an opaque plane `height` above the receiver
+  // wherever worldX < edge. The receiver has the bound geometric normal, and
+  // its depth falls by `slope` per unit of world X and Y. The blocker search
+  // taps land many texels away, so a blocker with a small penumbra has no
+  // texel within its reach.
+  auto planeShadowVisibility = [&](float edge, float height, glm::vec2 slope) {
     constexpr int size = 1024;
-    std::vector<float> contactDepth(size_t(size) * size);
+    std::vector<float> planeDepth(size_t(size) * size);
     for (int y = 0; y < size; ++y) {
       for (int x = 0; x < size; ++x) {
         const float worldX = -1.f + (x + .5f) * 2.f / size;
         const float worldY = 1.f - (y + .5f) * 2.f / size;
-        contactDepth[size_t(y) * size + x] =
-            .5f - .25f * (worldX - position.x) + .125f * (worldY - position.y) + .002f;
+        planeDepth[size_t(y) * size + x] = .5f - slope.x * (worldX - position.x) -
+                                           slope.y * (worldY - position.y) +
+                                           (worldX < edge ? height : 0.f);
       }
     }
-    auto contactShadow = image(VK_FORMAT_D32_SFLOAT, size, size, contactDepth.data(),
-                               contactDepth.size() * sizeof(float), true);
-    lighting->updateImageDescriptor(lightSet, 6, sampled, *contactShadow, comparison->vkSampler(),
+    auto planeShadow = image(VK_FORMAT_D32_SFLOAT, size, size, planeDepth.data(),
+                             planeDepth.size() * sizeof(float), true);
+    lighting->updateImageDescriptor(lightSet, 6, sampled, *planeShadow, comparison->vkSampler(),
                                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
-    lighting->updateImageDescriptor(lightSet, 13, sampled, *contactShadow, nearest->vkSampler(),
+    lighting->updateImageDescriptor(lightSet, 13, sampled, *planeShadow, nearest->vkSampler(),
                                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
-    // The search radius clamps to pcssMaxRadius (about 41 texels), while the
-    // blocker 0.002 above the receiver reaches only minRadius (1.5 texels).
     light.shadow = {.5f, 0, 1, whzengine::detail::FrameData::ShadowPCSSOrthographic};
     auto result = drawLighting();
-    expect(static_cast<const glm::vec4*>(result->map())[pixel], cpuLight(0.f),
-           "PCSS contact shadow", halfTolerance(cpuLight(0.f)));
     light.shadow = glm::vec4(0);
+    return static_cast<const glm::vec4*>(result->map())[pixel];
+  };
+  // Contact shadow: a plane 0.002 above covers the whole map and reaches only
+  // minRadius (1.5 texels). The receiver must be fully shadowed, not lit.
+  expect(planeShadowVisibility(2.f, .002f, {.25f, -.125f}), cpuLight(0.f), "PCSS contact shadow",
+         halfTolerance(cpuLight(0.f)));
+  // Outer penumbra: a plane 0.01 above ends 0.003 UV beside the receiver. Its
+  // penumbra radius is 0.5 * 0.01 = 0.005 UV, so a disc light sees about 14%
+  // of it covered (a circular segment at 0.6 of the radius). The receiver
+  // must be partially shadowed, not lit because the taps missed the edge.
+  {
+    const float edge = 2.f * (position.x * .5f + .5f - .003f) - 1.f;
+    // A receiver facing the light: its depth is the same across the map.
+    const glm::vec4 facingNormal(normal, 1), facingSurface(.24f, .35f, 0, 0);
+    auto facingNormals = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &facingNormal, 16);
+    auto facingSurfaces = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &facingSurface, 16);
+    lighting->updateImageDescriptor(lightSet, 0, sampled, *facingNormals, nearest->vkSampler());
+    lighting->updateImageDescriptor(lightSet, 1, sampled, *facingSurfaces, nearest->vkSampler());
+    const auto soft = planeShadowVisibility(edge, .01f, glm::vec2(0));
+    lighting->updateImageDescriptor(lightSet, 0, sampled, *slopedNormals, nearest->vkSampler());
+    lighting->updateImageDescriptor(lightSet, 1, sampled, *slopedSurface, nearest->vkSampler());
+    const float lit = cpuLight(1.f).r, dark = cpuLight(0.f).r;
+    const float visibility = (soft.r - dark) / (lit - dark);
+    if (!(visibility > .7f && visibility < .97f)) {
+      std::cerr << "PCSS outer penumbra visibility " << visibility << ", expected about 0.86\n";
+      throw std::runtime_error("PCSS penumbra strength is wrong");
+    }
   }
-  std::cout << "PASS: PCF and PCSS sloped receivers and PCSS contact shadow\n";
+  std::cout << "PASS: PCF and PCSS sloped receivers, PCSS contact shadow and outer penumbra\n";
   // SSAO. An unobstructed plane and zero-position background must have
   // full visibility, the surface normal as bent normal and no indirect light.
   frame.view =
