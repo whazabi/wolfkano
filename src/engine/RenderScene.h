@@ -65,6 +65,10 @@ struct RenderLight {
       ambientColor{0.00719f, 0.00854f, 0.01341f};  // ambientColor{.03f, .12f, .24f};
   float intensity = 1, exposure = 0;
   float innerAngle = .523599f, outerAngle = 1.22173f;
+  // Emitter size for soft shadows: the radius in scene units for point and spot
+  // lights, the angular diameter in radians for directional lights. Zero is a
+  // point emitter, which PCSS renders like PCF.
+  float size = 0;
   // Dome latlong image. Without a file the dome is uniformly white, tinted by color.
   TextureBinding texture;
   bool visible = true;

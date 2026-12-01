@@ -324,6 +324,8 @@ int main(int argc, char**) {
                                     i == 6 ? comparison->vkSampler() : nearest->vkSampler(), layout);
   }
   lighting->updateBufferDescriptor(lightSet, 8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, *uniform);
+  lighting->updateImageDescriptor(lightSet, 13, sampled, *shadow, nearest->vkSampler(),
+                                  VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
   // A constant dome image for the background and world probe.
   whzengine::EnvironmentPass environmentPass;
   environmentPass.init(ctx, shaders);
@@ -607,10 +609,59 @@ int main(int argc, char**) {
     auto slopedShadow = image(VK_FORMAT_D32_SFLOAT, 4, 4, shadowDepth.data(), sizeof(shadowDepth), true);
     lighting->updateImageDescriptor(lightSet, 6, sampled, *slopedShadow, comparison->vkSampler(),
                                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    lighting->updateImageDescriptor(lightSet, 13, sampled, *slopedShadow, nearest->vkSampler(),
+                                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    light.shadow = glm::vec4(0);
     auto result = drawLighting();
     expect(static_cast<const glm::vec4*>(result->map())[pixel], cpuLight(blocked ? .75f : 1.f),
            "Sloped shadow receiver", halfTolerance(cpuLight(blocked ? .75f : 1.f)));
+    // PCSS with the fixture's orthographic shadow depth (distance = 1 - depth):
+    // the sloped receiver must not shadow itself, and the raised half-plane
+    // must leave it partially lit.
+    light.shadow = {.5f, 0, 1, whzengine::detail::FrameData::ShadowPCSSOrthographic};
+    result = drawLighting();
+    const auto soft = static_cast<const glm::vec4*>(result->map())[pixel];
+    if (!blocked) {
+      expect(soft, cpuLight(1.f), "PCSS sloped receiver", halfTolerance(cpuLight(1.f)));
+    } else {
+      const float lit = cpuLight(1.f).r, dark = cpuLight(0.f).r;
+      if (!(soft.r < lit - .02f * (lit - dark) && soft.r > dark + .02f * (lit - dark))) {
+        std::cerr << "PCSS penumbra " << soft.r << " outside (" << dark << ", " << lit << ")\n";
+        throw std::runtime_error("PCSS did not produce a partial shadow");
+      }
+    }
+    light.shadow = glm::vec4(0);
   }
+  // PCSS contact shadow: an opaque plane just above the sloped receiver covers
+  // the whole map. On a large map the blocker search taps land many texels
+  // away, outside the blocker's tiny penumbra reach, but the receiver must
+  // still be fully shadowed rather than lit.
+  {
+    constexpr int size = 1024;
+    std::vector<float> contactDepth(size_t(size) * size);
+    for (int y = 0; y < size; ++y) {
+      for (int x = 0; x < size; ++x) {
+        const float worldX = -1.f + (x + .5f) * 2.f / size;
+        const float worldY = 1.f - (y + .5f) * 2.f / size;
+        contactDepth[size_t(y) * size + x] =
+            .5f - .25f * (worldX - position.x) + .125f * (worldY - position.y) + .002f;
+      }
+    }
+    auto contactShadow = image(VK_FORMAT_D32_SFLOAT, size, size, contactDepth.data(),
+                               contactDepth.size() * sizeof(float), true);
+    lighting->updateImageDescriptor(lightSet, 6, sampled, *contactShadow, comparison->vkSampler(),
+                                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    lighting->updateImageDescriptor(lightSet, 13, sampled, *contactShadow, nearest->vkSampler(),
+                                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    // The search radius clamps to pcssMaxRadius (about 41 texels), while the
+    // blocker 0.002 above the receiver reaches only minRadius (1.5 texels).
+    light.shadow = {.5f, 0, 1, whzengine::detail::FrameData::ShadowPCSSOrthographic};
+    auto result = drawLighting();
+    expect(static_cast<const glm::vec4*>(result->map())[pixel], cpuLight(0.f),
+           "PCSS contact shadow", halfTolerance(cpuLight(0.f)));
+    light.shadow = glm::vec4(0);
+  }
+  std::cout << "PASS: PCF and PCSS sloped receivers and PCSS contact shadow\n";
   // SSAO. An unobstructed plane and zero-position background must have
   // full visibility, the surface normal as bent normal and no indirect light.
   frame.view =

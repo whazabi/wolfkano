@@ -540,6 +540,9 @@ void HdWolfiRenderer::_Render(const HdxRenderTaskParams& params,
     request.enableCulling = setting("wolfi:enableCulling", true);
     request.enableSSAO = setting("wolfi:enableSSAO", request.enableSSAO);
     request.enableShadows = setting("wolfi:enableShadows", request.enableShadows);
+    request.shadowFilter = setting("wolfi:softShadows", false)
+                               ? whzengine::ShadowFilter::PCSS
+                               : whzengine::ShadowFilter::PCF;
     request.enableCameraLight = setting("wolfi:enableCameraLight", true);
     request.showDomeBackground = setting("wolfi:domeBackground", true);
     request.enableTAA = setting("wolfi:enableTAA", false);
@@ -724,6 +727,8 @@ HdWolfiRenderer::LegacyRenderControl::GetRenderSettingDescriptors() const {
       {"Screen-space ambient occlusion distance (meters)", TfToken("wolfi:ssaoDistance"),
        VtValue(1.f)},
       {"Shadows", TfToken("wolfi:enableShadows"), VtValue(true)},
+      {"Soft shadows (PCSS from light size; off = PCF)", TfToken("wolfi:softShadows"),
+       VtValue(false)},
       {"Automatic camera light", TfToken("wolfi:enableCameraLight"), VtValue(true)},
       {"Dome light background", TfToken("wolfi:domeBackground"), VtValue(true)},
       {"Temporal anti-aliasing", TfToken("wolfi:enableTAA"), VtValue(false)},
@@ -738,7 +743,8 @@ VtValue HdWolfiRenderer::LegacyRenderControl::GetRenderSetting(
   if (name == TfToken("wolfi:primaryLight")) return VtValue(std::string());
   if (name == TfToken("wolfi:metersPerUnit") || name == TfToken("wolfi:ssaoDistance"))
     return VtValue(1.f);
-  if (name == TfToken("wolfi:enableTAA")) return VtValue(false);
+  if (name == TfToken("wolfi:enableTAA") || name == TfToken("wolfi:softShadows"))
+    return VtValue(false);
   if (name == TfToken("wolfi:enableCulling") || name == TfToken("wolfi:enableSSAO") ||
       name == TfToken("wolfi:enableShadows") ||
       name == TfToken("wolfi:enableCameraLight") ||

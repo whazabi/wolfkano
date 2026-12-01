@@ -229,6 +229,15 @@ void HdWolfiLight::_Sync(const HdsiPrimManagingSceneIndexObserver* o) {
   if (_type == HdPrimTypeTokens->rectLight || _type == HdPrimTypeTokens->diskLight)
     data.coneAngle = std::min(data.coneAngle, 90.f);
   data.coneSoftness = P(node, "shaping:cone:softness", 0.f);
+  // Soft shadow size, with UsdLux's fallbacks.
+  if (_type == HdPrimTypeTokens->sphereLight || _type == HdPrimTypeTokens->diskLight)
+    data.size = P(node, "radius", .5f);
+  else if (_type == HdPrimTypeTokens->rectLight)
+    data.size = .5f * std::hypot(P(node, "width", 1.f), P(node, "height", 1.f));
+  else if (_type == HdPrimTypeTokens->cylinderLight)
+    data.size = std::max(P(node, "radius", .5f), .5f * P(node, "length", 1.f));
+  else if (_type == HdPrimTypeTokens->distantLight)
+    data.size = P(node, "angle", .53f);
   if (_type == HdPrimTypeTokens->domeLight) {
     const auto asset = P(node, "texture:file", SdfAssetPath());
     data.textureFile =

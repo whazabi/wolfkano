@@ -176,11 +176,11 @@ def check(compiler, directory):
                 if 'frame' in parameters:
                     frame = parameters['frame']
                     assert frame['binding']['index'] == (8 if module == 'lighting' else 4 if module == 'ssao' else 7)
-                    assert frame['type']['elementVarLayout']['binding']['size'] == 7584
+                    assert frame['type']['elementVarLayout']['binding']['size'] == 7840
                     assert {k: v['binding']['offset'] for k, v in fields(frame).items()} == {
                         'view': 0, 'camera': 64, 'settings': 80,
-                        'ambientCount': 96, 'lights': 112, 'inverseViewRotationProjection': 7280,
-                        'dome': 7344,
+                        'ambientCount': 96, 'lights': 112, 'inverseViewRotationProjection': 7536,
+                        'dome': 7600,
                     }
                     dome = fields(frame)['dome']
                     assert dome['type']['name'] == 'Dome'
@@ -215,12 +215,14 @@ def check(compiler, directory):
                         'gBufferWorldNormal', 'gBufferSpecular', 'gBufferBaseColor',
                         'gBufferDepth', 'gBufferPosition', 'ambientOcclusion',
                         'shadowMap', 'emissive', 'frame', 'domeBackground',
-                        'indirectDiffuse', 'directRadiance', 'worldProbe')] == list(range(13))
+                        'indirectDiffuse', 'directRadiance', 'worldProbe',
+                        'shadowDepth')] == list(range(14))
                     # OpExecutionMode, DepthReplacing
                     assert any(opcode == 16 and args[1] == 12 for opcode, args in instructions)
                 if module == 'lighting' and name == 'fragmentDirect':
                     # Shares the composite's layout but writes no depth.
                     assert parameters['shadowMap']['binding']['index'] == 6
+                    assert parameters['shadowDepth']['binding']['index'] == 13
                     assert not any(opcode == 16 and args[1] == 12 for opcode, args in instructions)
                 if module == 'display':
                     assert descriptor_bindings(parameters) == {'sceneColor': (0, 0)}

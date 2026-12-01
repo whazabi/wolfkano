@@ -137,6 +137,9 @@ glm::vec3 LightUp(glm::vec3 direction) {
   return std::abs(direction.y) < .99f ? glm::vec3(0, 1, 0) : glm::vec3(0, 0, 1);
 }
 
+// Near plane of point and spot light shadow projections, in scene units.
+constexpr float kShadowNear = .1f;
+
 glm::mat4 DirectionalShadow(glm::vec3 direction, glm::vec3 center, float radius) {
   return OrthographicProjection(-radius, radius, -radius, radius, 0, 2 * radius) *
          glm::lookAtRH(center + direction * radius, center, LightUp(direction));
@@ -195,6 +198,9 @@ uint32_t PrepareLights(FrameData& frame, const RenderScene& scene, const FrameRe
       directional.type = RenderLight::Directional;
       directional.transform[2] = glm::vec4(rotation * sun.direction, 0);
       directional.color = sun.irradiance * scale;
+      // Extraction gathers a wide cone around each sun; its disc is assumed
+      // to be the size of the real sun, as UsdLuxDistantLight's angle fallback.
+      directional.size = glm::radians(.53f);
       lights.push_back(&directional);
     }
   }
@@ -241,19 +247,30 @@ uint32_t PrepareLights(FrameData& frame, const RenderScene& scene, const FrameRe
     gpu.cone = {std::cos(outer), std::cos(glm::clamp(light.innerAngle, 0.f, outer)), cube, 0};
     if (!request.enableShadows) continue;
 
+    // PCSS penumbra radius in shadow UV, per light (see lighting.slang):
+    // orthographic size * (receiver - blocker distance), perspective
+    // size * (receiver - blocker) / (receiver * blocker).
+    const bool soft = request.shadowFilter == ShadowFilter::PCSS && light.size > 0;
     if (light.type == RenderLight::Directional) {
       gpu.shadowVp[0] = DirectionalShadow(direction, center, radius);
+      const float halfAngle = std::min(.5f * light.size, 1.f);
+      gpu.shadow = {std::tan(halfAngle) / (2 * radius), 0, 2 * radius,
+                    float(soft ? FrameData::ShadowPCSSOrthographic : FrameData::ShadowPCF)};
       ++layers;
     } else {
       const float far = std::max(4000.f, glm::length(position - center) + radius);
+      const float halfFov = cube ? glm::quarter_pi<float>() : outer;
+      gpu.shadow = {light.size / (2 * std::tan(std::min(halfFov, 1.5f))), kShadowNear, far,
+                    float(soft ? FrameData::ShadowPCSSPerspective : FrameData::ShadowPCF)};
       if (cube) {
-        const auto projection = PerspectiveProjection(glm::half_pi<double>(), 1.0, .1, far);
+        const auto projection =
+            PerspectiveProjection(glm::half_pi<double>(), 1.0, kShadowNear, far);
         for (size_t face = 0; face < cubeDirections.size(); ++face)
           gpu.shadowVp[face] = projection *
               glm::lookAtRH(position, position + cubeDirections[face], cubeUps[face]);
         layers += cubeDirections.size();
       } else {
-        gpu.shadowVp[0] = PerspectiveProjection(2.0 * outer, 1.0, .1, far) *
+        gpu.shadowVp[0] = PerspectiveProjection(2.0 * outer, 1.0, kShadowNear, far) *
                           glm::lookAtRH(position, position - direction, LightUp(direction));
         ++layers;
       }
@@ -1300,7 +1317,7 @@ struct Renderer::Impl {
                                       t->gbuffer[4].get(), t->ao.get(),
                                       t->shadow.get(),     t->gbuffer[2].get()};
     std::array<VkDescriptorImageInfo, lightingTextures.size()> lightingImages;
-    std::array<VkWriteDescriptorSet, lightingTextures.size() + 1> lightingWrites;
+    std::array<VkWriteDescriptorSet, lightingTextures.size() + 2> lightingWrites;
     for (uint32_t i = 0; i < lightingTextures.size(); ++i) {
       lightingImages[i] = {i == 6 ? comparison->vkSampler() : nearest->vkSampler(),
                            lightingTextures[i]->vkImageView(),
@@ -1313,8 +1330,14 @@ struct Renderer::Impl {
     }
     const VkDescriptorBufferInfo frameData{slot.uniform->vkBuffer(), 0,
                                            slot.uniform->size()};
-    lightingWrites.back() = Pipeline::bufferDescriptorWrite(
+    lightingWrites[lightingTextures.size()] = Pipeline::bufferDescriptorWrite(
         t->lightingSet, 8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, std::span(&frameData, 1));
+    // The shadow maps again, without depth comparison, for the PCSS blocker search.
+    const VkDescriptorImageInfo shadowDepth{nearest->vkSampler(), t->shadow->vkImageView(),
+                                            VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+    lightingWrites.back() = Pipeline::imageDescriptorWrite(
+        t->lightingSet, 13, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        std::span(&shadowDepth, 1));
     lightingPass->updateDescriptorSets(lightingWrites);
     t->environment = environment;
     constexpr auto readOnly = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;

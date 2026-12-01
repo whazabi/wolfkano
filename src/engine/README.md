@@ -110,6 +110,15 @@ motion only (moving objects rely on clipping), curves and the selection
 overlay take the velocity beneath them, and the depth and ID outputs carry
 the jitter.
 Each shadow comparison uses reversed depth and receiver-plane PCF.
+`FrameRequest.shadowFilter` selects the filter: `ShadowFilter::PCF` (default)
+blurs every edge by a fixed 4x4 texel tent; `ShadowFilter::PCSS` uses
+percentage-closer soft shadows. PCSS searches the shadow map (binding 13, the
+same maps without comparison) for the average blocker distance, then filters
+16 rotated bilinear taps over a penumbra that grows with `RenderLight::size`
+(radius for local lights, angular diameter for directional lights and dome
+suns, which assume the real sun's 0.53 degrees) and the blocker-receiver
+distance. Lights with zero size keep PCF. Interleaved gradient noise rotates
+the taps per pixel.
 Shadow-map resolution scales with the number of faces to limit GPU memory.
 SSAO and shadows are enabled by default and can be controlled through
 `FrameRequest` or Hydra settings.

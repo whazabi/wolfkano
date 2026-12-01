@@ -2,6 +2,8 @@
 static const int maxLights = 16;
 struct Lights {
     float4 position, direction, color, cone;
+    // Light size in shadow UV, shadow near and far distances, filter mode.
+    float4 shadow;
     column_major float4x4 shadowVp[6];
 };
 struct Dome {

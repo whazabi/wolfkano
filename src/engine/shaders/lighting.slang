@@ -26,6 +26,8 @@ layout(set = 0, binding = 10) Sampler2D indirectDiffuse;
 layout(set = 0, binding = 11) Sampler2D directRadiance;
 // Dome world probe: the residual image prefiltered for GGX roughness per mip.
 layout(set = 0, binding = 12) SamplerCube worldProbe;
+// The shadow maps without depth comparison, for the PCSS blocker search.
+layout(set = 0, binding = 13) Sampler2DArray<float> shadowDepth;
 
 struct FragmentInput {
   float2 texCoord : TEXCOORD0;
@@ -92,34 +94,169 @@ float4 pcfWeights(float coordinate, float firstTexel) {
                  saturate(1.0 - abs(delta - 0.25)) + saturate(1.0 - abs(delta - 0.75)));
 }
 
-float PCF(float4x4 shadowVp, int layer, float4 worldPos, float3 geometricNormal) {
-  if (frame.settings.y == 0.0) return 1.0;
-  float4 clip = mul(shadowVp, worldPos);
-  if (clip.w <= 0.0) return 1.0;
-  float3 ndc = clip.xyz / clip.w;
-  if (any(abs(ndc.xy) > 1.0) || ndc.z < 0.0 || ndc.z > 1.0) return 1.0;
-
-  float2 uv = ndc.xy * float2(0.5, -0.5) + 0.5;
+// A receiver's position in one shadow map layer.
+struct ShadowLookup {
+  float2 uv;
+  float depth;      // Reversed depth, 1 at the near plane
+  float2 gradient;  // Receiver plane depth per unit of shadow UV
   float2 texSize;
+  int layer;
+};
+
+bool shadowLookup(float4x4 shadowVp, int layer, float4 worldPos, float3 geometricNormal,
+                  out ShadowLookup s) {
+  s = {};
+  float4 clip = mul(shadowVp, worldPos);
+  if (clip.w <= 0.0) return false;
+  float3 ndc = clip.xyz / clip.w;
+  if (any(abs(ndc.xy) > 1.0) || ndc.z < 0.0 || ndc.z > 1.0) return false;
+  s.uv = ndc.xy * float2(0.5, -0.5) + 0.5;
+  s.depth = ndc.z;
   float layers;
-  shadowMap.GetDimensions(texSize.x, texSize.y, layers);
-  float2 texel = uv * texSize - 0.5;
+  shadowMap.GetDimensions(s.texSize.x, s.texSize.y, layers);
+  s.gradient = receiverDepthGradient(shadowVp, ndc, geometricNormal);
+  s.layer = layer;
+  return true;
+}
+
+// Evaluate the receiver plane at the exact depth texel being compared.
+// The remaining bias covers depth rounding rather than surface slope.
+float receiverDepthAt(ShadowLookup s, float2 uv) {
+  return saturate(s.depth + dot(s.gradient, uv - s.uv)) + 2.4e-7;
+}
+
+// Fixed-size percentage-closer filter: a 4x4 tent over about 1.5 texels.
+float PCF(ShadowLookup s) {
+  float2 texel = s.uv * s.texSize - 0.5;
   float2 first = floor(texel - 0.75);
   float4 weightsX = pcfWeights(texel.x, first.x);
   float4 weightsY = pcfWeights(texel.y, first.y);
-  float2 gradient = receiverDepthGradient(shadowVp, ndc, geometricNormal);
 
   float result = 0.0;
   for (int y = 0; y < 4; ++y) {
     for (int x = 0; x < 4; ++x) {
-      float2 tap = (clamp(first + float2(x, y), 0.0, texSize - 1.0) + 0.5) / texSize;
-      // Evaluate the receiver plane at the exact depth texel being compared.
-      // The remaining bias covers depth rounding rather than surface slope.
-      float receiverDepth = saturate(ndc.z + dot(gradient, tap - uv)) + 2.4e-7;
-      result += weightsX[x] * weightsY[y] * shadowMap.SampleCmpLevelZero(float3(tap, layer), receiverDepth);
+      float2 tap = (clamp(first + float2(x, y), 0.0, s.texSize - 1.0) + 0.5) / s.texSize;
+      result += weightsX[x] * weightsY[y] *
+                shadowMap.SampleCmpLevelZero(float3(tap, s.layer), receiverDepthAt(s, tap));
     }
   }
   return result;
+}
+
+// Light::shadow.w values, shared with FrameData.h.
+static const int shadowPCF = 0;
+static const int shadowPCSSPerspective = 1;
+static const int shadowPCSSOrthographic = 2;
+static const int pcssBlockerTaps = 16;
+static const int pcssFilterTaps = 16;
+// Largest search and filter radius, in shadow UV.
+static const float pcssMaxRadius = 0.04;
+
+// Distance from the light along its axis for a reversed shadow depth.
+// shadow.yz are the projection's near and far distances.
+float shadowDistance(float4 shadow, float depth) {
+  if (int(shadow.w) == shadowPCSSOrthographic) return shadow.z + depth * (shadow.y - shadow.z);
+  return shadow.y * shadow.z / (depth * (shadow.z - shadow.y) + shadow.y);
+}
+
+// Penumbra radius in shadow UV that a blocker at blockerDistance casts on a
+// receiver at receiverDistance: similar triangles through the light's disc.
+float penumbraRadius(float4 shadow, float receiverDistance, float blockerDistance) {
+  float spread = max(receiverDistance - blockerDistance, 0.0);
+  if (int(shadow.w) == shadowPCSSOrthographic) return shadow.x * spread;
+  return shadow.x * spread / (receiverDistance * max(blockerDistance, 1e-6));
+}
+
+// The 2x2 texels a bilinear lookup at uv reads: the lower-left texel and its
+// bilinear weights along X and Y.
+void bilinearTexels(float2 uv, float2 texSize, out int2 first, out float2 weight) {
+  float2 texel = uv * texSize - 0.5;
+  first = int2(floor(texel));
+  weight = texel - floor(texel);
+}
+
+// Golden-angle spiral: evenly covers the unit disc for any tap count.
+float2 spiralTap(int index, int count, float2 rotation) {
+  float radius = sqrt((float(index) + 0.5) / float(count));
+  float angle = float(index) * 2.39996323;
+  float2 direction = float2(cos(angle), sin(angle));
+  return radius * float2(direction.x * rotation.x - direction.y * rotation.y,
+                         direction.x * rotation.y + direction.y * rotation.x);
+}
+
+// Percentage-closer soft shadows (Fernando 2005): find the average depth of
+// the blockers between the receiver and the light, estimate the penumbra
+// from it and the light's size, then filter over that radius.
+float PCSS(ShadowLookup s, float4 shadow, float2 pixel) {
+  // Interleaved gradient noise rotates the taps per pixel.
+  float noise = frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
+  float2 rotation = float2(cos(6.28318531 * noise), sin(6.28318531 * noise));
+  float2 texelSize = 1.0 / s.texSize;
+  int2 lastTexel = int2(s.texSize) - 1;
+  float minRadius = 1.5 * texelSize.x;
+  float maxRadius = max(pcssMaxRadius, 2.0 * texelSize.x);
+  float receiver = shadowDistance(shadow, s.depth);
+  // Blockers nearest the light cast the widest penumbra; search that far.
+  float searchRadius = clamp(penumbraRadius(shadow, receiver, shadow.y), minRadius, maxRadius);
+
+  float blockerSum = 0.0, blockerCount = 0.0, occluders = 0.0;
+  for (int i = 0; i < pcssBlockerTaps; ++i) {
+    int2 first;
+    float2 weight;
+    bilinearTexels(s.uv + searchRadius * spiralTap(i, pcssBlockerTaps, rotation), s.texSize,
+                   first, weight);
+    for (int k = 0; k < 4; ++k) {
+      int2 texel = clamp(first + int2(k & 1, k >> 1), 0, lastTexel);
+      float2 center = (float2(texel) + 0.5) * texelSize;
+      float depth = shadowDepth.Load(int4(texel, s.layer, 0));
+      // Reversed depth: blockers are nearer the light, so larger.
+      if (depth <= receiverDepthAt(s, center)) continue;
+      occluders += 1.0;
+      float blocker = shadowDistance(shadow, depth);
+      // Skip blockers too far to the side to cover any part of the light.
+      float reach = max(penumbraRadius(shadow, receiver, blocker), minRadius);
+      if (length(center - s.uv) > reach) continue;
+      blockerSum += blocker;
+      blockerCount += 1.0;
+    }
+  }
+  if (occluders == 0.0) return 1.0;
+
+  // At contact the penumbra keeps PCF's footprint of about 1.5 texels. Occluders
+  // that all fell outside their reach are close to the receiver, so the sparse
+  // search missed the texels near it: filter those at contact too instead of
+  // treating the receiver as lit.
+  float radius = blockerCount > 0.0
+      ? clamp(penumbraRadius(shadow, receiver, blockerSum / blockerCount), minRadius, maxRadius)
+      : minRadius;
+  // Rotate the filter taps differently from the search taps.
+  rotation = float2(rotation.x * 0.70710678 - rotation.y * 0.70710678,
+                    rotation.x * 0.70710678 + rotation.y * 0.70710678);
+  float result = 0.0;
+  for (int i = 0; i < pcssFilterTaps; ++i) {
+    // A bilinear 2x2 comparison per tap, each texel against its own receiver depth.
+    int2 first;
+    float2 weight;
+    bilinearTexels(s.uv + radius * spiralTap(i, pcssFilterTaps, rotation), s.texSize, first,
+                   weight);
+    float4 lit;
+    for (int k = 0; k < 4; ++k) {
+      float2 center = (float2(clamp(first + int2(k & 1, k >> 1), 0, lastTexel)) + 0.5) *
+                      texelSize;
+      lit[k] = shadowMap.SampleCmpLevelZero(float3(center, s.layer), receiverDepthAt(s, center));
+    }
+    result += lerp(lerp(lit.x, lit.y, weight.x), lerp(lit.z, lit.w, weight.x), weight.y);
+  }
+  return result / float(pcssFilterTaps);
+}
+
+float shadowVisibility(Lights light, int face, int layer, float4 worldPos,
+                       float3 geometricNormal, float2 pixel) {
+  if (frame.settings.y == 0.0) return 1.0;
+  ShadowLookup s;
+  if (!shadowLookup(light.shadowVp[face], layer, worldPos, geometricNormal, s)) return 1.0;
+  if (int(light.shadow.w) == shadowPCF) return PCF(s);
+  return PCSS(s, light.shadow, pixel);
 }
 
 // RenderLight::Type values, shared with RenderScene.h.
@@ -222,7 +359,7 @@ HorizonResult resolveHorizon(float2 texCoord, float3 position, float3 normal) {
 }
 
 // Direct light of scene lights and dome suns, plus emission. Background is black.
-float3 shadeDirect(float2 texCoord, float4 worldPos) {
+float3 shadeDirect(float2 texCoord, float4 worldPos, float2 pixel) {
   if (worldPos.w == 0.0) return float3(0.0);
   float3 basecolor = gBufferBaseColor.Sample(texCoord).rgb;
   float3 finalColor = emissive.Sample(texCoord).rgb;
@@ -260,7 +397,7 @@ float3 shadeDirect(float2 texCoord, float4 worldPos) {
     }
     float NdotL = saturate(dot(N, L));
     if (NdotL <= 0.0 || attenuation <= 0.0) continue;
-    float vis = PCF(light.shadowVp[face], layer + face, worldPos, geometricNormal);
+    float vis = shadowVisibility(light, face, layer + face, worldPos, geometricNormal, pixel);
     if (vis <= 0.001) continue;
 
     float3 H = normalize(V + L);
@@ -317,8 +454,9 @@ float4 shade(FragmentInput input, float4 worldPos, float3 background) {
 }
 
 [shader("fragment")]
-float4 fragmentDirect(FragmentInput input) : SV_Target {
-  return float4(shadeDirect(input.texCoord, gBufferPosition.Sample(input.texCoord)), 1.0);
+float4 fragmentDirect(FragmentInput input, float4 position : SV_Position) : SV_Target {
+  return float4(
+      shadeDirect(input.texCoord, gBufferPosition.Sample(input.texCoord), position.xy), 1.0);
 }
 
 struct FragmentOutput {

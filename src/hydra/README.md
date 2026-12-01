@@ -383,6 +383,7 @@ Settings are exposed through the existing renderer settings interface:
 | `wolfi:enableSSAO` | true | Engine SSAO (horizon scan): ambient occlusion, bent normals and one bounce of screen-space indirect light |
 | `wolfi:ssaoDistance` | 1.0 | SSAO search distance in meters |
 | `wolfi:enableShadows` | true | Shadow maps for every selected scene light |
+| `wolfi:softShadows` | false | Percentage-closer soft shadows sized by each light's `radius`, `width`/`height` or distant `angle`; off uses fixed PCF |
 | `wolfi:enableCameraLight` | true | Automatic camera spotlight when there are no visible scene lights |
 | `wolfi:domeBackground` | true | Show the active dome light's image behind geometry |
 | `wolfi:enableTAA` | false | Temporal anti-aliasing. Jitters the projection per frame, so depth and ID AOVs shift by up to half a pixel; a static camera converges after a few redraws |

@@ -454,6 +454,8 @@ void HdWolfiEngineAdapter::Sync(const HdWolfiSceneSnapshot& snapshot) {
       out.color = l.color;
       out.intensity = l.intensity;
       out.exposure = l.exposure;
+      out.size = out.type == whzengine::RenderLight::Directional ? glm::radians(l.size)
+                                                                 : l.size;
       if (out.type == whzengine::RenderLight::Spot) {
         out.outerAngle = glm::radians(l.coneAngle);
         out.innerAngle = out.outerAngle * (1.f - glm::clamp(l.coneSoftness, 0.f, 1.f));

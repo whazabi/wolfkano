@@ -19,6 +19,7 @@
 
 namespace whzengine {
 inline constexpr uint32_t maxLights = 16;
+enum class ShadowFilter { PCF, PCSS };
 
 struct RendererCreateInfo {
   std::shared_ptr<whzcore::Context> context;
@@ -60,6 +61,10 @@ struct FrameRequest {
   std::optional<float> forwardDepthClear;
   int clearPrimId = -1, clearInstanceId = -1;
   bool enableCulling = true, enableSSAO = true, enableShadows = true;
+  // PCF blurs every shadow edge by a fixed 4x4 texel kernel. PCSS (percentage-
+  // closer soft shadows) widens the penumbra with the light's size and the
+  // blocker-receiver distance; lights with zero size still use PCF.
+  ShadowFilter shadowFilter = ShadowFilter::PCF;
   bool enableCameraLight = true;
   // Temporal anti-aliasing. Jitters the G-buffer projection by a sub-pixel
   // Halton offset per frame, so the depth and ID outputs move by up to half a

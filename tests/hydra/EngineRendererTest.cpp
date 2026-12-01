@@ -428,6 +428,28 @@ int main(int argc, char** argv) {
     std::cerr << "Directional light failed to shadow the receiver\n";
     return 1;
   }
+  // PCSS from a sun-sized light keeps the umbra under the blocker, and a light
+  // without size stays unchanged with PCSS selected.
+  const int hardShadow = color[1];
+  scene.lights["sun"].size = 0;
+  frame.shadowFilter = ShadowFilter::PCSS;
+  render(0);
+  if (color[1] != hardShadow) {
+    std::cerr << "PCSS changed the shadow of a light without size\n";
+    return 1;
+  }
+  scene.lights["sun"].size = glm::radians(2.f);
+  ++scene.lightingVersion;
+  renderer->Sync(scene, {});
+  render(0);
+  if (color[1] > sunlit / 2) {
+    std::cerr << "PCSS lost the directional light's umbra\n";
+    return 1;
+  }
+  frame.shadowFilter = ShadowFilter::PCF;
+  scene.lights["sun"].size = 0;
+  ++scene.lightingVersion;
+  renderer->Sync(scene, {});
 
   // Move the camera off the vertical ray so it can see underneath the blocker.
   const auto originalView = frame.view;

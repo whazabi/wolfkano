@@ -12,8 +12,13 @@ struct FrameData {
     glm::vec4 direction{};  // XYZ direction toward the light, first shadow layer
     glm::vec4 color{};
     glm::vec4 cone{};  // Outer and inner cosines, cube projection flag
+    // Shadow filter: light size in shadow UV (see PrepareLights), the shadow
+    // projection's near and far distances, and the filter (ShadowFilterMode).
+    glm::vec4 shadow{};
     std::array<glm::mat4, 6> shadowVp{};
   };
+  // Values of Light::shadow.w, shared with lighting.slang.
+  enum ShadowFilterMode { ShadowPCF = 0, ShadowPCSSPerspective = 1, ShadowPCSSOrthographic = 2 };
   std::array<Light, maxLights> lights{};
   // NDC to camera-relative world space: the inverse of projection * view without
   // the camera translation, so view rays stay precise far from the origin.
@@ -26,10 +31,10 @@ struct FrameData {
     std::array<glm::vec4, 9> irradiance{};
   } dome;
 };
-static_assert(sizeof(FrameData::Light) == 448);
+static_assert(sizeof(FrameData::Light) == 464);
 static_assert(sizeof(FrameData::Dome) == 240);
 static_assert(offsetof(FrameData, lights) == 112);
-static_assert(offsetof(FrameData, inverseViewRotationProjection) == 112 + maxLights * 448);
-static_assert(offsetof(FrameData, dome) == 112 + maxLights * 448 + 64);
-static_assert(sizeof(FrameData) == 112 + maxLights * 448 + 64 + 240);
+static_assert(offsetof(FrameData, inverseViewRotationProjection) == 112 + maxLights * 464);
+static_assert(offsetof(FrameData, dome) == 112 + maxLights * 464 + 64);
+static_assert(sizeof(FrameData) == 112 + maxLights * 464 + 64 + 240);
 }  // namespace whzengine::detail

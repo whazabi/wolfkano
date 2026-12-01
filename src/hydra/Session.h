@@ -57,6 +57,8 @@ struct HdWolfiLightData {
   glm::vec3 color{1.0f};
   float intensity = 1.0f, exposure = 0.0f;
   float coneAngle = 180.0f, coneSoftness = 0.0f;
+  // Emitter radius in scene units, or a distant light's angular diameter in degrees.
+  float size = 0.0f;
   std::string textureFile;  // Dome latlong image
   bool visible = true;
 };
