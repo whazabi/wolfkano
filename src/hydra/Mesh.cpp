@@ -13,6 +13,13 @@
 #include <pxr/imaging/hd/visibilitySchema.h>
 
 #include <algorithm>
+#include <cmath>
+#include <pxr/base/gf/matrix4f.h>
+#include <pxr/base/gf/vec2i.h>
+#include <pxr/base/gf/vec4f.h>
+#include <pxr/base/vt/types.h>
+
+#include "SkinningSceneIndex.h"
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -93,6 +100,118 @@ bool _Triangulate(const VtIntArray& counts, const VtIntArray& indices, size_t po
     cursor += static_cast<size_t>(faceVertexCount);
   }
   return cursor == indices.size();
+}
+
+VtValue _InputValue(const HdContainerDataSourceHandle& container, const TfToken& name) {
+  const auto sampled = HdSampledDataSource::Cast(container ? container->Get(name) : nullptr);
+  return sampled ? sampled->GetValue(0.0f) : VtValue();
+}
+
+template <typename T>
+T _Input(const HdContainerDataSourceHandle& container, const TfToken& name, const T& fallback) {
+  const VtValue value = _InputValue(container, name);
+  return value.IsHolding<T>() ? value.UncheckedGet<T>() : fallback;
+}
+
+// The skinning inputs that stay fixed while the skeleton animates.
+std::shared_ptr<HdWolfiSkinData> _ReadSkin(const HdContainerDataSourceHandle& bind,
+                                           size_t pointCount) {
+  const auto& t = HdWolfiSkinningTokens;
+  auto skin = std::make_shared<HdWolfiSkinData>();
+  const VtVec2fArray influences = _Input(bind, t->influences, VtVec2fArray());
+  skin->influencesPerPoint = _Input(bind, t->numInfluencesPerComponent, 0);
+  skin->constantInfluences = _Input(bind, t->hasConstantInfluences, false);
+  skin->geomBindTransform =
+      _ToGlm(GfMatrix4d(_Input(bind, t->geomBindXform, GfMatrix4f(1.0f))));
+  const size_t stride = size_t(std::max(skin->influencesPerPoint, 0));
+  const size_t needed = skin->constantInfluences ? stride : stride * pointCount;
+  // UsdSkel's CPU kernel leaves points at rest when influences are malformed.
+  if (stride == 0 || influences.size() < needed) {
+    skin->influencesPerPoint = 0;
+  } else {
+    skin->influences.reserve(needed);
+    std::vector<bool> used;
+    for (size_t i = 0; i < needed; ++i) {
+      const GfVec2f& influence = influences[i];
+      skin->influences.emplace_back(influence[0], influence[1]);
+      const int joint = int(influence[0]);
+      if (influence[1] == 0.0f || joint < 0) continue;
+      if (size_t(joint) >= used.size()) used.resize(size_t(joint) + 1, false);
+      used[size_t(joint)] = true;
+    }
+    for (size_t joint = 0; joint < used.size(); ++joint)
+      if (used[joint]) skin->joints.push_back(uint32_t(joint));
+  }
+  const VtVec4fArray offsets = _Input(bind, t->blendShapeOffsets, VtVec4fArray());
+  const VtVec2iArray ranges = _Input(bind, t->blendShapeOffsetRanges, VtVec2iArray());
+  skin->blendShapeOffsets.reserve(offsets.size());
+  for (const GfVec4f& offset : offsets)
+    skin->blendShapeOffsets.emplace_back(offset[0], offset[1], offset[2], offset[3]);
+  skin->blendShapeOffsetRanges.reserve(ranges.size());
+  for (const GfVec2i& range : ranges) {
+    const int begin = std::clamp(range[0], 0, int(offsets.size()));
+    const int end = std::clamp(range[1], begin, int(offsets.size()));
+    skin->blendShapeOffsetRanges.emplace_back(begin, end);
+    float reach = 0.0f;
+    for (int i = begin; i < end; ++i)
+      reach += glm::length(glm::vec3(skin->blendShapeOffsets[size_t(i)]));
+    skin->blendShapeReach = std::max(skin->blendShapeReach, reach);
+  }
+  return skin;
+}
+
+// Joint matrices that take rest points to prim-local space, following
+// UsdSkelImaging's ext computation: geomBind, then the joint's skinning
+// transform, then skel-local to prim-local.
+std::shared_ptr<HdWolfiSkinPose> _ReadPose(const HdContainerDataSourceHandle& pose,
+                                           const HdWolfiSkinData& skin) {
+  const auto& t = HdWolfiSkinningTokens;
+  auto result = std::make_shared<HdWolfiSkinPose>();
+  const VtMatrix4fArray xforms = _Input(pose, t->skinningXforms, VtMatrix4fArray());
+  const GfMatrix4d skelToPrim = _Input(pose, t->skelLocalToWorld, GfMatrix4d(1.0)) *
+                                _Input(pose, t->primWorldToLocal, GfMatrix4d(1.0));
+  const glm::mat4 post = _ToGlm(skelToPrim);
+  result->joints.reserve(xforms.size());
+  for (const GfMatrix4f& xform : xforms)
+    result->joints.push_back(post * _ToGlm(GfMatrix4d(xform)) * skin.geomBindTransform);
+  const VtFloatArray weights = _Input(pose, t->blendShapeWeights, VtFloatArray());
+  result->blendShapeWeights.assign(weights.begin(), weights.end());
+  return result;
+}
+
+bool _SamePose(const std::shared_ptr<const HdWolfiSkinPose>& a,
+               const std::shared_ptr<const HdWolfiSkinPose>& b) {
+  if (a == b) return true;
+  return a && b && a->joints == b->joints && a->blendShapeWeights == b->blendShapeWeights;
+}
+
+// UsdSkel drops authored normals of skinned meshes. Use smooth, area-weighted
+// point normals like Storm's fallback; the GPU pass skins them with the points.
+void _ComputeSmoothNormals(HdWolfiMeshGeometry& geometry) {
+  geometry.normals.assign(geometry.points.size(), glm::vec3(0.0f));
+  for (size_t i = 0; i + 2 < geometry.indices.size(); i += 3) {
+    const uint32_t a = geometry.indices[i], b = geometry.indices[i + 1],
+                   c = geometry.indices[i + 2];
+    const glm::vec3 n = glm::cross(geometry.points[b] - geometry.points[a],
+                                   geometry.points[c] - geometry.points[a]);
+    geometry.normals[a] += n;
+    geometry.normals[b] += n;
+    geometry.normals[c] += n;
+  }
+  for (auto& n : geometry.normals)
+    n = glm::dot(n, n) > 1e-24f ? glm::normalize(n) : glm::vec3(0, 0, 1);
+}
+
+struct _Skinning {
+  HdContainerDataSourceHandle bind, pose;
+  explicit operator bool() const { return bind && pose; }
+};
+_Skinning _GetSkinning(const HdContainerDataSourceHandle& source) {
+  const auto container = HdContainerDataSource::Cast(
+      source ? source->Get(HdWolfiSkinningTokens->wolfiSkinning) : nullptr);
+  if (!container) return {};
+  return {HdContainerDataSource::Cast(container->Get(HdWolfiSkinningTokens->bind)),
+          HdContainerDataSource::Cast(container->Get(HdWolfiSkinningTokens->pose))};
 }
 
 // Rebuild positions and normals of `old` for new points, reusing topology,
@@ -198,6 +317,8 @@ void HdWolfiMesh::_Queue(const HdsiPrimManagingSceneIndexObserver* observer, _Sc
     _pendingNormals = false;
     if (scope == _Scope::Transform)
       _SyncTransform(observer);
+    else if (scope == _Scope::Pose)
+      _SyncPose(observer);
     else
       _Sync(observer, scope == _Scope::Geometry, pointsOnly, normals);
   });
@@ -215,18 +336,54 @@ void HdWolfiMesh::_SyncTransform(const HdsiPrimManagingSceneIndexObserver* obser
   _Sync(observer, false);
 }
 
+void HdWolfiMesh::_SyncPose(const HdsiPrimManagingSceneIndexObserver* observer) {
+  _source = _GetLatestSource(observer);
+  const _Skinning skinning = _GetSkinning(_source);
+  if (!skinning || !_data.skin) {
+    _Sync(observer, true);
+    return;
+  }
+  const glm::mat4 transform =
+      _ToGlm(_GetValue(HdXformSchema::GetFromParent(_source).GetMatrix(), GfMatrix4d(1.0)));
+  if (transform != _data.transform) {
+    if (!_session->UpdateMeshTransform(_primPath, transform)) {
+      _Sync(observer, false);
+      return;
+    }
+    _data.transform = transform;
+  }
+  auto pose = _ReadPose(skinning.pose, *_data.skin);
+  if (_SamePose(pose, _data.pose)) return;
+  if (!_session->UpdateMeshPose(_primPath, pose)) {
+    _Sync(observer, false);
+    return;
+  }
+  _data.pose = std::move(pose);
+}
+
 void HdWolfiMesh::_Dirty(const HdSceneIndexObserver::DirtiedPrimEntry& entry,
                          const HdsiPrimManagingSceneIndexObserver* observer) {
   // Transform-only edits (rigid animation) read just the matrix, in parallel,
   // instead of resyncing every mesh property.
   const auto& xform = HdXformSchema::GetDefaultLocator();
+  static const HdDataSourceLocator skinning(HdWolfiSkinningTokens->wolfiSkinning);
+  static const HdDataSourceLocator pose = skinning.Append(HdWolfiSkinningTokens->pose);
   if (!entry.dirtyLocators.IsEmpty() &&
       std::all_of(entry.dirtyLocators.begin(), entry.dirtyLocators.end(),
-                  [&](const HdDataSourceLocator& l) { return l.HasPrefix(xform); })) {
-    _Queue(observer, _Scope::Transform);
+                  [&](const HdDataSourceLocator& l) {
+                    return l.HasPrefix(xform) || l.HasPrefix(pose);
+                  })) {
+    // Skeletal animation only updates joint matrices; geometry stays.
+    _Queue(observer, entry.dirtyLocators.Intersects(pose) ? _Scope::Pose : _Scope::Transform);
     return;
   }
   bool geometryDirty = entry.dirtyLocators.Intersects(HdMeshSchema::GetTopologyLocator());
+  // New skinning bind data (rest points, influences, blend shapes): rebuild.
+  bool skinDirty = false;
+  for (const auto& locator : entry.dirtyLocators)
+    if (locator.HasPrefix(skinning) ? !locator.HasPrefix(pose) : skinning.HasPrefix(locator))
+      skinDirty = true;
+  if (skinDirty) geometryDirty = true;
   const auto primvars = HdPrimvarsSchema::GetDefaultLocator();
   // Only points, normals and float2 (UV) primvars affect geometry. Animated
   // custom primvars (common in DCC exports) must not trigger a rebuild.
@@ -262,6 +419,7 @@ void HdWolfiMesh::_Dirty(const HdSceneIndexObserver::DirtiedPrimEntry& entry,
   }
   // Geometry work is deferred and run in parallel; a queued sync also picks up
   // any other edits, so cheap edits wait for it instead of syncing twice.
+  if (skinDirty) pointsOnly = false;
   if (geometryDirty)
     _Queue(observer, _Scope::Geometry, pointsOnly, normalsDirty);
   else if (_queued)
@@ -296,6 +454,10 @@ void HdWolfiMesh::_Sync(const HdsiPrimManagingSceneIndexObserver* observer,
     meshData.displayColor = _ToVec3(displayColors.front());
   }
 
+  const _Skinning skinning = _GetSkinning(_source);
+  // Skinned geometry is the rest pose; pose changes never rebuild it.
+  if (skinning && geometryDirty && pointsOnly && _data.geometry && _data.skin) geometryDirty = false;
+  const bool geometryRebuilt = geometryDirty || !_data.geometry;
   meshData.geometry = _data.geometry;
   if (geometryDirty && pointsOnly && meshData.geometry)
     if (auto updated = _UpdatePoints(*meshData.geometry, primvarsSchema, normalsDirty)) {
@@ -346,6 +508,7 @@ void HdWolfiMesh::_Sync(const HdsiPrimManagingSceneIndexObserver* observer,
     _Triangulate(faceVertexCounts, faceVertexIndices, geometry->points.size(),
                  orientation == HdMeshTopologySchemaTokens->leftHanded,
                  geometry->indices);
+    if (skinning && geometry->normals.empty()) _ComputeSmoothNormals(*geometry);
     // Keep corner order aligned with fan triangulation, including handedness.
     struct Corner {
       size_t point, face, corner;
@@ -406,6 +569,13 @@ void HdWolfiMesh::_Sync(const HdsiPrimManagingSceneIndexObserver* observer,
       geometry->localCenter /= float(geometry->points.size());
     meshData.geometry = std::move(geometry);
   }
+  if (skinning && meshData.geometry) {
+    meshData.skin = geometryRebuilt || !_data.skin
+                        ? _ReadSkin(skinning.bind, meshData.geometry->points.size())
+                        : _data.skin;
+    meshData.pose = _ReadPose(skinning.pose, *meshData.skin);
+    if (_SamePose(meshData.pose, _data.pose)) meshData.pose = _data.pose;
+  }
   const auto binding =
       HdMaterialBindingsSchema::GetFromParent(_source).GetMaterialBinding();
   meshData.materialPath = _GetValue(binding.GetPath(), SdfPath());
@@ -416,11 +586,17 @@ void HdWolfiMesh::_Sync(const HdsiPrimManagingSceneIndexObserver* observer,
       meshData.materialPath == _data.materialPath &&
       meshData.displayColor == _data.displayColor && meshData.purpose == _data.purpose &&
       meshData.doubleSided == _data.doubleSided && meshData.visible == _data.visible &&
-      meshData.selected == _data.selected;
-  if (sameSurface && meshData.transform == _data.transform) return;
-  if (sameSurface && _session->UpdateMeshTransform(_primPath, meshData.transform)) {
-    _data.transform = meshData.transform;
-    return;
+      meshData.selected == _data.selected && meshData.skin == _data.skin;
+  if (sameSurface) {
+    const bool transformOk = meshData.transform == _data.transform ||
+                             _session->UpdateMeshTransform(_primPath, meshData.transform);
+    if (transformOk) _data.transform = meshData.transform;
+    const bool poseOk = transformOk && (meshData.pose == _data.pose ||
+                                        _session->UpdateMeshPose(_primPath, meshData.pose));
+    if (poseOk) {
+      _data.pose = meshData.pose;
+      return;
+    }
   }
   _data = meshData;
   _registration = _session->UpsertMesh(_primPath, std::move(meshData));

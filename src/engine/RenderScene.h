@@ -44,8 +44,31 @@ struct RenderGeometry {
 };
 std::shared_ptr<const RenderGeometry> MakeRenderGeometry(std::vector<Vertex> vertices,
                                                          std::vector<uint32_t> indices);
+// Linear-blend skinning inputs of a mesh, per rest point of its geometry.
+struct RenderSkin {
+  std::shared_ptr<const void> owner;
+  // (joint, weight) pairs: influencesPerPoint per point, or one shared set when
+  // constantInfluences. Zero influences leave points at rest (plus blend shapes).
+  std::span<const glm::vec2> influences;
+  int influencesPerPoint = 0;
+  bool constantInfluences = false;
+  // Offsets (xyz, w = shape index) and each point's [begin, end) offset range.
+  std::span<const glm::vec4> blendShapeOffsets;
+  std::span<const glm::ivec2> blendShapeOffsetRanges;
+  std::span<const uint32_t> joints;  // Joints with nonzero weight.
+  float blendShapeReach = 0;         // Bound on blend shape displacement.
+};
+// Pose of a skinned mesh: joint matrices from rest to object space.
+struct RenderPose {
+  std::shared_ptr<const void> owner;
+  std::span<const glm::mat4> joints;
+  std::span<const float> blendShapeWeights;
+};
 struct RenderMesh {
   std::shared_ptr<const RenderGeometry> geometry;
+  // Skinned meshes keep their rest pose in geometry; the GPU applies pose.
+  std::shared_ptr<const RenderSkin> skin;
+  RenderPose pose;
   uint64_t revision = 0;
   std::string material, source;
   glm::mat4 transform{1};
@@ -91,5 +114,7 @@ struct RenderScene {
   // Bumped when only mesh transforms changed. Mesh revisions stay the same, so the
   // renderer updates per-draw transforms without rebuilding geometry or batches.
   uint64_t transformVersion = 0;
+  // Bumped when only skinning poses changed, like transformVersion.
+  uint64_t poseVersion = 0;
 };
 }  // namespace whzengine

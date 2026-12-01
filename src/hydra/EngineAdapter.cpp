@@ -346,6 +346,17 @@ void HdWolfiEngineAdapter::Readback(whzcore::Texture& texture, std::span<uint8_t
   std::memcpy(bytes.data(), data, bytes.size());
   staging->unmap();
 }
+namespace {
+whzengine::RenderPose _ToRenderPose(const std::shared_ptr<const HdWolfiSkinPose>& pose) {
+  whzengine::RenderPose out;
+  if (!pose) return out;
+  out.owner = pose;
+  out.joints = pose->joints;
+  out.blendShapeWeights = pose->blendShapeWeights;
+  return out;
+}
+}  // namespace
+
 void HdWolfiEngineAdapter::Sync(const HdWolfiSceneSnapshot& snapshot) {
   if (_meshVersion != snapshot.meshVersion) {
     _scene.meshes.clear();
@@ -368,6 +379,19 @@ void HdWolfiEngineAdapter::Sync(const HdWolfiSceneSnapshot& snapshot) {
         }
         out.geometry = g;
       }
+      if (m.skin) {
+        auto skin = std::make_shared<whzengine::RenderSkin>();
+        skin->owner = m.skin;
+        skin->influences = m.skin->influences;
+        skin->influencesPerPoint = m.skin->influencesPerPoint;
+        skin->constantInfluences = m.skin->constantInfluences;
+        skin->blendShapeOffsets = m.skin->blendShapeOffsets;
+        skin->blendShapeOffsetRanges = m.skin->blendShapeOffsetRanges;
+        skin->joints = m.skin->joints;
+        skin->blendShapeReach = m.skin->blendShapeReach;
+        out.skin = std::move(skin);
+        out.pose = _ToRenderPose(m.pose);
+      }
       out.revision = m.revision;
       out.material = m.materialPath.GetString();
       out.source = m.sourcePath.GetString();
@@ -381,6 +405,7 @@ void HdWolfiEngineAdapter::Sync(const HdWolfiSceneSnapshot& snapshot) {
     }
     _scene.meshVersion = _meshVersion = snapshot.meshVersion;
     _scene.transformVersion = _transformVersion = snapshot.transformVersion;
+    _scene.poseVersion = _poseVersion = snapshot.poseVersion;
     for (auto it = _geometry.begin(); it != _geometry.end();)
       if (it->second.expired())
         it = _geometry.erase(it);
@@ -393,6 +418,14 @@ void HdWolfiEngineAdapter::Sync(const HdWolfiSceneSnapshot& snapshot) {
       if (auto it = _scene.meshes.find(path.GetString()); it != _scene.meshes.end())
         it->second.transform = m.transform;
     _scene.transformVersion = _transformVersion = snapshot.transformVersion;
+  }
+  if (_poseVersion != snapshot.poseVersion) {
+    // Pose-only edits of skinned meshes: update the cached records in place.
+    for (const auto& [path, m] : snapshot.meshes)
+      if (m.skin)
+        if (auto it = _scene.meshes.find(path.GetString()); it != _scene.meshes.end())
+          it->second.pose = _ToRenderPose(m.pose);
+    _scene.poseVersion = _poseVersion = snapshot.poseVersion;
   }
   if (_sceneVersion != snapshot.sceneVersion) {
     _scene.curves.clear();

@@ -45,7 +45,7 @@ class HdWolfiEngineAdapter {
   uint64_t _sceneVersion = ~uint64_t(0);
   uint64_t _meshVersion = ~uint64_t(0), _materialVersion = ~uint64_t(0),
            _subsetVersion = ~uint64_t(0), _lightVersion = ~uint64_t(0),
-           _transformVersion = ~uint64_t(0);
+           _transformVersion = ~uint64_t(0), _poseVersion = ~uint64_t(0);
   std::unique_ptr<whzcore::CommandQueueManager> _commands;
   std::array<std::shared_ptr<void>, FrameSlotCount> _inFlight;
   std::unique_ptr<whzcore::CommandQueueManager> _presentationCommands;

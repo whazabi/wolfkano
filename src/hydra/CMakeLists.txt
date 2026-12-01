@@ -10,6 +10,7 @@ set(HYDRA_SOURCES
     RenderSettings.cpp
     Renderer.cpp
     SceneIndex.cpp
+    SkinningSceneIndex.cpp
     Session.cpp
     SurfacePrims.cpp
     EngineAdapter.cpp

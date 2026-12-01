@@ -75,6 +75,17 @@ bool HdWolfiSession::UpdateMeshTransform(const SdfPath& id, const glm::mat4& tra
   return true;
 }
 
+bool HdWolfiSession::UpdateMeshPose(const SdfPath& id,
+                                    std::shared_ptr<const HdWolfiSkinPose> pose) {
+  std::lock_guard lock(_mutex);
+  const auto it = _meshes.find(id);
+  if (it == _meshes.end() || !it->second.skin || !_instancers.empty()) return false;
+  it->second.pose = std::move(pose);
+  ++_poseVersion;
+  _BumpSceneVersionLocked();
+  return true;
+}
+
 void HdWolfiSession::RemoveMesh(const SdfPath& id, uint64_t registration) {
   std::lock_guard lock(_mutex);
   if (!_UnregisterLocked(PrimKind::Mesh, id, registration)) return;
@@ -238,6 +249,7 @@ HdWolfiSceneSnapshot HdWolfiSession::GetSceneSnapshot() const {
   result.materialVersion = _materialVersion;
   result.subsetVersion = _subsetVersion;
   result.transformVersion = _transformVersion;
+  result.poseVersion = _poseVersion;
   return result;
 }
 

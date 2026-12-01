@@ -131,3 +131,21 @@ target_compile_features(HdWolfiAnimationBenchmark PRIVATE cxx_std_20)
 target_include_directories(HdWolfiAnimationBenchmark PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(HdWolfiAnimationBenchmark PRIVATE
     ${HD_WOLFI_HOST_VULKAN} hdWolfi hd hdx hdsi hgi usd usdGeom usdImaging)
+
+add_executable(WhazabiEngineSkinningTest EngineSkinningTest.cpp)
+target_include_directories(WhazabiEngineSkinningTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(WhazabiEngineSkinningTest PRIVATE whazabi_engine)
+target_compile_definitions(WhazabiEngineSkinningTest PRIVATE
+    ENGINE_TEST_SHADERS="${CMAKE_SOURCE_DIR}/src/engine/shaders")
+add_test(NAME WhazabiEngineSkinningTest COMMAND WhazabiEngineSkinningTest)
+set_tests_properties(WhazabiEngineSkinningTest PROPERTIES LABELS "engine;gpu" TIMEOUT 60)
+
+add_executable(HdWolfiSkinningSceneIndexTest SkinningSceneIndexTest.cpp)
+target_compile_features(HdWolfiSkinningSceneIndexTest PRIVATE cxx_std_20)
+target_include_directories(HdWolfiSkinningSceneIndexTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_definitions(HdWolfiSkinningSceneIndexTest PRIVATE
+    HD_WOLFI_TEST_SKINNED_SCENE="${CMAKE_CURRENT_SOURCE_DIR}/resources/skinned-mesh.usda")
+target_link_libraries(HdWolfiSkinningSceneIndexTest PRIVATE
+    ${HD_WOLFI_HOST_VULKAN} hdWolfi whazabi_engine usdImaging hdsi hd usd Threads::Threads)
+add_test(NAME HdWolfiSkinningSceneIndexTest COMMAND HdWolfiSkinningSceneIndexTest)
+set_tests_properties(HdWolfiSkinningSceneIndexTest PROPERTIES LABELS "hydra;cpu" TIMEOUT 60)

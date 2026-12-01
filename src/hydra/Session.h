@@ -77,8 +77,33 @@ struct HdWolfiMeshGeometry {
   std::map<TfToken, std::vector<glm::vec2>> cornerUvs;
   glm::vec3 localCenter{0.0f};
 };
+// Static linear-blend skinning inputs of a mesh, per rest point.
+struct HdWolfiSkinData {
+  // (joint index, weight) pairs, influencesPerPoint per point, or one shared set
+  // when constantInfluences.
+  std::vector<glm::vec2> influences;
+  int influencesPerPoint = 0;
+  bool constantInfluences = false;
+  glm::mat4 geomBindTransform{1.0f};
+  // Blend shape offsets (xyz, w = shape index) and each point's [begin, end) range.
+  std::vector<glm::vec4> blendShapeOffsets;
+  std::vector<glm::ivec2> blendShapeOffsetRanges;
+  // Joints with a nonzero weight, for posed bounds.
+  std::vector<uint32_t> joints;
+  // Largest displacement any blend shape combination with weights in [-1, 1]
+  // can add to a point.
+  float blendShapeReach = 0.0f;
+};
+// Per-frame skinning inputs: joint matrices map rest points to prim-local space.
+struct HdWolfiSkinPose {
+  std::vector<glm::mat4> joints;
+  std::vector<float> blendShapeWeights;
+};
 struct HdWolfiMeshData {
   std::shared_ptr<const HdWolfiMeshGeometry> geometry;
+  // Set for meshes skinned by the GPU; geometry then holds the rest pose.
+  std::shared_ptr<const HdWolfiSkinData> skin;
+  std::shared_ptr<const HdWolfiSkinPose> pose;
   uint64_t revision = 0;
   SdfPath materialPath;
   glm::mat4 transform{1.0f};
@@ -144,6 +169,8 @@ struct HdWolfiSceneSnapshot {
   uint64_t meshVersion = 0, materialVersion = 0, subsetVersion = 0;
   // Bumped by transform-only mesh updates, which keep mesh revisions.
   uint64_t transformVersion = 0;
+  // Bumped by skinning pose updates, which keep mesh revisions.
+  uint64_t poseVersion = 0;
 };
 
 // Renderer-owned scene state populated solely from Hydra 2.0 data sources.
@@ -155,6 +182,8 @@ class HD_WOLFI_API HdWolfiSession final {
   // Update only a mesh's transform. Returns false when the caller must upsert
   // instead (unknown mesh, or instancers that expand prototype transforms).
   bool UpdateMeshTransform(const SdfPath& id, const glm::mat4& transform);
+  // Update only a skinned mesh's pose. Returns false when the caller must upsert.
+  bool UpdateMeshPose(const SdfPath& id, std::shared_ptr<const HdWolfiSkinPose> pose);
   void RemoveMesh(const SdfPath& id, uint64_t registration = 0);
   uint64_t UpsertCurve(const SdfPath& id, HdWolfiCurveData curve);
   void RemoveCurve(const SdfPath& id, uint64_t registration = 0);
@@ -220,6 +249,7 @@ class HD_WOLFI_API HdWolfiSession final {
   uint64_t _lightingVersion = 0;
   uint64_t _meshVersion = 0, _materialVersion = 0, _subsetVersion = 0;
   uint64_t _transformVersion = 0;
+  uint64_t _poseVersion = 0;
   mutable uint64_t _expandedMeshVersion = ~uint64_t(0);
   mutable std::map<SdfPath, HdWolfiMeshData> _expandedMeshes;
   uint64_t _lastRendererSyncVersion = 0;

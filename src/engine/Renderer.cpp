@@ -23,6 +23,8 @@
 #include "EnvironmentPass.h"
 #include "FrameData.h"
 #include "SSAOPass.h"
+#include "Skinning.h"
+#include "SkinningPass.h"
 #include "LightingPass.h"
 #include "TAAPass.h"
 #include "SurfaceBatch.h"
@@ -118,13 +120,23 @@ struct Group {
   glm::mat4 transform{1};
   bool selected = false, visible = true;
   int primId = 0, instanceId = -1;
+  // Skinned groups: rest corners and skinning inputs on the GPU (null when the
+  // group is not skinned), the constant part of the dispatch, and object-space
+  // bounds of the current pose.
+  std::shared_ptr<SkinningPass::Set> skin;
+  std::shared_ptr<const RenderSkin> skinData;
+  SkinningPass::Constants skinConstants;
+  bool posed = false;
+  glm::vec3 posedCenter{0}, posedExtents{0};
 };
 Bounds WorldBounds(const Group& group) {
-  const glm::vec4 center = group.transform * glm::vec4(group.geometry->center, 1);
+  const glm::vec3 localCenter = group.posed ? group.posedCenter : group.geometry->center;
+  const glm::vec3 localExtents = group.posed ? group.posedExtents : group.geometry->extents;
+  const glm::vec4 center = group.transform * glm::vec4(localCenter, 1);
   const glm::mat3 transform(group.transform);
-  const glm::vec3 extents = glm::abs(transform[0]) * group.geometry->extents.x +
-                           glm::abs(transform[1]) * group.geometry->extents.y +
-                           glm::abs(transform[2]) * group.geometry->extents.z;
+  const glm::vec3 extents = glm::abs(transform[0]) * localExtents.x +
+                           glm::abs(transform[1]) * localExtents.y +
+                           glm::abs(transform[2]) * localExtents.z;
   return {center, glm::vec4(extents, 0)};
 }
 
@@ -291,6 +303,8 @@ struct BindlessBatch {
   std::vector<size_t> groups;
   // Where each group's corners live in the vertex buffer, for in-place patches.
   std::vector<detail::SurfaceBatchPlan::Range> ranges;
+  // The vertex buffer as skinning output, when the batch holds skinned groups.
+  std::shared_ptr<SkinningPass::Set> skinVertices;
 };
 using BindlessBatches = std::vector<BindlessBatch>;
 struct BindlessDescriptors {
@@ -410,6 +424,8 @@ struct FrameSlot {
   FrameSlot& operator=(FrameSlot&&) = default;
   FrameSlot(const FrameSlot&) = delete;
   std::shared_ptr<whzcore::Buffer> uniform, selection;
+  // Joint matrices and blend shape weights read by this slot's skinning dispatches.
+  std::shared_ptr<SkinningPass::Set> skinPose;
   std::shared_ptr<TargetSet> targets;
   std::shared_ptr<BindlessDescriptors> bindless;
 };
@@ -499,6 +515,10 @@ struct Renderer::Impl {
   LightingPass lighting;
   SSAOPass ssao;
   CullingComputePass culling;
+  SkinningPass skinning;
+  // Bumped when skinned batch vertices must be rewritten (new pose, rebuilt or
+  // patched batches); Record skins again when it differs from skinnedGeneration.
+  uint64_t skinGeneration = 0, skinnedGeneration = ~uint64_t(0);
   TAAPass taa;
   EnvironmentPass environmentPass;
   // Dome images by file, plus the uniform white fallback.
@@ -705,7 +725,7 @@ struct Renderer::Impl {
   std::map<std::string, double> stats;
   uint64_t meshVersion = ~uint64_t(0), materialVersion = ~uint64_t(0),
            subsetVersion = ~uint64_t(0), lightVersion = ~uint64_t(0),
-           transformVersion = ~uint64_t(0);
+           transformVersion = ~uint64_t(0), poseVersion = ~uint64_t(0);
   // Bumped whenever group transforms or geometry bounds may have changed, so
   // Record re-uploads per-draw transforms and culling bounds only then.
   uint64_t drawDataGeneration = 0;
@@ -720,6 +740,141 @@ struct Renderer::Impl {
     transformVersion = input.transformVersion;
     ++drawDataGeneration;
     stats["transformUpdates"]++;
+  }
+  // Upload a skinned group's rest corners and skinning inputs. Layout matches
+  // the offsets in shaders/skinning.slang.
+  void CreateSkin(Group& group, const RenderMesh& mesh, std::span<const uint32_t> cornerPoints) {
+    const RenderSkin& skin = *mesh.skin;
+    const auto& corners = group.geometry->corners;
+    if (cornerPoints.size() != corners.size()) return;
+    skinning.ensure(*context, info.shaderDirectory);
+    auto align = [](size_t bytes) { return (bytes + 15) & ~size_t(15); };
+    SkinningPass::Constants c;
+    size_t size = corners.size() * sizeof(Vertex);
+    const size_t pointsOffset = size;
+    size = align(size + cornerPoints.size_bytes());
+    const size_t influencesOffset = size;
+    size = align(size + skin.influences.size_bytes());
+    const size_t rangesOffset = size;
+    size = align(size + skin.blendShapeOffsetRanges.size_bytes());
+    const size_t offsetsOffset = size;
+    size = std::max<size_t>(align(size + skin.blendShapeOffsets.size_bytes()), 16);
+    const auto& limits = context->physicalDevice().properties().properties.limits;
+    if (size > limits.maxStorageBufferRange) {
+      stats["skinningOversized"]++;
+      return;  // Drawn in rest pose.
+    }
+    std::vector<std::byte> bytes(size);
+    auto put = [&](size_t offset, auto span) {
+      if (!span.empty()) std::memcpy(bytes.data() + offset, span.data(), span.size_bytes());
+    };
+    put(0, std::span(corners));
+    put(pointsOffset, cornerPoints);
+    put(influencesOffset, skin.influences);
+    put(rangesOffset, skin.blendShapeOffsetRanges);
+    put(offsetsOffset, skin.blendShapeOffsets);
+    c.cornerPointsOffset = uint32_t(pointsOffset);
+    c.influencesOffset = uint32_t(influencesOffset);
+    c.rangesOffset = uint32_t(rangesOffset);
+    c.offsetsOffset = uint32_t(offsetsOffset);
+    c.rangeCount = uint32_t(skin.blendShapeOffsetRanges.size());
+    c.stride = uint32_t(std::max(skin.influencesPerPoint, 0));
+    c.flags = skin.constantInfluences ? 1u : 0u;
+    group.skin = skinning.makeSet(SkinningPass::SKIN_SET,
+                                  UploadBuffer(bytes.data(), size,
+                                               VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
+    group.skinConstants = c;
+    group.skinData = mesh.skin;
+    stats["skinUploadBytes"] += double(size);
+  }
+  static void PoseGroup(Group& group, const RenderMesh& mesh) {
+    if (!group.skin || !group.skinData) return;
+    PosedBounds(*group.skinData, mesh.pose, group.geometry->center, group.geometry->extents,
+                group.posedCenter, group.posedExtents);
+    group.posed = true;
+  }
+  // Apply pose-only edits: posed bounds now, vertices in the next Record.
+  void UpdatePoses(const RenderScene& input) {
+    for (const auto& [key, mesh] : input.meshes) {
+      if (!mesh.skin) continue;
+      if (auto cached = scene.meshes.find(key); cached != scene.meshes.end())
+        cached->second.pose = mesh.pose;
+      if (auto entry = meshes.find(key); entry != meshes.end())
+        for (const auto& group : entry->second.groups) PoseGroup(*group, mesh);
+    }
+    poseVersion = input.poseVersion;
+    ++drawDataGeneration;
+    ++skinGeneration;
+    stats["poseUpdates"]++;
+  }
+  // Skin every skinned group into the batch vertex buffers when the pose or
+  // the batches changed since the last dispatch.
+  void RecordSkinning(VkCommandBuffer cmd, FrameSlot& frame) {
+    if (!batches || skinnedGeneration == skinGeneration) return;
+    skinnedGeneration = skinGeneration;
+    struct PoseRange {
+      uint32_t poseOffset, weightOffset, weightCount, jointCount;
+    };
+    std::map<std::string_view, PoseRange> ranges;
+    std::vector<glm::vec4> pose;
+    for (const auto& group : groups) {
+      if (!group->skin || ranges.contains(group->object)) continue;
+      const auto mesh = scene.meshes.find(group->object);
+      if (mesh == scene.meshes.end()) continue;
+      const RenderPose& p = mesh->second.pose;
+      PoseRange range{uint32_t(pose.size() * sizeof(glm::vec4)), 0,
+                      uint32_t(p.blendShapeWeights.size()), uint32_t(p.joints.size())};
+      for (const glm::mat4& m : p.joints) {
+        const glm::mat3 normal = glm::inverseTranspose(glm::mat3(m));
+        pose.insert(pose.end(), {m[0], m[1], m[2], m[3], glm::vec4(normal[0], 0),
+                                 glm::vec4(normal[1], 0), glm::vec4(normal[2], 0)});
+      }
+      range.weightOffset = uint32_t(pose.size() * sizeof(glm::vec4));
+      for (size_t i = 0; i < p.blendShapeWeights.size(); i += 4) {
+        glm::vec4 weights(0);
+        for (size_t k = 0; k < 4 && i + k < p.blendShapeWeights.size(); ++k)
+          weights[int(k)] = p.blendShapeWeights[i + k];
+        pose.push_back(weights);
+      }
+      ranges.emplace(group->object, range);
+    }
+    if (ranges.empty()) return;
+    const size_t bytes = std::max<size_t>(pose.size() * sizeof(glm::vec4), 16);
+    if (!frame.skinPose || frame.skinPose->buffer->size() < bytes)
+      frame.skinPose = skinning.makeSet(
+          SkinningPass::POSE_SET,
+          context->createPersistentBuffer(std::max(bytes, size_t(64) << 10),
+                                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                                          "skinning pose"));
+    if (!pose.empty()) {
+      frame.skinPose->buffer->copyDataToBuffer(pose.data(), pose.size() * sizeof(glm::vec4));
+      frame.skinPose->buffer->upload();
+    }
+    skinning.begin(cmd);
+    size_t corners = 0;
+    for (const auto& batch : *batches) {
+      if (!batch.skinVertices) continue;
+      for (const auto& range : batch.ranges) {
+        const Group& group = *groups[range.group];
+        if (!group.skin) continue;
+        const auto found = ranges.find(group.object);
+        if (found == ranges.end()) continue;
+        SkinningPass::Constants c = group.skinConstants;
+        c.count = uint32_t(range.count);
+        c.source = uint32_t(range.source);
+        c.destination = uint32_t(range.destination);
+        c.poseOffset = found->second.poseOffset;
+        c.weightOffset = found->second.weightOffset;
+        c.weightCount = found->second.weightCount;
+        c.jointCount = found->second.jointCount;
+        skinning.dispatch(cmd, *frame.skinPose, *group.skin, *batch.skinVertices, c);
+        corners += range.count;
+      }
+    }
+    skinning.end(cmd);
+    stats["skinningDispatches"]++;
+    stats["skinnedCorners"] = double(corners);
+    stats["skinningPoseBytes"] = double(pose.size() * sizeof(glm::vec4));
   }
   VkFormat outputFormat = VK_FORMAT_UNDEFINED;
   explicit Impl(RendererCreateInfo i)
@@ -1127,6 +1282,12 @@ struct Renderer::Impl {
           };
           batch.pickingIds = UploadBuffer(plan.ids.data(),
                                           plan.ids.size() * sizeof(glm::ivec2), storage);
+          if (std::any_of(batch.groups.begin(), batch.groups.end(),
+                          [&](size_t group) { return nextGroups[group]->skin != nullptr; })) {
+            skinning.ensure(*context, info.shaderDirectory);
+            batch.skinVertices =
+                skinning.makeSet(SkinningPass::VERTEX_SET, batch.buffers[0]);
+          }
           next->push_back(std::move(batch));
           planStart = Clock::now();
         });
@@ -1463,6 +1624,7 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
                                  r.subsetVersion == input.subsetVersion;
   if (surfacesUnchanged && r.transformVersion != input.transformVersion)
     r.UpdateTransforms(input);
+  if (surfacesUnchanged && r.poseVersion != input.poseVersion) r.UpdatePoses(input);
   if (surfacesUnchanged && r.lightVersion == input.lightingVersion) return;
   if (r.lightVersion != input.lightingVersion) {
     r.SyncEnvironments(input.lights, images);
@@ -1481,6 +1643,8 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
   std::map<Impl::GeometryKey, Impl::GeometryRequest> misses;
   std::map<std::string, Impl::MeshEntry> updates;
   std::vector<std::shared_ptr<Group>> groups;
+  // New skinned groups and the rest point of each of their corners.
+  std::vector<std::tuple<Group*, const RenderMesh*, std::vector<uint32_t>>> newSkins;
   size_t changedGroups = 0, missingCorners = 0;
   for (const auto& [key, mesh] : input.meshes) {
     const Impl::MeshEntry empty;
@@ -1543,6 +1707,11 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
       group->materialRevision = material.revision;
       group->materialSupported = material.supported;
       std::array uvNames{material.textures[0].uvName, material.textures[1].uvName};
+      if (mesh.skin && mesh.geometry) {
+        std::vector<uint32_t> points(list.size());
+        for (size_t k = 0; k < list.size(); ++k) points[k] = mesh.geometry->indices[list[k]];
+        newSkins.emplace_back(group.get(), &mesh, std::move(points));
+      }
       auto geometryKey = Impl::CacheKey(mesh.geometry.get(), uvNames, list);
       if (auto hit = r.geometries.find(geometryKey); hit != r.geometries.end())
         group->geometry = hit->second.lock();
@@ -1588,6 +1757,10 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
     for (auto& [key, request] : misses)
       for (auto* group : request.consumers) group->geometry = request.result;
   }
+  for (auto& [group, mesh, points] : newSkins)
+    if (group->geometry) r.CreateSkin(*group, *mesh, points);
+  for (const auto& group : groups)
+    if (group->skin) Impl::PoseGroup(*group, input.meshes.at(group->object));
   std::stable_sort(groups.begin(), groups.end(), [](const auto& a, const auto& b) {
     return a->material < b->material;
   });
@@ -1623,7 +1796,9 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
   r.materialVersion = input.materialVersion;
   r.subsetVersion = input.subsetVersion;
   r.transformVersion = input.transformVersion;
+  r.poseVersion = input.poseVersion;
   ++r.drawDataGeneration;
+  ++r.skinGeneration;
   r.stats["surfaceMeshes"] = input.meshes.size();
   r.stats["resourceSyncMs"] = Ms(start);
 }
@@ -1676,6 +1851,7 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   r.environmentPass.record(cmd, *environment, environmentUploads);
   std::vector<std::shared_ptr<const void>> deferredStaging;
   r.RecordDeferredCopies(cmd, deferredStaging);
+  r.RecordSkinning(cmd, f);
   if (request.enableTAA) r.EnsureTaaHistory(extent);
   auto targets = r.Targets(request, f, shadowFaces, environment);
   for (int i = 0; i < 4; ++i) {
@@ -2155,10 +2331,16 @@ std::vector<PickHit> Renderer::Pick(const glm::vec3& origin, const glm::vec3& di
   for (const auto& [key, m] : impl->scene.meshes) {
     if (!m.visible || !m.geometry || !visible.contains(key)) continue;
     const auto& g = *m.geometry;
+    // Skinned meshes are picked in their current pose.
+    std::vector<glm::vec3> posed;
+    if (m.skin && !g.points.empty()) posed = SkinPoints(g.points, *m.skin, m.pose);
+    auto vertexAt = [&](uint32_t index) {
+      return index < posed.size() ? posed[index] : g.point(index);
+    };
     for (size_t i = 0; i + 2 < g.indices.size(); i += 3) {
-      glm::vec3 a = m.transform * glm::vec4(g.point(g.indices[i]), 1),
-                b = m.transform * glm::vec4(g.point(g.indices[i + 1]), 1),
-                c = m.transform * glm::vec4(g.point(g.indices[i + 2]), 1);
+      glm::vec3 a = m.transform * glm::vec4(vertexAt(g.indices[i]), 1),
+                b = m.transform * glm::vec4(vertexAt(g.indices[i + 1]), 1),
+                c = m.transform * glm::vec4(vertexAt(g.indices[i + 2]), 1);
       auto e1 = b - a, e2 = c - a, p = glm::cross(direction, e2);
       float det = glm::dot(e1, p), distance = -1;
       if (std::abs(det) > 1e-8f) {
