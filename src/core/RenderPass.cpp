@@ -15,7 +15,7 @@ RenderPass::RenderPass(const Context& ctx,
                        const std::vector<VkAttachmentStoreOp>& storeOp,
                        const std::vector<VkImageLayout>& layout,
                        VkPipelineBindPoint bindPoint, const std::string& name)
-    : _device(ctx.device()) {
+    : _dispatch(&ctx.vk()), _device(ctx.device()) {
   std::vector<VkAttachmentDescription> attachmentDescs;
   std::vector<VkAttachmentReference> colorReferences;
   std::vector<VkAttachmentReference> resolveReferences;
@@ -120,7 +120,8 @@ RenderPass::RenderPass(const Context& ctx,
       .pDependencies = deps.data(),
   };
 
-  VK_CHECK(vkCreateRenderPass(_device, &renderPassInfo, nullptr, &_renderPass));
+  VK_CHECK(
+      _dispatch->vkCreateRenderPass(_device, &renderPassInfo, nullptr, &_renderPass));
   ctx.setVkObjectName(_renderPass, VK_OBJECT_TYPE_RENDER_PASS, "Render pass: " + name);
 }
 
@@ -135,7 +136,7 @@ RenderPass::RenderPass(const Context& ctx, const std::vector<VkFormat> formats,
                        VkAttachmentLoadOp stencilLoadOp,
                        VkAttachmentStoreOp stencilStoreOp, bool multiView,
                        const std::string& name)
-    : _device(ctx.device()) {
+    : _dispatch(&ctx.vk()), _device(ctx.device()) {
   const bool sizesFit =
       formats.size() == initialLayouts.size() && formats.size() == finalLayouts.size() &&
       formats.size() == loadOp.size() && formats.size() == storeOp.size();
@@ -230,7 +231,8 @@ RenderPass::RenderPass(const Context& ctx, const std::vector<VkFormat> formats,
       .pDependencies = deps.data(),
   };
 
-  VK_CHECK(vkCreateRenderPass(_device, &renderPassInfo, nullptr, &_renderPass));
+  VK_CHECK(
+      _dispatch->vkCreateRenderPass(_device, &renderPassInfo, nullptr, &_renderPass));
   ctx.setVkObjectName(_renderPass, VK_OBJECT_TYPE_RENDER_PASS, "Render pass: " + name);
 }
 
@@ -245,7 +247,7 @@ RenderPass::RenderPass(const Context& ctx, const std::vector<VkFormat> formats,
                        uint32_t stencilAttachmentIndex, VkAttachmentLoadOp stencilLoadOp,
                        VkAttachmentStoreOp stencilStoreOp, bool multiView,
                        const std::string& name)
-    : _device(ctx.device()) {
+    : _dispatch(&ctx.vk()), _device(ctx.device()) {
   const bool sizesFit =
       formats.size() == initialLayouts.size() && formats.size() == finalLayouts.size() &&
       formats.size() == loadOp.size() && formats.size() == storeOp.size();
@@ -360,11 +362,14 @@ RenderPass::RenderPass(const Context& ctx, const std::vector<VkFormat> formats,
       .pDependencies = deps.data(),
   };
 
-  VK_CHECK(vkCreateRenderPass(_device, &renderPassInfo, nullptr, &_renderPass));
+  VK_CHECK(
+      _dispatch->vkCreateRenderPass(_device, &renderPassInfo, nullptr, &_renderPass));
   ctx.setVkObjectName(_renderPass, VK_OBJECT_TYPE_RENDER_PASS,
                       "Renderpass(FDM): " + name);
 }
 
-RenderPass::~RenderPass() { vkDestroyRenderPass(_device, _renderPass, nullptr); }
+RenderPass::~RenderPass() {
+  _dispatch->vkDestroyRenderPass(_device, _renderPass, nullptr);
+}
 
 }  // namespace whzcore

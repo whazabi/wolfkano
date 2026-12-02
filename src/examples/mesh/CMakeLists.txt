@@ -17,49 +17,67 @@ foreach(target ${TARGET_NAMES})
 
         target_include_directories(${target} PRIVATE ${PROJECT_SOURCE_DIR}/../..)
         target_link_libraries(${target} PUBLIC whazabi_core whazabi_engine glfw)
+        set_example_slang_runtime(${target})
 endforeach()
 
-# Copy the resources directory but exclude models subfolder
-file(COPY resources DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
+add_library(whazabi_mesh_upload STATIC MeshUpload.cpp)
+target_link_libraries(whazabi_mesh_upload PUBLIC whazabi_engine
+    PRIVATE meshoptimizer::meshoptimizer)
+foreach(target Mesh MeshDirect MeshIndirect MeshGPUCull)
+        target_link_libraries(${target} PRIVATE whazabi_mesh_upload)
+endforeach()
 
-# Create the models directory if it doesn't exist
-add_custom_command(
-    TARGET Mesh PRE_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory
-            ${CMAKE_CURRENT_BINARY_DIR}/resources/models
-    COMMENT "Creating models directory"
-)
+set(example_shader_dir "${CMAKE_CURRENT_SOURCE_DIR}/resources/shaders")
+set(engine_shader_dir "${CMAKE_SOURCE_DIR}/src/engine/shaders")
 
-# Find all model files in the source directory
-file(GLOB MODEL_FILES ${CMAKE_CURRENT_SOURCE_DIR}/../resources/models/*)
+stage_example_shaders(Mesh
+    "${example_shader_dir}/bindful.slang" "${example_shader_dir}/common.slang")
+stage_example_shaders(MeshDirect
+    "${example_shader_dir}/direct.slang" "${example_shader_dir}/common.slang")
+stage_example_shaders(MeshIndirect
+    "${example_shader_dir}/indirect.slang" "${example_shader_dir}/common.slang")
+stage_example_shaders(MeshGPUCull
+    "${example_shader_dir}/indirect.slang" "${example_shader_dir}/common.slang"
+    "${engine_shader_dir}/culling.slang")
 
-# Create individual symlinks for each model file (or copy on Windows)
-foreach(MODEL_FILE ${MODEL_FILES})
-    get_filename_component(FILE_NAME ${MODEL_FILE} NAME)
+set(deferred_shader_dir "$<TARGET_FILE_DIR:Deferred>/resources/engine-shaders")
+add_custom_target(DeferredShaderResources
+    COMMAND ${CMAKE_COMMAND} -E rm -rf "${deferred_shader_dir}"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${engine_shader_dir}" "${deferred_shader_dir}"
+    VERBATIM)
+add_dependencies(Deferred DeferredShaderResources)
+
+# All mesh example executables share their output directory in each configuration.
+set(model_dir "$<TARGET_FILE_DIR:Mesh>/resources/models")
+add_custom_target(MeshModelResources
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${model_dir}"
+    VERBATIM)
+file(GLOB model_files CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../resources/models/*")
+foreach(model IN LISTS model_files)
+    get_filename_component(filename "${model}" NAME)
     if(WIN32)
-        # Copy files on Windows to avoid permission issues
-        add_custom_command(
-            TARGET Mesh POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy
-                    ${MODEL_FILE}
-                    ${CMAKE_CURRENT_BINARY_DIR}/resources/models/${FILE_NAME}
-            COMMENT "Copying ${FILE_NAME}"
-        )
+        set(stage_model copy_if_different)
     else()
-        # Use symlinks on Unix-like systems
-        add_custom_command(
-            TARGET Mesh POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E create_symlink
-                    ${MODEL_FILE}
-                    ${CMAKE_CURRENT_BINARY_DIR}/resources/models/${FILE_NAME}
-            COMMENT "Creating symlink for ${FILE_NAME}"
-        )
+        set(stage_model create_symlink)
     endif()
+    add_custom_command(TARGET MeshModelResources POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E ${stage_model} "${model}" "${model_dir}/${filename}"
+        VERBATIM)
+endforeach()
+if(WIN32)
+    add_custom_command(TARGET MeshModelResources POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:slang::slang>" "$<TARGET_FILE:slang::slang-glslang>"
+            "$<TARGET_FILE_DIR:Mesh>"
+        VERBATIM)
+endif()
+foreach(target IN LISTS TARGET_NAMES)
+    add_dependencies(${target} MeshModelResources)
 endforeach()
 
-# Set installation rules for deployment
-install(TARGETS ${TARGET_NAMES}
-        RUNTIME DESTINATION bin)
-        
-install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/resources
-        DESTINATION bin)
+install(TARGETS ${TARGET_NAMES} RUNTIME DESTINATION bin)
+install(CODE [[
+    file(REMOVE_RECURSE "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/bin/resources/engine-shaders")
+]])
+install(DIRECTORY "${engine_shader_dir}/" DESTINATION bin/resources/engine-shaders
+    FILES_MATCHING PATTERN "*.slang")

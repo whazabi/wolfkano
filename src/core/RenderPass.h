@@ -55,6 +55,7 @@ class RenderPass final {
   VkRenderPass vkRenderPass() const { return _renderPass; };
 
  private:
+  const VolkDeviceTable* _dispatch = nullptr;
   VkDevice _device = VK_NULL_HANDLE;
   VkRenderPass _renderPass = VK_NULL_HANDLE;
 };

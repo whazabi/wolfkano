@@ -50,6 +50,7 @@ class Swapchain {
                       const VkExtent2D& extent);
   void createSemaphores(const Context& context);
 
+  const VolkDeviceTable* _dispatch = nullptr;
   VkDevice _device = VK_NULL_HANDLE;
   VkSwapchainKHR _swapchain = VK_NULL_HANDLE;
   VkQueue _presentQueue = VK_NULL_HANDLE;

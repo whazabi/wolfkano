@@ -197,9 +197,6 @@ cmake --build build -j$(nproc)
 The project uses **vcpkg** for dependency management. All dependencies are automatically installed during configuration:
 
 - **vulkan** - Vulkan SDK headers and loader
-- **glslang** - Khronos reference compiler for GLSL/HLSL
-- **spirv-reflect** - SPIRV reflection library
-- **spirv-tools** - SPIRV optimizer and tools
 - **volk** - Meta-loader for Vulkan
 - **vulkan-memory-allocator** - AMD's Vulkan Memory Allocator
 - **glm** - OpenGL Mathematics library
@@ -210,8 +207,26 @@ The project uses **vcpkg** for dependency management. All dependencies are autom
 - **shader-slang** - Slang shading language compiler
 - **imgui** - Immediate mode GUI library
 - **bshoshany-thread-pool** - Fast C++ thread pool library
+- **OpenUSD 26.08** - Hydra and Vulkan imaging support
 
 All dependencies are managed through vcpkg for better version control and cross-platform consistency.
+
+### Shader assets
+
+The engine and examples compile Slang source to SPIR-V 1.3 at runtime. The
+example executables load their modules from `resources/shaders/<example>` beside
+the executable. Deferred and hdWolfi load the shared `resources/engine-shaders`
+bundle. The original example shaders live in the
+[deprecated GLSL archive](src/examples/deprecated-glsl/README.md) for reference.
+
+Renderer installs include the Slang compiler and `slang-glslang`, which Slang
+uses to optimize SPIR-V. The Slang GLSL frontend is excluded. The OpenUSD 26.08
+Vulkan backend retains its own transitive `shaderc`, `glslang`, and `spirv-tools`
+dependencies.
+
+The mesh examples use `resources/models/Bistro.glb` by default. For an installed
+copy, place or link the Git LFS asset at `bin/resources/models/Bistro.glb` under
+the install prefix. Build-tree examples stage the local model automatically.
 
 ## Troubleshooting
 

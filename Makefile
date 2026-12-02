@@ -1,219 +1,118 @@
-# Makefile for whazabi_renderer project with vcpkg support
+# Native CMake build targets for Linux and other Unix systems.
 
-# Default configuration
 CONFIG ?= Debug
-BUILD_DIR = build
-CORES := $(shell nproc)
+GENERATOR ?= auto
 
-# vcpkg configuration
-ifndef VCPKG_ROOT
-$(error VCPKG_ROOT is not set. Please set it to your vcpkg installation directory)
-endif
-
-TOOLCHAIN_FILE := $(VCPKG_ROOT)/scripts/buildsystems/vcpkg.cmake
-
-.PHONY: all clean configure build rebuild vcpkg-setup check-deps setup-libs
+.PHONY: all configure build hydra clean rebuild debug release vcpkg-config install \
+	test test-hydra update-hydra-golden \
+	run-triangle run-mesh run-mesh-direct run-mesh-indirect run-gpu-culling run-deferred help
 
 all: build
 
-# Check system dependencies
-check-deps:
-	@echo "Checking system dependencies..."
-	@which cmake >/dev/null 2>&1 || (echo "Error: cmake not found. Please install cmake." && exit 1)
-	@which ninja >/dev/null 2>&1 || (echo "Error: ninja not found. Please install ninja-build." && exit 1)
-	@which pkg-config >/dev/null 2>&1 || (echo "Error: pkg-config not found. Please install pkgconfig." && exit 1)
-	@test -d "$(VCPKG_ROOT)" || (echo "Error: VCPKG_ROOT directory does not exist: $(VCPKG_ROOT)" && exit 1)
-	@test -f "$(TOOLCHAIN_FILE)" || (echo "Error: vcpkg toolchain file not found: $(TOOLCHAIN_FILE)" && exit 1)
-	@echo "All dependencies found ✓"
+CMAKE ?= cmake
+CTEST ?= ctest
+BUILD_DIR ?= build
+JOBS ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+# vcpkg can build dependencies during CMake configuration.
+export VCPKG_MAX_CONCURRENCY ?= $(JOBS)
+CMAKE_ARGS ?=
+CTEST_ARGS ?=
 
-# Setup vcpkg (run once after cloning)
-vcpkg-setup:
-	@echo "Setting up vcpkg dependencies..."
-	@if [ ! -d "$(VCPKG_ROOT)" ]; then \
-		echo "vcpkg not found. Please install vcpkg first:"; \
-		echo "  git clone https://github.com/Microsoft/vcpkg.git"; \
-		echo "  cd vcpkg && ./bootstrap-vcpkg.sh"; \
-		echo "  export VCPKG_ROOT=\$$(pwd)"; \
-		exit 1; \
+# With auto, let CMake select its default or reuse the cached generator.
+ifeq ($(GENERATOR),auto)
+GENERATOR_ARGS :=
+else ifeq ($(GENERATOR),ninja)
+GENERATOR_ARGS := -G "Ninja"
+else ifeq ($(GENERATOR),make)
+GENERATOR_ARGS := -G "Unix Makefiles"
+else
+GENERATOR_ARGS := -G "$(GENERATOR)"
+endif
+
+# Existing caches retain their toolchain; fresh builds can use VCPKG_ROOT.
+ifneq ($(strip $(VCPKG_ROOT)),)
+TOOLCHAIN_ARGS := -DCMAKE_TOOLCHAIN_FILE="$(VCPKG_ROOT)/scripts/buildsystems/vcpkg.cmake"
+# Merely adding CMAKE_TOOLCHAIN_FILE to an already initialized cache does not
+# load it. vcpkg records this marker when its toolchain actually runs.
+FRESH_ARGS := $(shell if [ -f "$(BUILD_DIR)/CMakeCache.txt" ] && \
+	! grep -q '^Z_VCPKG_ROOT_DIR:INTERNAL=' "$(BUILD_DIR)/CMakeCache.txt"; then \
+	printf '%s' --fresh; fi)
+endif
+
+configure:
+	@if [ -n "$(FRESH_ARGS)" ]; then \
+		echo "Refreshing CMake cache: vcpkg was not initialized. Installed dependencies are retained; custom cache options must be supplied again through CMAKE_ARGS."; \
 	fi
-	@echo "vcpkg found at $(VCPKG_ROOT) ✓"
+	$(CMAKE) $(FRESH_ARGS) -S . -B "$(BUILD_DIR)" $(GENERATOR_ARGS) $(TOOLCHAIN_ARGS) -DCMAKE_BUILD_TYPE="$(CONFIG)" $(CMAKE_ARGS)
 
-# Configure the build system with vcpkg
-configure: check-deps
-	@echo "Configuring build system with vcpkg..."
-	@echo "Using toolchain: $(TOOLCHAIN_FILE)"
-	@echo "Build type: $(CONFIG)"
-	cmake -B $(BUILD_DIR) \
-		-G Ninja \
-		-DCMAKE_TOOLCHAIN_FILE="$(TOOLCHAIN_FILE)" \
-		-DCMAKE_BUILD_TYPE=$(CONFIG) \
-		-DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+build: configure
+	$(CMAKE) --build "$(BUILD_DIR)" --config "$(CONFIG)" --parallel $(JOBS)
 
-# Clean vcpkg configuration (force reconfigure)
-vcpkg-config: 
-	@echo "Clean vcpkg configuration..."
-	rm -rf $(BUILD_DIR)
-	$(MAKE) configure
+hydra: configure
+	$(CMAKE) --build "$(BUILD_DIR)" --config "$(CONFIG)" --target hdWolfi --parallel $(JOBS)
 
-# Build the project
-build: configure setup-libs
-	@echo "Building project with $(CORES) cores..."
-	cmake --build $(BUILD_DIR) -j$(CORES)
-
-# Setup shared libraries for examples
-setup-libs: 
-	@echo "Setting up shared libraries for examples..."
-	@if [ -d "$(BUILD_DIR)/vcpkg_installed/x64-linux/lib" ]; then \
-		mkdir -p $(BUILD_DIR)/src/examples/mesh $(BUILD_DIR)/src/examples/triangle; \
-		cp $(BUILD_DIR)/vcpkg_installed/x64-linux/lib/*.so* $(BUILD_DIR)/src/examples/mesh/ 2>/dev/null || true; \
-		cp $(BUILD_DIR)/vcpkg_installed/x64-linux/lib/*.so* $(BUILD_DIR)/src/examples/triangle/ 2>/dev/null || true; \
-		echo "Shared libraries copied to example directories ✓"; \
-	fi
-
-# Clean the build directory
+# Clean compiled outputs without deleting the cache or installed dependencies.
+# A failed configure can leave a cache/build.ninja without its companion files.
 clean:
-	@echo "Cleaning build directory..."
-	rm -rf $(BUILD_DIR)
+	@if [ -f "$(BUILD_DIR)/CMakeCache.txt" ] && \
+		{ { [ -f "$(BUILD_DIR)/build.ninja" ] && [ -f "$(BUILD_DIR)/CMakeFiles/rules.ninja" ]; } || \
+		  { [ -f "$(BUILD_DIR)/Makefile" ] && [ -f "$(BUILD_DIR)/CMakeFiles/Makefile2" ]; }; }; then \
+		$(CMAKE) --build "$(BUILD_DIR)" --config "$(CONFIG)" --target clean; \
+	else \
+		echo "Skipping clean: no complete generated build system in $(BUILD_DIR). Run make configure to regenerate it."; \
+	fi
 
-# Rebuild from scratch  
-rebuild: clean build
+rebuild:
+	$(MAKE) clean
+	$(MAKE) build
 
-# Build with debug configuration
 debug:
-	@$(MAKE) CONFIG=Debug build
+	$(MAKE) build CONFIG=Debug
 
-# Build with release configuration (recommended)
 release:
-	@$(MAKE) CONFIG=Release build
+	$(MAKE) build CONFIG=Release
 
-# Install system dependencies (Ubuntu/Debian)
-install-deps-ubuntu:
-	@echo "Installing system dependencies for Ubuntu/Debian..."
-	sudo apt-get update
-	sudo apt-get install -y build-essential cmake git curl zip unzip tar pkg-config ninja-build
-	sudo apt-get install -y libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
-	sudo apt-get install -y libgl1-mesa-dev libglu1-mesa-dev
-	@echo "Installing Vulkan SDK..."
-	@echo "Please install Vulkan SDK manually from: https://vulkan.lunarg.com/sdk/home#linux"
+vcpkg-config:
+	@test -n "$(VCPKG_ROOT)" || { echo "Set VCPKG_ROOT to your vcpkg installation." >&2; exit 1; }
+	$(MAKE) configure CMAKE_ARGS="--fresh $(CMAKE_ARGS)"
 
-# Install system dependencies (Fedora/CentOS/RHEL)
-install-deps-fedora:
-	@echo "Installing system dependencies for Fedora/CentOS/RHEL..."
-	sudo dnf install -y gcc-c++ cmake git curl zip unzip tar pkgconfig ninja-build
-	sudo dnf install -y libX11-devel libXrandr-devel libXinerama-devel libXcursor-devel libXi-devel
-	sudo dnf install -y mesa-libGL-devel mesa-libGLU-devel
-	sudo dnf install -y vulkan-headers vulkan-loader-devel vulkan-tools vulkan-validation-layers-devel
+install: build
+	$(CMAKE) --install "$(BUILD_DIR)" --config "$(CONFIG)" $(INSTALL_ARGS)
 
-# Install system dependencies (Arch Linux)
-install-deps-arch:
-	@echo "Installing system dependencies for Arch Linux..."
-	sudo pacman -S --needed base-devel cmake git curl zip unzip tar pkgconf ninja
-	sudo pacman -S --needed libx11 libxrandr libxinerama libxcursor libxi
-	sudo pacman -S --needed mesa glu vulkan-devel vulkan-tools vulkan-validation-layers
+test: build
+	$(CTEST) --test-dir "$(BUILD_DIR)" -C "$(CONFIG)" --output-on-failure $(CTEST_ARGS)
 
-# Install the project
-install:
-	cmake --install $(BUILD_DIR) --config $(CONFIG)
+test-hydra: build
+	$(CTEST) --test-dir "$(BUILD_DIR)" -C "$(CONFIG)" --output-on-failure --no-tests=error -R '^HdWolfi' $(CTEST_ARGS)
 
-# Run examples with proper library path setup
-run-triangle: build
-	@echo "Running Triangle example..."
-	@cd $(BUILD_DIR)/src/examples/triangle && \
-	export LD_LIBRARY_PATH="../../../vcpkg_installed/x64-linux/lib:$$LD_LIBRARY_PATH" && \
-	./Triangle
+update-hydra-golden:
+	@echo "The current Hydra tests do not use golden images. Run make test-hydra." >&2
+	@exit 1
 
-run-mesh: build
-	@echo "Running Mesh example..."
-	@cd $(BUILD_DIR)/src/examples/mesh && \
-	export LD_LIBRARY_PATH="../../../vcpkg_installed/x64-linux/lib:$$LD_LIBRARY_PATH" && \
-	./Mesh
+run-triangle: EXAMPLE_DIR = triangle
+run-triangle: EXAMPLE = Triangle
+run-mesh: EXAMPLE = Mesh
+run-mesh-direct: EXAMPLE = MeshDirect
+run-mesh-indirect: EXAMPLE = MeshIndirect
+run-gpu-culling: EXAMPLE = MeshGPUCull
+run-deferred: EXAMPLE = Deferred
 
-run-mesh-direct: build
-	@echo "Running MeshDirect example..."
-	@cd $(BUILD_DIR)/src/examples/mesh && \
-	export LD_LIBRARY_PATH="../../../vcpkg_installed/x64-linux/lib:$$LD_LIBRARY_PATH" && \
-	./MeshDirect
-
-run-mesh-indirect: build
-	@echo "Running MeshIndirect example..."
-	@cd $(BUILD_DIR)/src/examples/mesh && \
-	export LD_LIBRARY_PATH="../../../vcpkg_installed/x64-linux/lib:$$LD_LIBRARY_PATH" && \
-	./MeshIndirect
-
-run-gpu-culling: build
-	@echo "Running GPU Culling example..."
-	@cd $(BUILD_DIR)/src/examples/mesh && \
-	export LD_LIBRARY_PATH="../../../vcpkg_installed/x64-linux/lib:$$LD_LIBRARY_PATH" && \
-	./MeshGPUCull
-
-run-deferred: build
-	@echo "Running Deferred Rendering example..."
-	@cd $(BUILD_DIR)/src/examples/mesh && \
-	export LD_LIBRARY_PATH="../../../vcpkg_installed/x64-linux/lib:$$LD_LIBRARY_PATH" && \
-	./Deferred
-
-# Development helpers
-dev-setup: vcpkg-setup install-deps-ubuntu
-	@echo "Development environment setup complete!"
-	@echo "Next steps:"
-	@echo "  1. Set VCPKG_ROOT environment variable"
-	@echo "  2. Run 'make release' to build the project"
-
-# Show system information
-info:
-	@echo "=== Build Configuration ==="
-	@echo "Config: $(CONFIG)"
-	@echo "Build Dir: $(BUILD_DIR)" 
-	@echo "Cores: $(CORES)"
-	@echo "VCPKG_ROOT: $(VCPKG_ROOT)"
-	@echo "Toolchain: $(TOOLCHAIN_FILE)"
-	@echo ""
-	@echo "=== System Information ==="
-	@uname -a
-	@echo ""
-	@echo "=== Available Tools ==="
-	@which cmake ninja pkg-config gcc g++ || true
+EXAMPLE_DIR = mesh
+run-triangle run-mesh run-mesh-direct run-mesh-indirect run-gpu-culling run-deferred: build
+	@cd "$(BUILD_DIR)/src/examples/$(EXAMPLE_DIR)" && \
+		if [ -x "$(CONFIG)/$(EXAMPLE)" ]; then "./$(CONFIG)/$(EXAMPLE)"; else "./$(EXAMPLE)"; fi
 
 help:
-	@echo "=== WHAZABI Renderer Build System (with vcpkg) ==="
+	@echo "WHAZABI Renderer build targets"
+	@echo "  all/build, configure, clean, rebuild, debug, release, vcpkg-config"
+	@echo "  hydra builds the hdWolfi plugin (e.g. make hydra CONFIG=Release)"
+	@echo "  vcpkg-config resets the CMake cache and configures with vcpkg"
+	@echo "  install, test, test-hydra"
+	@echo "  run-triangle, run-mesh, run-mesh-direct, run-mesh-indirect"
+	@echo "  run-gpu-culling, run-deferred"
 	@echo ""
-	@echo "Build Targets:"
-	@echo "  all (default)     - Configure and build the project"
-	@echo "  configure         - Configure build system with vcpkg"
-	@echo "  vcpkg-config      - Clean vcpkg configuration (force reconfigure)"
-	@echo "  build             - Build the project"
-	@echo "  clean             - Remove the build directory"  
-	@echo "  rebuild           - Clean and rebuild from scratch"
-	@echo "  debug             - Build with Debug configuration"
-	@echo "  release           - Build with Release configuration (recommended)"
-	@echo "  install           - Install the project"
-	@echo ""
-	@echo "Setup Targets:"
-	@echo "  check-deps        - Check system dependencies"
-	@echo "  vcpkg-setup       - Setup vcpkg dependencies" 
-	@echo "  dev-setup         - Complete development setup (Ubuntu)"
-	@echo "  install-deps-ubuntu - Install Ubuntu/Debian dependencies"
-	@echo "  install-deps-fedora - Install Fedora/CentOS/RHEL dependencies"
-	@echo "  install-deps-arch   - Install Arch Linux dependencies"
-	@echo ""
-	@echo "Run Targets:"
-	@echo "  run-mesh          - Run the Mesh example"
-	@echo "  run-mesh-direct   - Run the MeshDirect example"
-	@echo "  run-mesh-indirect - Run the MeshIndirect example"
-	@echo "  run-gpu-culling   - Run the GPU Culling example"
-	@echo "  run-deferred      - Run the Deferred Rendering example"
-	@echo "  run-triangle      - Run the Triangle example"
-	@echo ""
-	@echo "Utility Targets:"
-	@echo "  info              - Show build configuration and system info"
-	@echo "  help              - Show this help message"
-	@echo ""
-	@echo "Configuration:"
-	@echo "  CONFIG=Debug|Release  - Set build configuration (default: Release)"
-	@echo "  VCPKG_ROOT=/path      - Set vcpkg installation path"
-	@echo ""
-	@echo "Examples:"
-	@echo "  make release          - Build release version"
-	@echo "  make CONFIG=Debug     - Build debug version"
-	@echo "  make dev-setup        - Setup development environment"
-	@echo "  make run-mesh         - Build and run mesh example"
+	@echo "Configuration: CONFIG=Debug|Release (default: Debug)"
+	@echo "Unix: GENERATOR=auto|ninja|make (or a full CMake generator name)"
+	@echo "Unix: BUILD_DIR=build, JOBS=<cores>, VCPKG_ROOT=<path>"
+	@echo "Unix: VCPKG_MAX_CONCURRENCY defaults to JOBS for vcpkg dependencies"
+	@echo "Unix: CMAKE_ARGS, CTEST_ARGS, INSTALL_ARGS pass extra tool arguments"

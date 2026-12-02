@@ -1,13 +1,14 @@
 #include <string>
 #include <vector>
 
+#include "MeshUpload.h"
 #include "core/Context.h"
 #include "core/FrameBuffer.h"
 #include "core/RenderPass.h"
 #include "core/Texture.h"
 #include "engine/Camera.h"
+#include "engine/Depth.h"
 #include "engine/GLFWUtils.h"
-#include "engine/GLTFLoader.h"
 #include "engine/RingBuffer.h"
 
 GLFWwindow* window = nullptr;
@@ -46,10 +47,10 @@ int main(int argc, char** argv) {
   whzcore::Context::enableSwapchainMaintenance1Feature();
 
   whzcore::Context context(windowHandle, validationLayers, instExtension, deviceExtension,
-                           0);
+                           0, "", getWindowDisplay());
 
   const VkExtent2D extents =
-      context.physicalDevice().surfaceCapabilities().minImageExtent;
+      getSwapchainExtent(window, context.physicalDevice().surfaceCapabilities());
   const VkFormat swapchainFormat = VK_FORMAT_B8G8R8A8_UNORM;
 
   context.createSwapchain(swapchainFormat, VK_COLORSPACE_SRGB_NONLINEAR_KHR,
@@ -71,8 +72,6 @@ int main(int argc, char** argv) {
 
   whzengine::RingBuffer camBuffer(framesInFlight, context, sizeof(UniformTransforms));
 
-  uint32_t numMeshes = 0;
-
   const auto cmdBuffer = cmdMgr.getCmdBufferToBegin();
 
   samplers.emplace_back(context.createSampler(
@@ -83,11 +82,13 @@ int main(int argc, char** argv) {
   whzengine::GLTFLoader gltfLoader;
   const auto exePath = utils::getExecutablePath();
   const auto modelDir = exePath.parent_path() / "resources/models/";
-  auto scene = gltfLoader.load((modelDir / "Bistro.glb").string());
-  std::cout << "Loaded GLTF model" << (modelDir / "Bistro.glb").string() << std::endl;
-  gltfLoader.convertModel2SingleBufferOptimized(context, cmdMgr, cmdBuffer, *scene.get(),
-                                                buffers, textures, samplers);
-  numMeshes = scene->meshes.size();
+  {
+    auto asset = gltfLoader.loadForRendering((modelDir / "Bistro.glb").string());
+    if (!asset) return 1;
+    const whzexample::MeshUpload meshUpload(asset->scene);
+    meshUpload.UploadOptimized(context, cmdMgr, cmdBuffer, buffers);
+    whzexample::UploadTextures(*asset, context, cmdMgr, cmdBuffer, textures);
+  }
   cmdMgr.endCmdBuffer(cmdBuffer);
   VkPipelineStageFlags flags = VK_PIPELINE_STAGE_TRANSFER_BIT;
   const auto submitInfo =
@@ -96,7 +97,7 @@ int main(int argc, char** argv) {
   cmdMgr.waitForCompletion();
 
   auto depthTexture =
-      context.createTexture(VK_IMAGE_TYPE_2D, VK_FORMAT_D24_UNORM_S8_UINT, 0,
+      context.createTexture(VK_IMAGE_TYPE_2D, whzengine::kDepthFormat, 0,
                             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
                             {
                                 .width = context.swapchain()->extent().width,
@@ -105,7 +106,7 @@ int main(int argc, char** argv) {
                             },
                             1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false,
                             VK_SAMPLE_COUNT_1_BIT, "depth buffer");
-  const auto shaderDir = exePath.parent_path() / "resources/shaders/";
+  const auto shaderDir = exePath.parent_path() / "resources/shaders/MeshDirect";
   constexpr uint32_t CAMERA_SET = 0;
   constexpr uint32_t TEXTURES_AND_SAMPLER_SET = 1;
   constexpr uint32_t VERTEX_INDEX_SET = 2;
@@ -114,11 +115,11 @@ int main(int argc, char** argv) {
   constexpr uint32_t BINDING_1 = 1;
   constexpr uint32_t BINDING_2 = 2;
   constexpr uint32_t BINDING_3 = 3;
+  const auto shader = shaderDir / "direct.slang";
   const auto vertexShader = context.createShaderModule(
-      (shaderDir / "bindless.vert").string(), VK_SHADER_STAGE_VERTEX_BIT, "main vertex");
-  const auto fragmentShader =
-      context.createShaderModule((shaderDir / "bindless.frag").string(),
-                                 VK_SHADER_STAGE_FRAGMENT_BIT, "main fragment");
+      shader.string(), VK_SHADER_STAGE_VERTEX_BIT, "vertexMain");
+  const auto fragmentShader = context.createShaderModule(
+      shader.string(), VK_SHADER_STAGE_FRAGMENT_BIT, "fragmentMain");
   const std::vector<whzcore::Pipeline::SetDescriptor> setLayout = {
       {
           .set = CAMERA_SET,  // set number
@@ -150,7 +151,7 @@ int main(int argc, char** argv) {
               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)},
       }};
 
-  const whzcore::Pipeline::GraphicsPipelineDescriptor gpDesc = {
+  whzcore::Pipeline::GraphicsPipelineDescriptor gpDesc = {
       .sets = setLayout,
       .vertexShader = vertexShader,
       .fragmentShader = fragmentShader,
@@ -163,7 +164,7 @@ int main(int argc, char** argv) {
       .viewport = context.swapchain()->extent(),
       .depthTestEnabled = true,
       .depthWriteEnabled = true,
-      .depthCompareOp = VK_COMPARE_OP_LESS,
+      .depthCompareOp = whzengine::kDepthCompareOp,
   };
 
   std::vector<std::unique_ptr<whzcore::FrameBuffer>> framebuffers(framesInFlight);
@@ -180,8 +181,8 @@ int main(int argc, char** argv) {
         nullptr, nullptr, "swapchain framebuffer " + std::to_string(framebuffers.size()));
   }
 
-  auto pipeline =
-      context.createGraphicsPipeline(gpDesc, renderPass->vkRenderPass(), "main");
+  gpDesc.renderPass = renderPass->vkRenderPass();
+  auto pipeline = context.createGraphicsPipeline(gpDesc, "main");
   pipeline->allocateDescriptors({
       {.set = CAMERA_SET, .count = 3},
       {.set = TEXTURES_AND_SAMPLER_SET, .count = 1},
@@ -209,7 +210,7 @@ int main(int argc, char** argv) {
   size_t frame = 0;
   size_t previousFrame = 0;
   const std::array<VkClearValue, 2> clearValues = {VkClearValue{.color = {r, g, b, 0.0f}},
-                                                   VkClearValue{.depthStencil = {1.0f}}};
+                                                   VkClearValue{.depthStencil = {whzengine::kDepthClear, 0}}};
 
   const glm::mat4 view = glm::translate(glm::mat4(1.0f), {0.0f, 0.0f, 0.5f});
   auto time = glfwGetTime();
@@ -271,6 +272,7 @@ int main(int argc, char** argv) {
 
     if (camera.isDirty()) {
       transform.view = camera.viewMatrix();
+      transform.projection = camera.projectionMatrix();
       camera.setNotDirty();
     }
     camBuffer.buffer()->copyDataToBuffer(&transform, sizeof(UniformTransforms));

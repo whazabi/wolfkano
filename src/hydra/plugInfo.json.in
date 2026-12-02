@@ -1,0 +1,20 @@
+{
+    "Plugins": [
+        {
+            "Info": {
+                "Types": {
+                    "HdWolfiPlugin": {
+                        "bases": ["HdRendererPlugin"],
+                        "displayName": "WOLFI",
+                        "priority": 0
+                    }
+                }
+            },
+            "LibraryPath": "$<TARGET_FILE_NAME:hdWolfi>",
+            "Name": "hdWolfi",
+            "ResourcePath": "resources",
+            "Root": "..",
+            "Type": "library"
+        }
+    ]
+}

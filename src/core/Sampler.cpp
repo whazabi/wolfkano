@@ -5,7 +5,7 @@ namespace whzcore {
 Sampler::Sampler(const Context& ctx, VkFilter minFilter, VkFilter magFilter,
                  VkSamplerAddressMode addressModeU, VkSamplerAddressMode addressModeV,
                  VkSamplerAddressMode addressModeW, float maxLod, const std::string& name)
-    : _device(ctx.device()) {
+    : _dispatch(&ctx.vk()), _device(ctx.device()) {
   const VkSamplerCreateInfo samplerInfo = {
       .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
       .magFilter = magFilter,
@@ -20,7 +20,7 @@ Sampler::Sampler(const Context& ctx, VkFilter minFilter, VkFilter magFilter,
       .minLod = 0,
       .maxLod = maxLod,
   };
-  VK_CHECK(vkCreateSampler(_device, &samplerInfo, nullptr, &_vkSampler));
+  VK_CHECK(_dispatch->vkCreateSampler(_device, &samplerInfo, nullptr, &_vkSampler));
   ctx.setVkObjectName(_vkSampler, VK_OBJECT_TYPE_SAMPLER, "Sampler: " + name);
 }
 
@@ -28,7 +28,7 @@ Sampler::Sampler(const Context& ctx, VkFilter minFilter, VkFilter magFilter,
                  VkSamplerAddressMode addressModeU, VkSamplerAddressMode addressModeV,
                  VkSamplerAddressMode addressModeW, float maxLod, bool compareEnable,
                  VkCompareOp compareOp, const std::string& name)
-    : _device(ctx.device()) {
+    : _dispatch(&ctx.vk()), _device(ctx.device()) {
   const VkSamplerCreateInfo samplerInfo = {
       .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
       .magFilter = magFilter,
@@ -45,10 +45,10 @@ Sampler::Sampler(const Context& ctx, VkFilter minFilter, VkFilter magFilter,
       .minLod = 0,
       .maxLod = maxLod,
   };
-  VK_CHECK(vkCreateSampler(_device, &samplerInfo, nullptr, &_vkSampler));
+  VK_CHECK(_dispatch->vkCreateSampler(_device, &samplerInfo, nullptr, &_vkSampler));
   ctx.setVkObjectName(_vkSampler, VK_OBJECT_TYPE_SAMPLER, "Sampler: " + name);
 }
 
-Sampler::~Sampler() { vkDestroySampler(_device, _vkSampler, nullptr); }
+Sampler::~Sampler() { _dispatch->vkDestroySampler(_device, _vkSampler, nullptr); }
 
 }  // namespace whzcore

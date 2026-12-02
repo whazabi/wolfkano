@@ -3,8 +3,8 @@
 #include <cstring>
 #include <string>
 
+#include "Allocator.h"
 #include "Context.h"
-#include "vk_mem_alloc.h"
 
 namespace whzcore {
 
@@ -60,7 +60,7 @@ Buffer::~Buffer() {
   }
 
   for (auto& [bufferViewFormat, bufferView] : _bufferViews) {
-    vkDestroyBufferView(_context->device(), bufferView, nullptr);
+    _context->vk().vkDestroyBufferView(_context->device(), bufferView, nullptr);
   }
 
   vmaDestroyBuffer(_allocator, _buffer, _allocation);
@@ -77,14 +77,30 @@ void Buffer::uploadStagingBufferToGPU(const VkCommandBuffer& cmdBuffer,
   VkBufferCopy region{.srcOffset = srcOffset, .dstOffset = dstOffset, .size = _size};
   ASSERT(_actualBufferIfStaging != nullptr,
          "_actualBufferIfStaging must be set in case of staging");
-  vkCmdCopyBuffer(cmdBuffer, vkBuffer(), _actualBufferIfStaging->vkBuffer(), 1, &region);
+  _context->vk().vkCmdCopyBuffer(cmdBuffer, vkBuffer(),
+                                 _actualBufferIfStaging->vkBuffer(), 1, &region);
 }
 
 void Buffer::copyDataToBuffer(const void* data, size_t size) const {
+  memcpy(map(), data, size);
+}
+
+void* Buffer::map() const {
   if (!_mappedMemory) {
     VK_CHECK(vmaMapMemory(_allocator, _allocation, &_mappedMemory));
   }
-  memcpy(_mappedMemory, data, size);
+  return _mappedMemory;
+}
+
+void Buffer::invalidate(VkDeviceSize offset, VkDeviceSize size) const {
+  VK_CHECK(vmaInvalidateAllocation(_allocator, _allocation, offset, size));
+}
+
+void Buffer::unmap() const {
+  if (_mappedMemory) {
+    vmaUnmapMemory(_allocator, _allocation);
+    _mappedMemory = nullptr;
+  }
 }
 
 VkDeviceAddress Buffer::vkDeviceAddress() const {
@@ -95,7 +111,8 @@ VkDeviceAddress Buffer::vkDeviceAddress() const {
   if (!_bufferDeviceAddress) {
     const VkBufferDeviceAddressInfo bdAddressInfo = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = _buffer};
-    _bufferDeviceAddress = vkGetBufferDeviceAddress(_context->device(), &bdAddressInfo);
+    _bufferDeviceAddress =
+        _context->vk().vkGetBufferDeviceAddress(_context->device(), &bdAddressInfo);
   }
   return _bufferDeviceAddress;
 #else
@@ -117,7 +134,8 @@ VkBufferView Buffer::requestBufferView(VkFormat viewFormat) {
                                        .range = _size};
 
   VkBufferView bufferView;
-  VK_CHECK(vkCreateBufferView(_context->device(), &createInfo, nullptr, &bufferView));
+  VK_CHECK(_context->vk().vkCreateBufferView(_context->device(), &createInfo, nullptr,
+                                             &bufferView));
   _bufferViews[viewFormat] = bufferView;
   return bufferView;
 }

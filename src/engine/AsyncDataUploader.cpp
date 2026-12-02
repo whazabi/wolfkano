@@ -55,8 +55,8 @@ AsyncDataUploader::AsyncDataUploader(whzcore::Context& ctx,
 
 AsyncDataUploader::~AsyncDataUploader() {
   _closeThreads = true;
-  _textureUploadThread.join();
-  _mipGenThread.join();
+  if (_textureUploadThread.joinable()) _textureUploadThread.join();
+  if (_mipGenThread.joinable()) _mipGenThread.join();
 
   for (auto& semaphore : _semaphores) {
     vkDestroySemaphore(_context.device(), semaphore, nullptr);
@@ -67,7 +67,7 @@ void AsyncDataUploader::startProcessing() {
   _textureUploadThread = std::thread([this]() {
     while (!_closeThreads) {
       if (_textureLoadTasks.size() > 0) {
-        auto textureLoadTask = _textureLoadTasks.front();
+        auto textureLoadTask = std::move(_textureLoadTasks.front());
         _textureLoadTasks.pop_front();
         auto textureUploadStagingBuffer = _context.createStagingBuffer(
             textureLoadTask.texture->vkDeviceSize(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
@@ -75,7 +75,7 @@ void AsyncDataUploader::startProcessing() {
         const auto cmdBuffer = _transferManager.getCmdBufferToBegin();
 
         textureLoadTask.texture->uploadOnly(cmdBuffer, textureUploadStagingBuffer.get(),
-                                            textureLoadTask.data);
+                                            textureLoadTask.pixels.BytePixels().data());
         textureLoadTask.texture->addReleaseBarrier(cmdBuffer,
                                                    _transferManager.queueFamilyIndex(),
                                                    _graphicsManager.queueFamilyIndex());
@@ -131,8 +131,8 @@ void AsyncDataUploader::startProcessing() {
   });
 }
 
-void AsyncDataUploader::queueTextureUploadTasks(const TextureLoadTask& task) {
-  _textureLoadTasks.push_back(task);
+void AsyncDataUploader::queueTextureUploadTasks(TextureLoadTask task) {
+  _textureLoadTasks.push_back(std::move(task));
 }
 
 }  // namespace whzengine

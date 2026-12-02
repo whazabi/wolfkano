@@ -14,6 +14,7 @@
 #include <GLFW/glfw3native.h>
 
 #include <glm/glm.hpp>
+#include <volk.h>
 
 #include "Camera.h"
 #include "Light.h"
@@ -31,3 +32,8 @@ extern int _height;
 extern bool _mouseLeftPressed;
 extern bool _mouseRightPressed;
 extern glm::vec2 _mousePos;
+// Borrowed display connection; GLFW retains ownership.
+void* getWindowDisplay();
+
+VkExtent2D getSwapchainExtent(GLFWwindow* window,
+                              const VkSurfaceCapabilitiesKHR& capabilities);

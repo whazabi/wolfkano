@@ -10,13 +10,17 @@
 #endif
 
 #include <algorithm>
+#include <filesystem>
 #include <functional>
 #include <glm/glm.hpp>
 #include <iostream>
 #include <iterator>
+#include <mutex>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "Allocator.h"
 #include "CommandQueueManager.h"
 #include "FrameBuffer.h"
 #include "Pipeline.h"
@@ -25,28 +29,43 @@
 #include "ShaderModule.h"
 #include "Texture.h"
 #include "Utils.h"
-#include "vk_mem_alloc.h"
 
 constexpr bool DEBUG_SHADER_PRINTF_CALLBACK = false;
 
 namespace whzcore {
+namespace {
+std::mutex loaderMutex;
+
+void checkVulkanResult(VkResult result, const char* function) {
+  if (result != VK_SUCCESS)
+    throw std::runtime_error(std::string(function) + " failed with VkResult " +
+                             std::to_string(result));
+}
+}  // namespace
 
 VkPhysicalDeviceFeatures Context::_physicalDeviceFeatures = {
     .independentBlend = VK_TRUE,
+    .multiDrawIndirect = VK_TRUE,
+    .drawIndirectFirstInstance = VK_TRUE,
     .vertexPipelineStoresAndAtomics = VK_TRUE,
     .fragmentStoresAndAtomics = VK_TRUE,
+    .shaderSampledImageArrayDynamicIndexing = VK_TRUE,
 };
 
 VkPhysicalDeviceVulkan11Features Context::_enable11Features = {
     .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
+    .shaderDrawParameters = VK_TRUE,
 };
 
 VkPhysicalDeviceVulkan12Features Context::_enable12Features = {
     .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+    .shaderSampledImageArrayNonUniformIndexing = VK_TRUE,
+    .runtimeDescriptorArray = VK_TRUE,
 };
 
 VkPhysicalDeviceVulkan13Features Context::_enable13Features = {
     .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+    .dynamicRendering = VK_TRUE,
 };
 
 VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR Context::_swapchainMaintenance1Features =
@@ -79,7 +98,11 @@ bool Context::_enableMultiViewFlag = false;
 Context::Context(void* window, const std::vector<std::string>& requestedLayers,
                  const std::vector<std::string>& requestedInstanceExts,
                  const std::vector<std::string>& requestedDeviceExts,
-                 VkQueueFlags requestedQueueTypes, const std::string& name) {
+                 VkQueueFlags requestedQueueTypes, const std::string& name,
+                 void* nativeDisplay,
+                 const std::function<bool(VkPhysicalDevice, const VolkInstanceTable&)>&
+                     preferredDevice) {
+  std::lock_guard loaderLock(loaderMutex);
   VK_CHECK(volkInitialize());
 
   _enabledLayers = utils::filterExtensions(enumerateInstanceLayers(), requestedLayers);
@@ -148,6 +171,9 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
   };
 #endif
 
+  if (!requestedLayers.empty())
+    validationFeaturesEnabled.push_back(
+        VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT);
   const VkValidationFeaturesEXT features = {
       .sType = VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT,
 #if defined(VK_EXT_layer_settings)
@@ -169,8 +195,9 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
   };
   VK_CHECK(vkCreateInstance(&instanceInfo, nullptr, &_instance));
 
-  // Initialize volk
-  volkLoadInstance(_instance);
+  volkLoadInstanceTable(&_instanceDispatch, _instance);
+  auto cleanup = [](Context* context) { context->destroyVulkan(); };
+  std::unique_ptr<Context, decltype(cleanup)> constructionGuard(this, cleanup);
 
 // Surface
 #if defined(VK_USE_PLATFORM_WIN32_KHR) && defined(VK_KHR_win32_surface)
@@ -181,8 +208,8 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
           .hinstance = GetModuleHandle(nullptr),
           .hwnd = reinterpret_cast<HWND>(window),
       };
-      VK_CHECK(
-          vkCreateWin32SurfaceKHR(_instance, &surfaceCreateInfo, nullptr, &_surface));
+      VK_CHECK(_instanceDispatch.vkCreateWin32SurfaceKHR(_instance, &surfaceCreateInfo,
+                                                         nullptr, &_surface));
     }
   }
 #elif defined(VK_USE_PLATFORM_XLIB_KHR) && defined(VK_KHR_xlib_surface)
@@ -193,26 +220,61 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
           .dpy = XOpenDisplay(nullptr),
           .window = reinterpret_cast<Window>(window),
       };
-      VK_CHECK(vkCreateXlibSurfaceKHR(_instance, &surfaceCreateInfo, nullptr, &_surface));
+      VK_CHECK(_instanceDispatch.vkCreateXlibSurfaceKHR(_instance, &surfaceCreateInfo,
+                                                        nullptr, &_surface));
     }
   }
 #elif defined(VK_USE_PLATFORM_WAYLAND_KHR) && defined(VK_KHR_wayland_surface)
   if (_enabledInstanceExtensions.contains(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME)) {
     if (window != nullptr) {
+      if (!nativeDisplay) {
+        throw std::invalid_argument("Wayland surface requires the window owner display");
+      }
+      // The display and surface must belong to the same Wayland connection.
       const VkWaylandSurfaceCreateInfoKHR surfaceCreateInfo = {
           .sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR,
-          .display = wl_display_connect(nullptr),
+          .display = static_cast<wl_display*>(nativeDisplay),
           .surface = reinterpret_cast<struct wl_surface*>(window),
       };
-      VK_CHECK(
-          vkCreateWaylandSurfaceKHR(_instance, &surfaceCreateInfo, nullptr, &_surface));
+      VK_CHECK(_instanceDispatch.vkCreateWaylandSurfaceKHR(_instance, &surfaceCreateInfo,
+                                                           nullptr, &_surface));
     }
   }
 #endif
 
   // Find physical devices
-  _physicalDevice = chooseRenderDevice(enumerateRenderDevices(requestedDeviceExts),
-                                       requestedDeviceExts);
+  auto devices = enumerateRenderDevices(requestedDeviceExts);
+  std::erase_if(devices, [&](const auto& device) {
+    if (device.properties().properties.apiVersion < VK_API_VERSION_1_3) return true;
+    VkPhysicalDeviceVulkan13Features features13{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    VkPhysicalDeviceVulkan12Features features12{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &features13};
+    VkPhysicalDeviceVulkan11Features features11{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &features12};
+    VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                                       &features11};
+    _instanceDispatch.vkGetPhysicalDeviceFeatures2(device.vkPhysicalDevice(), &features);
+    const auto& core = features.features;
+    return !features13.dynamicRendering || !core.multiDrawIndirect ||
+           (_enable12Features.drawIndirectCount && !features12.drawIndirectCount) ||
+           !core.drawIndirectFirstInstance ||
+           !core.shaderSampledImageArrayDynamicIndexing ||
+           !features11.shaderDrawParameters || !features12.runtimeDescriptorArray ||
+           !features12.shaderSampledImageArrayNonUniformIndexing;
+  });
+  if (devices.empty())
+    throw std::runtime_error(
+        std::string("No Vulkan physical device supports all necessary features. "));
+  auto selected = devices.end();
+  if (preferredDevice) {
+    selected = std::find_if(devices.begin(), devices.end(), [&](const auto& device) {
+      return preferredDevice(device.vkPhysicalDevice(), _instanceDispatch);
+    });
+  }
+  _physicalDevice = selected == devices.end()
+                        ? chooseRenderDevice(std::move(devices), requestedDeviceExts)
+                        : *selected;
   _physicalDevice.reserveQueues(requestedQueueTypes | VK_QUEUE_GRAPHICS_BIT, _surface);
 
   // Create device
@@ -236,6 +298,10 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
     ++idx;
   }
 
+  auto features11 = _enable11Features;
+  if (_physicalDevice.isMultiviewSupported() && _enableMultiViewFlag)
+    features11.multiview = VK_TRUE;
+
   const VkPhysicalDeviceFeatures2 deviceFeatures = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
       .features = _physicalDeviceFeatures,
@@ -244,14 +310,19 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
   VkFeatureChain<> featureChain;
 
   featureChain.push_back(deviceFeatures);
-  featureChain.push_back(_enable11Features);
-  featureChain.push_back(_enable12Features);
+  featureChain.push_back(features11);
+  VkPhysicalDeviceVulkan12Features supported12{
+      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+  VkPhysicalDeviceFeatures2 supported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                                      &supported12};
+  _instanceDispatch.vkGetPhysicalDeviceFeatures2(_physicalDevice.vkPhysicalDevice(),
+                                                 &supported);
+  auto features12 = _enable12Features;
+  features12.drawIndirectCount = supported12.drawIndirectCount;
+  _drawIndirectCountEnabled = features12.drawIndirectCount;
+  featureChain.push_back(features12);
   featureChain.push_back(_enable13Features);
   featureChain.push_back(_swapchainMaintenance1Features);
-
-  if (_physicalDevice.isMultiviewSupported() && _enableMultiViewFlag) {
-    _enable11Features.multiview = VK_TRUE;
-  }
 
   if (_physicalDevice.isFragmentDensityMapSupported()) {
     featureChain.push_back(_fragmentDensityMapFeatures);
@@ -271,8 +342,12 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
       .enabledExtensionCount = static_cast<uint32_t>(deviceExts.size()),
       .ppEnabledExtensionNames = deviceExts.data(),
   };
-  VK_CHECK(
-      vkCreateDevice(_physicalDevice.vkPhysicalDevice(), &createInfo, nullptr, &_device));
+  VkDevice device = VK_NULL_HANDLE;
+  checkVulkanResult(_instanceDispatch.vkCreateDevice(_physicalDevice.vkPhysicalDevice(),
+                                                     &createInfo, nullptr, &device),
+                    "vkCreateDevice");
+  _device = device;
+  volkLoadDeviceTable(&_deviceDispatch, _device);
   setVkObjectName(_device, VK_OBJECT_TYPE_DEVICE, "Device");
 
   if (_physicalDevice.graphicsFamilyIndex().has_value()) {
@@ -280,8 +355,9 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
       _gfxQueues.resize(_physicalDevice.graphicsFamilyCount(), VK_NULL_HANDLE);
 
       for (int i = 0; i < _gfxQueues.size(); ++i) {
-        vkGetDeviceQueue(_device, _physicalDevice.graphicsFamilyIndex().value(),
-                         uint32_t(i), &_gfxQueues[i]);
+        _deviceDispatch.vkGetDeviceQueue(_device,
+                                         _physicalDevice.graphicsFamilyIndex().value(),
+                                         uint32_t(i), &_gfxQueues[i]);
       }
     }
   }
@@ -290,8 +366,9 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
       _compQueues.resize(_physicalDevice.computeFamilyCount(), VK_NULL_HANDLE);
 
       for (int i = 0; i < _compQueues.size(); ++i) {
-        vkGetDeviceQueue(_device, _physicalDevice.computeFamilyIndex().value(),
-                         uint32_t(i), &_compQueues[i]);
+        _deviceDispatch.vkGetDeviceQueue(_device,
+                                         _physicalDevice.computeFamilyIndex().value(),
+                                         uint32_t(i), &_compQueues[i]);
       }
     }
   }
@@ -300,8 +377,9 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
       _transferQueues.resize(_physicalDevice.transferFamilyCount(), VK_NULL_HANDLE);
 
       for (int i = 0; i < _transferQueues.size(); ++i) {
-        vkGetDeviceQueue(_device, _physicalDevice.transferFamilyIndex().value(),
-                         uint32_t(i), &_transferQueues[i]);
+        _deviceDispatch.vkGetDeviceQueue(_device,
+                                         _physicalDevice.transferFamilyIndex().value(),
+                                         uint32_t(i), &_transferQueues[i]);
       }
     }
   }
@@ -310,67 +388,42 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
       _sparseQueues.resize(_physicalDevice.sparseFamilyCount(), VK_NULL_HANDLE);
 
       for (int i = 0; i < _sparseQueues.size(); ++i) {
-        vkGetDeviceQueue(_device, _physicalDevice.sparseFamilyIndex().value(),
-                         uint32_t(i), &_sparseQueues[i]);
+        _deviceDispatch.vkGetDeviceQueue(_device,
+                                         _physicalDevice.sparseFamilyIndex().value(),
+                                         uint32_t(i), &_sparseQueues[i]);
       }
     }
   }
   if (_physicalDevice.presentationFamilyIndex().has_value()) {
-    vkGetDeviceQueue(_device, _physicalDevice.presentationFamilyIndex().value(), 0,
-                     &_presentQueue);
+    _deviceDispatch.vkGetDeviceQueue(
+        _device, _physicalDevice.presentationFamilyIndex().value(), 0, &_presentQueue);
   }
 
-  // Initialize device
-  volkLoadDevice(_device);
+  _graphicsQueueFamily = _physicalDevice.graphicsFamilyIndex().value();
 
   // Create the allocator
   createMemoryAllocator();
 
   setVkObjectName(_surface, VK_OBJECT_TYPE_SURFACE_KHR, "Surface: " + name);
-
-  // Create Slang GlobalSession for managing shader modules
-  if (SLANG_FAILED(slang::createGlobalSession(_slangGlobalSession.writeRef()))) {
-    std::cerr << "Failed to create Slang GlobalSession" << std::endl;
-    exit(EXIT_FAILURE);
-  }
-
-  slang::SessionDesc sessionDesc = {};
-  slang::TargetDesc targetDesc = {};
-  targetDesc.format = SLANG_SPIRV;
-  targetDesc.profile = _slangGlobalSession->findProfile("spirv_1_6");
-  targetDesc.flags = 0;
-
-  // Make slangc support entrypoints differing from "main"
-  slang::CompilerOptionEntry optionEntry = {};
-  optionEntry.name = slang::CompilerOptionName::VulkanUseEntryPointName;
-  optionEntry.value.kind = slang::CompilerOptionValueKind::Int;
-  optionEntry.value.intValue0 = 1;
-
-  sessionDesc.targets = &targetDesc;
-  sessionDesc.targetCount = 1;
-  sessionDesc.compilerOptionEntryCount = 1;
-  sessionDesc.compilerOptionEntries = &optionEntry;
-
-  if (SLANG_FAILED(
-          _slangGlobalSession->createSession(sessionDesc, _slangSession.writeRef()))) {
-    std::cerr << "Failed to create Slang Session" << std::endl;
-    exit(EXIT_FAILURE);
-  }
+  // Standalone examples still use Volk globals. Hydra uses per-context dispatch.
+  if (!preferredDevice) volkLoadInstance(_instance);
+  constructionGuard.release();
 }
 
 Context::~Context() {
-  vkDeviceWaitIdle(_device);
+  _deviceDispatch.vkDeviceWaitIdle(_device);
   _swapchain.reset();
-  vmaDestroyAllocator(_allocator);
-  vkDestroyDevice(_device, nullptr);
-  if (_surface != VK_NULL_HANDLE) {
-    vkDestroySurfaceKHR(_instance, _surface, nullptr);
-  }
-  vkDestroyInstance(_instance, nullptr);
+  destroyVulkan();
+}
+
+void Context::destroyVulkan() {
+  if (_allocator) vmaDestroyAllocator(_allocator);
+  if (_device) _deviceDispatch.vkDestroyDevice(_device, nullptr);
+  if (_surface) _instanceDispatch.vkDestroySurfaceKHR(_instance, _surface, nullptr);
+  _instanceDispatch.vkDestroyInstance(_instance, nullptr);
 }
 
 void Context::enableDefaultFeatures() {
-  _enable12Features.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
   _enable12Features.shaderStorageImageArrayNonUniformIndexing = VK_TRUE;
   _enable12Features.descriptorBindingUniformBufferUpdateAfterBind = VK_TRUE;
   _enable12Features.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
@@ -379,14 +432,10 @@ void Context::enableDefaultFeatures() {
   _enable12Features.descriptorBindingPartiallyBound = VK_TRUE;
   _enable12Features.descriptorBindingVariableDescriptorCount = VK_TRUE;
   _enable12Features.descriptorIndexing = VK_TRUE;
-  _enable12Features.runtimeDescriptorArray = VK_TRUE;
 }
 
 void Context::enableIndirectRenderingFeature() {
-  _enable11Features.shaderDrawParameters = VK_TRUE;
   _enable12Features.drawIndirectCount = VK_TRUE;
-  _physicalDeviceFeatures.multiDrawIndirect = VK_TRUE;
-  _physicalDeviceFeatures.drawIndirectFirstInstance = VK_TRUE;
 }
 
 void Context::enableSynchronization2Feature() {
@@ -394,10 +443,6 @@ void Context::enableSynchronization2Feature() {
 }
 
 void Context::enableMultiView() { _enableMultiViewFlag = true; }
-
-void Context::enableDynamicRenderingFeature() {
-  _enable13Features.dynamicRendering = VK_TRUE;
-}
 
 void Context::enableBufferDeviceAddressFeature() {
   _enable12Features.bufferDeviceAddress = VK_TRUE;
@@ -467,6 +512,28 @@ std::shared_ptr<Buffer> Context::createPersistentBuffer(size_t size,
                                       .requiredFlags = cpuVisibleMemoryFlags,
                                   },
                                   name);
+}
+
+std::shared_ptr<Buffer> Context::createReadbackBuffer(size_t size,
+                                                      VkBufferUsageFlags flags,
+                                                      const std::string& name) const {
+  const VkMemoryPropertyFlags cpuReadableMemoryFlags =
+      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+
+  return std::make_shared<Buffer>(
+      this, memoryAllocator(),
+      VkBufferCreateInfo{
+          .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+          .size = size,
+          .usage = flags,
+          .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+      },
+      VmaAllocationCreateInfo{
+          .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT,
+          .usage = VMA_MEMORY_USAGE_GPU_TO_CPU,
+          .requiredFlags = cpuReadableMemoryFlags,
+      },
+      name);
 }
 
 std::shared_ptr<Buffer> Context::createStagingBuffer(VkDeviceSize size,
@@ -565,63 +632,68 @@ void Context::beginDebugUtilsLabel(VkCommandBuffer cmdBuffer, const std::string&
       .pLabelName = name.c_str(),
   };
   memcpy(utilsLabelInfo.color, &color[0], sizeof(float) * 4);
-  vkCmdBeginDebugUtilsLabelEXT(cmdBuffer, &utilsLabelInfo);
+  if (_instanceDispatch.vkCmdBeginDebugUtilsLabelEXT)
+    _instanceDispatch.vkCmdBeginDebugUtilsLabelEXT(cmdBuffer, &utilsLabelInfo);
 
 #endif
 }
 
 void Context::endDebugUtilsLabel(VkCommandBuffer cmdBuffer) const {
 #if defined(VK_EXT_debug_utils) && defined(_WIN32)
-  vkCmdEndDebugUtilsLabelEXT(cmdBuffer);
+  if (_instanceDispatch.vkCmdEndDebugUtilsLabelEXT)
+    _instanceDispatch.vkCmdEndDebugUtilsLabelEXT(cmdBuffer);
 #endif
 }
 
 void Context::createMemoryAllocator() {
-  const VmaVulkanFunctions vulkanFunctions = {
-      .vkGetInstanceProcAddr = vkGetInstanceProcAddr,
-      .vkGetDeviceProcAddr = vkGetDeviceProcAddr,
-      .vkGetPhysicalDeviceProperties = vkGetPhysicalDeviceProperties,
-      .vkGetPhysicalDeviceMemoryProperties = vkGetPhysicalDeviceMemoryProperties,
-      .vkAllocateMemory = vkAllocateMemory,
-      .vkFreeMemory = vkFreeMemory,
-      .vkMapMemory = vkMapMemory,
-      .vkUnmapMemory = vkUnmapMemory,
-      .vkFlushMappedMemoryRanges = vkFlushMappedMemoryRanges,
-      .vkInvalidateMappedMemoryRanges = vkInvalidateMappedMemoryRanges,
-      .vkBindBufferMemory = vkBindBufferMemory,
-      .vkBindImageMemory = vkBindImageMemory,
-      .vkGetBufferMemoryRequirements = vkGetBufferMemoryRequirements,
-      .vkGetImageMemoryRequirements = vkGetImageMemoryRequirements,
-      .vkCreateBuffer = vkCreateBuffer,
-      .vkDestroyBuffer = vkDestroyBuffer,
-      .vkCreateImage = vkCreateImage,
-      .vkDestroyImage = vkDestroyImage,
-      .vkCmdCopyBuffer = vkCmdCopyBuffer,
-#if VMA_VULKAN_VERSION >= 1001000
-      .vkGetBufferMemoryRequirements2KHR = vkGetBufferMemoryRequirements2,
-      .vkGetImageMemoryRequirements2KHR = vkGetImageMemoryRequirements2,
-      .vkBindBufferMemory2KHR = vkBindBufferMemory2,
-      .vkBindImageMemory2KHR = vkBindImageMemory2,
-      .vkGetPhysicalDeviceMemoryProperties2KHR = vkGetPhysicalDeviceMemoryProperties2,
-#endif
+  VmaVulkanFunctions functions{};
+  functions.vkGetInstanceProcAddr = vkGetInstanceProcAddr;
+  functions.vkGetDeviceProcAddr = _instanceDispatch.vkGetDeviceProcAddr;
+  functions.vkGetPhysicalDeviceProperties =
+      _instanceDispatch.vkGetPhysicalDeviceProperties;
+  functions.vkGetPhysicalDeviceMemoryProperties =
+      _instanceDispatch.vkGetPhysicalDeviceMemoryProperties;
+#define DEVICE_FUNCTION(name) functions.name = _deviceDispatch.name
+  DEVICE_FUNCTION(vkAllocateMemory);
+  DEVICE_FUNCTION(vkFreeMemory);
+  DEVICE_FUNCTION(vkMapMemory);
+  DEVICE_FUNCTION(vkUnmapMemory);
+  DEVICE_FUNCTION(vkFlushMappedMemoryRanges);
+  DEVICE_FUNCTION(vkInvalidateMappedMemoryRanges);
+  DEVICE_FUNCTION(vkBindBufferMemory);
+  DEVICE_FUNCTION(vkBindImageMemory);
+  DEVICE_FUNCTION(vkGetBufferMemoryRequirements);
+  DEVICE_FUNCTION(vkGetImageMemoryRequirements);
+  DEVICE_FUNCTION(vkCreateBuffer);
+  DEVICE_FUNCTION(vkDestroyBuffer);
+  DEVICE_FUNCTION(vkCreateImage);
+  DEVICE_FUNCTION(vkDestroyImage);
+  DEVICE_FUNCTION(vkCmdCopyBuffer);
+#undef DEVICE_FUNCTION
+  functions.vkGetBufferMemoryRequirements2KHR =
+      _deviceDispatch.vkGetBufferMemoryRequirements2;
+  functions.vkGetImageMemoryRequirements2KHR =
+      _deviceDispatch.vkGetImageMemoryRequirements2;
+  functions.vkBindBufferMemory2KHR = _deviceDispatch.vkBindBufferMemory2;
+  functions.vkBindImageMemory2KHR = _deviceDispatch.vkBindImageMemory2;
+  functions.vkGetPhysicalDeviceMemoryProperties2KHR =
+      _instanceDispatch.vkGetPhysicalDeviceMemoryProperties2;
+  VmaAllocatorCreateInfo info{};
+  info.physicalDevice = _physicalDevice.vkPhysicalDevice();
+  info.device = _device;
+  info.instance = _instance;
+  // VMA uses the Vulkan 1.2 API so that it doesn't assume maintenance4 is enabled.
+  info.vulkanApiVersion = VK_API_VERSION_1_2;
 #if VMA_VULKAN_VERSION >= 1003000
-      .vkGetDeviceBufferMemoryRequirements = vkGetDeviceBufferMemoryRequirements,
-      .vkGetDeviceImageMemoryRequirements = vkGetDeviceImageMemoryRequirements,
+  functions.vkGetDeviceBufferMemoryRequirements =
+      _deviceDispatch.vkGetDeviceBufferMemoryRequirements;
+  functions.vkGetDeviceImageMemoryRequirements =
+      _deviceDispatch.vkGetDeviceImageMemoryRequirements;
 #endif
-  };
-
-  const VmaAllocatorCreateInfo allocatorInfo = {
-#if defined(VK_KHR_buffer_device_address)
-      .flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT,
-#endif
-      .physicalDevice = _physicalDevice.vkPhysicalDevice(),
-      .device = _device,
-      .pVulkanFunctions = &vulkanFunctions,
-      .instance = _instance,
-      .vulkanApiVersion = _applicationInfo.apiVersion,
-  };
-
-  vmaCreateAllocator(&allocatorInfo, &_allocator);
+  if (_enable12Features.bufferDeviceAddress)
+    info.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
+  info.pVulkanFunctions = &functions;
+  VK_CHECK(vmaCreateAllocator(&info, &_allocator));
 }
 
 std::vector<std::string> Context::enumerateInstanceLayers(bool print) {
@@ -647,29 +719,45 @@ std::vector<std::string> Context::enumerateInstanceLayers(bool print) {
 
 std::shared_ptr<ShaderModule> Context::createShaderModule(const std::string& filePath,
                                                           VkShaderStageFlagBits stages,
-                                                          const std::string& name) {
-  return std::make_shared<ShaderModule>(this, filePath, stages, name);
-}
+                                                          const std::string& entryPoint) {
+  if (std::filesystem::path(filePath).extension() != ".slang" || entryPoint.empty())
+    throw std::invalid_argument("A .slang module path and entry point are required");
 
-std::shared_ptr<ShaderModule> Context::createSlangShaderModule(
-    const std::string& filePath, VkShaderStageFlagBits stages,
-    const std::string& entryPoint) {
-  return std::make_shared<ShaderModule>(this, this->_slangSession, filePath, stages,
-                                        entryPoint);
-}
+  const auto path = std::filesystem::canonical(filePath);
+  const auto directory = path.parent_path().string();
 
-std::shared_ptr<ShaderModule> Context::createShaderModule(const std::string& filePath,
-                                                          const std::string& entryPoint,
-                                                          VkShaderStageFlagBits stages,
-                                                          const std::string& name) {
-  return std::make_shared<ShaderModule>(this, filePath, entryPoint, stages, name);
-}
+  // Slang sessions cache modules, so serialize compilation within a context.
+  std::lock_guard<std::mutex> lock(_slangMutex);
+  if (!_slangGlobalSession &&
+      SLANG_FAILED(slang::createGlobalSession(_slangGlobalSession.writeRef())))
+    throw std::runtime_error("Cannot initialize Slang for " + path.string());
 
-std::shared_ptr<ShaderModule> Context::createShaderModule(const std::vector<char>& shader,
-                                                          const std::string& entryPoint,
-                                                          VkShaderStageFlagBits stages,
-                                                          const std::string& name) {
-  return std::make_shared<ShaderModule>(this, shader, entryPoint, stages, name);
+  auto& session = _slangSessions[directory];
+  if (!session) {
+    slang::TargetDesc target{};
+    target.format = SLANG_SPIRV;
+    target.profile = _slangGlobalSession->findProfile("spirv_1_3");
+    target.flags = SLANG_TARGET_FLAG_GENERATE_SPIRV_DIRECTLY;
+    const slang::CompilerOptionEntry options[] = {
+        {slang::CompilerOptionName::VulkanUseEntryPointName,
+         {slang::CompilerOptionValueKind::Int, 1}},
+        {slang::CompilerOptionName::Optimization,
+         {slang::CompilerOptionValueKind::Int, SLANG_OPTIMIZATION_LEVEL_DEFAULT}},
+    };
+    const char* searchPath = directory.c_str();
+    slang::SessionDesc desc{};
+    desc.targets = &target;
+    desc.targetCount = 1;
+    desc.defaultMatrixLayoutMode = SLANG_MATRIX_LAYOUT_ROW_MAJOR;
+    desc.searchPaths = &searchPath;
+    desc.searchPathCount = 1;
+    desc.compilerOptionEntries = options;
+    desc.compilerOptionEntryCount = std::size(options);
+    if (SLANG_FAILED(_slangGlobalSession->createSession(desc, session.writeRef())))
+      throw std::runtime_error("Cannot create Slang session for " + directory);
+  }
+  return std::shared_ptr<ShaderModule>(
+      new ShaderModule(this, *session, path.string(), stages, entryPoint));
 }
 
 std::shared_ptr<Texture> Context::createTexture(
@@ -702,14 +790,13 @@ std::shared_ptr<Sampler> Context::createSampler(
 }
 
 std::shared_ptr<Pipeline> Context::createGraphicsPipeline(
-    const Pipeline::GraphicsPipelineDescriptor& desc, VkRenderPass renderPass,
-    const std::string& name) {
-  return std::make_shared<Pipeline>(this, desc, renderPass, name);
+    const Pipeline::GraphicsPipelineDescriptor& desc, const std::string& name) const {
+  return std::make_shared<Pipeline>(*this, desc, name);
 }
 
 std::shared_ptr<Pipeline> Context::createComputePipeline(
-    const Pipeline::ComputePipelineDescriptor& desc, const std::string& name) {
-  return std::make_shared<Pipeline>(this, desc, name);
+    const Pipeline::ComputePipelineDescriptor& desc, const std::string& name) const {
+  return std::make_shared<Pipeline>(*this, desc, name);
 }
 
 std::vector<std::string> Context::enumerateInstanceExtensions(bool print) {
@@ -735,17 +822,21 @@ std::vector<std::string> Context::enumerateInstanceExtensions(bool print) {
 std::vector<PhysicalDevice> Context::enumerateRenderDevices(
     const std::vector<std::string>& requestedExts, bool print) const {
   uint32_t deviceCount{0};
-  VK_CHECK(vkEnumeratePhysicalDevices(_instance, &deviceCount, nullptr));
-  ASSERT(deviceCount > 0, "No physical devices found");
+  VK_CHECK(
+      _instanceDispatch.vkEnumeratePhysicalDevices(_instance, &deviceCount, nullptr));
+
+  if (!deviceCount) throw std::runtime_error("No Vulkan physical devices found");
   std::vector<VkPhysicalDevice> devices(deviceCount);
-  VK_CHECK(vkEnumeratePhysicalDevices(_instance, &deviceCount, devices.data()));
+  VK_CHECK(_instanceDispatch.vkEnumeratePhysicalDevices(_instance, &deviceCount,
+                                                        devices.data()));
 
   if (print) {
     std::cerr << "Found " << deviceCount << " physical devices:" << std::endl;
   }
   std::vector<PhysicalDevice> physicalDevices;
   for (const auto& device : devices) {
-    physicalDevices.emplace_back(PhysicalDevice(device, _surface, requestedExts, print));
+    physicalDevices.emplace_back(
+        PhysicalDevice(device, _surface, requestedExts, _instanceDispatch, print));
   }
   return physicalDevices;
 }

@@ -10,33 +10,34 @@
 namespace whzcore {
 
 PhysicalDevice::PhysicalDevice(VkPhysicalDevice device, VkSurfaceKHR surface,
-                               const std::vector<std::string>& requestedExts, bool print)
-    : _physicalDevice{device} {
+                               const std::vector<std::string>& requestedExts,
+                               const VolkInstanceTable& dispatch, bool print)
+    : _dispatch(&dispatch), _physicalDevice{device} {
   // Features
-  vkGetPhysicalDeviceFeatures2(_physicalDevice, &_features);
+  _dispatch->vkGetPhysicalDeviceFeatures2(_physicalDevice, &_features);
 
   // Properties
-  vkGetPhysicalDeviceProperties2(_physicalDevice, &_properties);
+  _dispatch->vkGetPhysicalDeviceProperties2(_physicalDevice, &_properties);
 
   // Get mem properties
-  vkGetPhysicalDeviceMemoryProperties2(_physicalDevice, &_memProperties);
+  _dispatch->vkGetPhysicalDeviceMemoryProperties2(_physicalDevice, &_memProperties);
 
   // Enumerate queues
   {
     uint32_t queueFamCount = 0;
-    vkGetPhysicalDeviceQueueFamilyProperties(_physicalDevice, &queueFamCount, nullptr);
+    _dispatch->vkGetPhysicalDeviceQueueFamilyProperties(_physicalDevice, &queueFamCount, nullptr);
     _queueFamProperties.resize(queueFamCount);
-    vkGetPhysicalDeviceQueueFamilyProperties(_physicalDevice, &queueFamCount,
+    _dispatch->vkGetPhysicalDeviceQueueFamilyProperties(_physicalDevice, &queueFamCount,
                                              _queueFamProperties.data());
   }
 
   // Enumerate extensions
   {
     uint32_t extCount = 0;
-    VK_CHECK(vkEnumerateDeviceExtensionProperties(_physicalDevice, nullptr, &extCount,
+    VK_CHECK(_dispatch->vkEnumerateDeviceExtensionProperties(_physicalDevice, nullptr, &extCount,
                                                   nullptr));
     std::vector<VkExtensionProperties> extProperties(extCount);
-    VK_CHECK(vkEnumerateDeviceExtensionProperties(_physicalDevice, nullptr, &extCount,
+    VK_CHECK(_dispatch->vkEnumerateDeviceExtensionProperties(_physicalDevice, nullptr, &extCount,
                                                   extProperties.data()));
 
     std::transform(extProperties.begin(), extProperties.end(),
@@ -89,12 +90,12 @@ void PhysicalDevice::reserveQueues(VkQueueFlags requestedQueueTypes,
   ASSERT(requestedQueueTypes > 0, "Requested queue types must be greater than 0");
 
   for (uint32_t queueFamIdx = 0;
-       queueFamIdx < _queueFamProperties.size() && requestedQueueTypes != 0;
+       queueFamIdx < _queueFamProperties.size();
        ++queueFamIdx) {
     if (!_presentFamIdx.has_value() && surface != VK_NULL_HANDLE) {
       VkBool32 supportsPresent(VK_FALSE);
-      vkGetPhysicalDeviceSurfaceSupportKHR(_physicalDevice, queueFamIdx, surface,
-                                           &supportsPresent);
+      VK_CHECK(_dispatch->vkGetPhysicalDeviceSurfaceSupportKHR(
+          _physicalDevice, queueFamIdx, surface, &supportsPresent));
       if (supportsPresent) {
         _presentFamIdx = queueFamIdx;
         _presentQueueCount = _queueFamProperties[queueFamIdx].queueCount;
@@ -164,23 +165,23 @@ std::vector<std::pair<uint32_t, uint32_t>> PhysicalDevice::queueFamilyIdxAndCoun
 
 void PhysicalDevice::enumerateSurfaceFormats(VkSurfaceKHR surface) {
   uint32_t formatCount = 0;
-  vkGetPhysicalDeviceSurfaceFormatsKHR(_physicalDevice, surface, &formatCount, nullptr);
+  _dispatch->vkGetPhysicalDeviceSurfaceFormatsKHR(_physicalDevice, surface, &formatCount, nullptr);
   _surfaceFormats.resize(formatCount);
-  vkGetPhysicalDeviceSurfaceFormatsKHR(_physicalDevice, surface, &formatCount,
+  _dispatch->vkGetPhysicalDeviceSurfaceFormatsKHR(_physicalDevice, surface, &formatCount,
                                        _surfaceFormats.data());
 }
 
 void PhysicalDevice::enumerateSurfaceCapabilities(VkSurfaceKHR surface) {
-  vkGetPhysicalDeviceSurfaceCapabilitiesKHR(_physicalDevice, surface,
+  _dispatch->vkGetPhysicalDeviceSurfaceCapabilitiesKHR(_physicalDevice, surface,
                                             &_surfaceCapabilities);
 }
 
 void PhysicalDevice::enumerateSurfacePresentModes(VkSurfaceKHR surface) {
   uint32_t presentModeCount = 0;
-  vkGetPhysicalDeviceSurfacePresentModesKHR(_physicalDevice, surface, &presentModeCount,
+  _dispatch->vkGetPhysicalDeviceSurfacePresentModesKHR(_physicalDevice, surface, &presentModeCount,
                                             nullptr);
   _surfacePresentModes.resize(presentModeCount);
-  vkGetPhysicalDeviceSurfacePresentModesKHR(_physicalDevice, surface, &presentModeCount,
+  _dispatch->vkGetPhysicalDeviceSurfacePresentModesKHR(_physicalDevice, surface, &presentModeCount,
                                             _surfacePresentModes.data());
 }
 

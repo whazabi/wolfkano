@@ -1,6 +1,6 @@
 #pragma once
 
-#include <string>
+#include <span>
 #include <vector>
 
 #include "Utils.h"
@@ -19,8 +19,6 @@ struct DynamicRendering final {
     VkClearValue clearValue;
   };
 
-  static std::string instanceExtensions();
-
   static void beginRenderingCmd(
       VkCommandBuffer commandBuffer, VkImage image, VkRenderingFlags flags,
       VkRect2D rectRenderSize, uint32_t layerCount, uint32_t viewMask,
@@ -29,6 +27,12 @@ struct DynamicRendering final {
       const AttachmentDescription* stencilAttachmentDescList,
       VkImageLayout oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
       VkImageLayout newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+
+  static void beginRenderingCmd(
+      const VolkDeviceTable& vk, VkCommandBuffer cmd, VkExtent2D extent,
+      std::span<const VkImageView> colors, VkImageView depth = VK_NULL_HANDLE,
+      std::span<const VkClearValue> clears = {},
+      VkAttachmentLoadOp loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR);
 
   static void endRenderingCmd(
       VkCommandBuffer commandBuffer, VkImage image,

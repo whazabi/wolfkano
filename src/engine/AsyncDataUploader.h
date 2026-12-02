@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -10,6 +11,7 @@
 #include "core/Context.h"
 #include "core/Texture.h"
 #include "core/Utils.h"
+#include "TextureLoading.h"
 
 namespace whzengine {
 
@@ -42,9 +44,8 @@ class AsyncDataUploader {
 
   struct TextureLoadTask {
     whzcore::Texture* texture;
-    void* data;
+    DecodedImage pixels;
     int index;
-    int modelIndex;
   };
 
   struct TextureMipGenTask {
@@ -55,7 +56,7 @@ class AsyncDataUploader {
 
   void startProcessing();
 
-  void queueTextureUploadTasks(const TextureLoadTask& task);
+  void queueTextureUploadTasks(TextureLoadTask task);
 
  private:
   whzcore::Context& _context;
@@ -67,7 +68,7 @@ class AsyncDataUploader {
 
   std::function<void(int, int)> _textureReadyCallback;
 
-  bool _closeThreads = false;
+  std::atomic_bool _closeThreads = false;
   std::thread _textureUploadThread;
   std::thread _mipGenThread;
   std::vector<VkSemaphore> _semaphores;

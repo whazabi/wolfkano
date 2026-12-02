@@ -23,6 +23,7 @@ class Sampler final {
   VkSampler vkSampler() const { return _vkSampler; }
 
  private:
+  const VolkDeviceTable* _dispatch = nullptr;
   VkDevice _device = VK_NULL_HANDLE;
   VkSampler _vkSampler = VK_NULL_HANDLE;
 };

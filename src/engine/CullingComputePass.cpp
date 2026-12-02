@@ -1,147 +1,62 @@
 #include "CullingComputePass.h"
 
-#include "core/Utils.h"
+#include <filesystem>
+#include <stdexcept>
+#include <utility>
+
 
 namespace whzengine {
 
-constexpr uint32_t MESH_BBOX_SET = 0;
-constexpr uint32_t INPUT_INDIRECT_BUFFER_SET = 1;
-constexpr uint32_t OUTPUT_INDIRECT_BUFFER_SET = 2;
-constexpr uint32_t OUTPUT_INDIRECT_COUNT_BUFFER_SET = 3;
-constexpr uint32_t CAMERA_FRUSTUM_SET = 4;
-constexpr uint32_t BINDING_0 = 0;
-
 void CullingComputePass::init(whzcore::Context* context, Camera* camera,
-                              const Model& model,
-                              std::shared_ptr<whzcore::Buffer> inputIndirectBuffer) {
-  _context = context;
+                              std::vector<MeshBBoxBuffer> bounds,
+                              std::shared_ptr<whzcore::Buffer> inputIndirectBuffer,
+                              const std::string& shaderDirectory) {
+  initPipeline(*context, shaderDirectory);
   _camera = camera;
-  _inputIndirectDrawBuffer = inputIndirectBuffer;
+  _inputIndirectDrawBuffer = std::move(inputIndirectBuffer);
+  const uint32_t frameCount = _context->swapchain()->imageCount();
+  _camFrustumBuffer =
+      std::make_shared<RingBuffer>(frameCount, *_context, sizeof(ViewBuffer));
 
-  _camFrustumBuffer = std::make_shared<RingBuffer>(_context->swapchain()->imageCount(),
-                                                   *_context, sizeof(ViewBuffer));
-
-  for (auto& mesh : model.meshes) {
-    _meshesBBoxData.emplace_back(MeshBBoxBuffer{.center = glm::vec4(mesh.center, 1.0),
-                                                .extents = glm::vec4(mesh.extents, 1.0)});
-  }
+  _meshesBBoxData = std::move(bounds);
 
   _meshBBoxBuffer = _context->createBuffer(
       sizeof(MeshBBoxBuffer) * _meshesBBoxData.size(),
       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
           VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
       VMA_MEMORY_USAGE_GPU_ONLY, "meshBBoxBuffer");
-
   _outputIndirectDrawBuffer = _context->createBuffer(
       _inputIndirectDrawBuffer->size(),
       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
           VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
       VMA_MEMORY_USAGE_GPU_ONLY, "outputIndirectDrawBuffer");
   _outputIndirectDrawCountBuffer = _context->createBuffer(
-      sizeof(IndirectDrawCount),
+      sizeof(uint32_t),
       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
           VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
       VMA_MEMORY_USAGE_GPU_ONLY, "outputIndirectDrawCountBuffer");
 
-  auto resourcesPath = utils::getExecutablePath();
-  resourcesPath = resourcesPath.parent_path() / "resources/shaders";
-
-  auto shader = context->createSlangShaderModule(
-      (resourcesPath / "culling.slang").string(), VK_SHADER_STAGE_COMPUTE_BIT, "main");
-
-  const std::vector<whzcore::Pipeline::SetDescriptor> setLayout = {
-      {
-          .set = MESH_BBOX_SET,
-          .bindings =
-              {
-                  VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
-                                               VK_SHADER_STAGE_COMPUTE_BIT},
-              },
-      },
-      {
-          .set = INPUT_INDIRECT_BUFFER_SET,
-          .bindings =
-              {
-                  VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
-                                               VK_SHADER_STAGE_COMPUTE_BIT},
-              },
-      },
-      {
-          .set = OUTPUT_INDIRECT_BUFFER_SET,
-          .bindings =
-              {
-                  VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
-                                               VK_SHADER_STAGE_COMPUTE_BIT},
-              },
-      },
-      {
-          .set = OUTPUT_INDIRECT_COUNT_BUFFER_SET,
-          .bindings =
-              {
-                  VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1,
-                                               VK_SHADER_STAGE_COMPUTE_BIT},
-              },
-      },
-      {
-          .set = CAMERA_FRUSTUM_SET,
-          .bindings =
-              {
-                  VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1,
-                                               VK_SHADER_STAGE_COMPUTE_BIT},
-              },
-      },
-  };
-
-  std::vector<VkPushConstantRange> pushConstants = {
-      VkPushConstantRange{
-          .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
-          .offset = 0,
-          .size = sizeof(GPUCullingPassPushConstants),
-      },
-  };
-
-  const whzcore::Pipeline::ComputePipelineDescriptor desc = {
-      .sets = setLayout,
-      .computeShader = shader,
-      .pushConstants = pushConstants,
-  };
-
-  _pipeline = _context->createComputePipeline(desc, "main");
-
-  _pipeline->allocateDescriptors({
-      {.set = MESH_BBOX_SET, .count = 1},
-      {.set = INPUT_INDIRECT_BUFFER_SET, .count = 1},
-      {.set = OUTPUT_INDIRECT_BUFFER_SET, .count = 1},
-      {.set = OUTPUT_INDIRECT_COUNT_BUFFER_SET, .count = 1},
-      {.set = CAMERA_FRUSTUM_SET, .count = _context->swapchain()->imageCount()},
-  });
-
-  _pipeline->bindResource(MESH_BBOX_SET, BINDING_0, 0, _meshBBoxBuffer, 0,
-                          _meshBBoxBuffer->size(), VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
-  _pipeline->bindResource(INPUT_INDIRECT_BUFFER_SET, BINDING_0, 0,
-                          _inputIndirectDrawBuffer, 0, _inputIndirectDrawBuffer->size(),
-                          VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
-  _pipeline->bindResource(OUTPUT_INDIRECT_BUFFER_SET, BINDING_0, 0,
-                          _outputIndirectDrawBuffer, 0, _outputIndirectDrawBuffer->size(),
-                          VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
-  _pipeline->bindResource(
-      OUTPUT_INDIRECT_COUNT_BUFFER_SET, BINDING_0, 0, _outputIndirectDrawCountBuffer, 0,
-      _outputIndirectDrawCountBuffer->size(), VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
-  _pipeline->bindResource(CAMERA_FRUSTUM_SET, BINDING_0, 0, _camFrustumBuffer->buffer(0),
-                          0, _camFrustumBuffer->buffer(0)->size(),
-                          VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-  _pipeline->bindResource(CAMERA_FRUSTUM_SET, BINDING_0, 1, _camFrustumBuffer->buffer(1),
-                          0, _camFrustumBuffer->buffer(1)->size(),
-                          VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-  _pipeline->bindResource(CAMERA_FRUSTUM_SET, BINDING_0, 2, _camFrustumBuffer->buffer(2),
-                          0, _camFrustumBuffer->buffer(2)->size(),
-                          VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+  std::array buffers{_meshBBoxBuffer, _inputIndirectDrawBuffer, _outputIndirectDrawBuffer,
+                     _outputIndirectDrawCountBuffer};
+  DescriptorSets sets{};
+  for (uint32_t i = 0; i < buffers.size(); ++i) {
+    sets[i] = _pipeline->allocateDescriptorSet(i);
+    _pipeline->updateBufferDescriptor(sets[i], 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                      *buffers[i]);
+  }
+  _windowSets.assign(frameCount, sets);
+  for (uint32_t frame = 0; frame < frameCount; ++frame) {
+    auto& frustum = _windowSets[frame][CAMERA_FRUSTUM_SET];
+    frustum = _pipeline->allocateDescriptorSet(CAMERA_FRUSTUM_SET);
+    _pipeline->updateBufferDescriptor(frustum, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                                      *_camFrustumBuffer->buffer(frame));
+  }
 }
 
 void CullingComputePass::upload(whzcore::CommandQueueManager& cmdMgr) {
   const auto cmdBuffer = cmdMgr.getCmdBufferToBegin();
   _context->uploadToGPUBuffer(cmdMgr, cmdBuffer, _meshBBoxBuffer.get(),
-                              reinterpret_cast<const void*>(_meshesBBoxData.data()),
+                              _meshesBBoxData.data(),
                               sizeof(MeshBBoxBuffer) * _meshesBBoxData.size());
   cmdMgr.endCmdBuffer(cmdBuffer);
 
@@ -153,67 +68,74 @@ void CullingComputePass::upload(whzcore::CommandQueueManager& cmdMgr) {
 }
 
 void CullingComputePass::cull(VkCommandBuffer cmd, int frameId) {
-  GPUCullingPassPushConstants pushConst{
-      .count = static_cast<uint32_t>(_meshesBBoxData.size())};
+  const ViewBuffer frustum{_camera->calcFrustumPlanes()};
+  const auto& uniform = _camFrustumBuffer->buffer(frameId);
+  uniform->copyDataToBuffer(&frustum, sizeof(frustum));
+  uniform->upload();
 
-  _pipeline->bind(cmd);
+  // The windowed example shares its count and command buffers across frames.
+  VkMemoryBarrier reuse{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+  reuse.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+  reuse.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+  constexpr auto writes =
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+  _context->vk().vkCmdPipelineBarrier(cmd,
+                                      writes | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT |
+                                          VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
+                                      writes, 0, 1, &reuse, 0, nullptr, 0, nullptr);
 
-  for (uint32_t i = 0; auto& plane : _camera->calcFrustumPlanes()) {
-    _frustum.frustumPlanes[i] = plane;
-    ++i;
+  record(cmd, _windowSets[frameId], *_outputIndirectDrawCountBuffer,
+         static_cast<uint32_t>(_meshesBBoxData.size()));
+}
+
+void CullingComputePass::initPipeline(whzcore::Context& context,
+                                      const std::string& directory) {
+  _context = &context;
+  constexpr auto compute = VK_SHADER_STAGE_COMPUTE_BIT;
+  constexpr auto storage = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+  const auto shader = context.createShaderModule(
+      (std::filesystem::path(directory) / "culling.slang").string(), compute, "main");
+  _pipeline = context.createComputePipeline({
+      .sets = {
+          {MESH_BBOX_SET, {{0, storage, 1, compute}}},
+          {INPUT_INDIRECT_BUFFER_SET, {{0, storage, 1, compute}}},
+          {OUTPUT_INDIRECT_BUFFER_SET, {{0, storage, 1, compute}}},
+          {OUTPUT_INDIRECT_COUNT_BUFFER_SET, {{0, storage, 1, compute}}},
+          {CAMERA_FRUSTUM_SET, {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, compute}}},
+      },
+      .computeShader = shader,
+      .pushConstants = {{compute, 0, sizeof(uint32_t)}},
+      .descriptorSetMode = whzcore::Pipeline::DescriptorSetMode::Recyclable,
+  });
+}
+
+void CullingComputePass::record(VkCommandBuffer cmd, const DescriptorSets& sets,
+                                const whzcore::Buffer& drawCount,
+                                uint32_t candidateCount) {
+  const auto& vk = _context->vk();
+  constexpr auto compute = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+  constexpr auto transfer = VK_PIPELINE_STAGE_TRANSFER_BIT;
+  vk.vkCmdFillBuffer(cmd, drawCount.vkBuffer(), 0, sizeof(uint32_t), 0);
+
+  if (candidateCount) {
+    VkMemoryBarrier reset{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    reset.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    reset.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    vk.vkCmdPipelineBarrier(cmd, transfer, compute, 0, 1, &reset, 0, nullptr, 0, nullptr);
+
+    _pipeline->bind(cmd);
+    _pipeline->bindDescriptorSets(cmd, sets);
+    _pipeline->updatePushConstants(cmd, VK_SHADER_STAGE_COMPUTE_BIT,
+                                   sizeof(candidateCount), &candidateCount);
+    vk.vkCmdDispatch(cmd, (candidateCount - 1) / 256 + 1, 1, 1);
   }
 
-  _camFrustumBuffer->buffer()->copyDataToBuffer(&_frustum, sizeof(ViewBuffer));
-
-  _pipeline->updatePushConstants(cmd, VK_SHADER_STAGE_COMPUTE_BIT,
-                                 sizeof(GPUCullingPassPushConstants), &pushConst);
-
-  _pipeline->bindDescriptorSets(
-      cmd, {
-               {.set = MESH_BBOX_SET, .bindIdx = 0},
-               {.set = INPUT_INDIRECT_BUFFER_SET, .bindIdx = 0},
-               {.set = OUTPUT_INDIRECT_BUFFER_SET, .bindIdx = 0},
-               {.set = OUTPUT_INDIRECT_COUNT_BUFFER_SET, .bindIdx = 0},
-               {.set = CAMERA_FRUSTUM_SET, .bindIdx = static_cast<uint32_t>(frameId)},
-           });
-
-  _pipeline->updateDescriptorSets();
-
-  // Calculate work groups with proper ceiling division
-  uint32_t workGroups = (pushConst.count + 255) / 256;
-  vkCmdDispatch(cmd, workGroups, 1, 1);
-
-  _camFrustumBuffer->nextBuffer();
+  VkMemoryBarrier ready{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+  ready.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+  ready.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
+  vk.vkCmdPipelineBarrier(cmd, transfer | compute,
+                          VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT |
+                              VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
+                          0, 1, &ready, 0, nullptr, 0, nullptr);
 }
-
-void CullingComputePass::addBarrierForCulledBuffers(VkCommandBuffer cmd,
-                                                    VkPipelineStageFlags dstStage,
-                                                    uint32_t computeFamilyId,
-                                                    uint32_t graphicsFamilyId) {
-  std::array<VkBufferMemoryBarrier, 2> barriers{
-      VkBufferMemoryBarrier{
-          .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
-          .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
-          .dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
-          .srcQueueFamilyIndex = computeFamilyId,
-          .dstQueueFamilyIndex = graphicsFamilyId,
-          .buffer = _outputIndirectDrawBuffer->vkBuffer(),
-          .size = _outputIndirectDrawBuffer->size(),
-      },
-      VkBufferMemoryBarrier{
-          .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER,
-          .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
-          .dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
-          .srcQueueFamilyIndex = computeFamilyId,
-          .dstQueueFamilyIndex = graphicsFamilyId,
-          .buffer = _outputIndirectDrawCountBuffer->vkBuffer(),
-          .size = _outputIndirectDrawCountBuffer->size(),
-      },
-  };
-
-  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, dstStage, 0, 0, nullptr,
-                       static_cast<uint32_t>(barriers.size()), barriers.data(), 0,
-                       nullptr);
-}
-
 }  // namespace whzengine

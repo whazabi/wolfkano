@@ -1,4 +1,5 @@
 #include <cmath>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -10,15 +11,12 @@
 #include "engine/AsyncDataUploader.h"
 #include "engine/Camera.h"
 #include "engine/CullingComputePass.h"
-#include "engine/DeferredShading.h"
-#include "engine/FullScreenPass.h"
 #include "engine/GLFWUtils.h"
 #include "engine/GLTFLoader.h"
 #include "engine/Light.h"
 #include "engine/LightingPass.h"
+#include "engine/Renderer.h"
 #include "engine/RingBuffer.h"
-#include "engine/SSAOPass.h"
-#include "engine/ShadowPass.h"
 
 GLFWwindow* window = nullptr;
 whzengine::Camera camera(glm::vec3(-1000.f, -200.f, -200.f),
@@ -61,289 +59,118 @@ int main(int argc, char** argv) {
   validationLayers.push_back("VK_LAYER_KHRONOS_validation");
 #endif
 
-  whzcore::Context::enableDefaultFeatures();
-  whzcore::Context::enableIndirectRenderingFeature();
   whzcore::Context::enableSynchronization2Feature();
   whzcore::Context::enableBufferDeviceAddressFeature();
   whzcore::Context::enableSwapchainMaintenance1Feature();
 
-  whzcore::Context context(
+  auto context = std::make_shared<whzcore::Context>(
       windowHandle, validationLayers, instExtension, deviceExtension,
-      VkQueueFlags(VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT));
+      VkQueueFlags(VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT),
+      "", getWindowDisplay());
 
   // init swapchain
   const VkExtent2D extents =
-      context.physicalDevice().surfaceCapabilities().minImageExtent;
+      getSwapchainExtent(window, context->physicalDevice().surfaceCapabilities());
   const VkFormat swapchainFormat = VK_FORMAT_B8G8R8A8_UNORM;
 
-  context.createSwapchain(swapchainFormat, VK_COLORSPACE_SRGB_NONLINEAR_KHR,
-                          VK_PRESENT_MODE_MAILBOX_KHR, extents);
+  context->createSwapchain(swapchainFormat, VK_COLORSPACE_SRGB_NONLINEAR_KHR,
+                           VK_PRESENT_MODE_MAILBOX_KHR, extents);
 
-  static const uint32_t framesInFlight =
-      static_cast<uint32_t>(context.swapchain()->imageCount());
-
-  auto cmdMgr =
-      context.createGraphicsCommandQueue(framesInFlight, framesInFlight, "main command");
-
-  UniformTransforms transform = {.model = glm::mat4(1.0f),
-                                 .view = camera.viewMatrix(),
-                                 .projection = camera.projectionMatrix()};
-
-  constexpr uint32_t CAMERA_SET = 0;
-  constexpr uint32_t TEXTURES_SET = 1;
-  constexpr uint32_t SAMPLER_SET = 2;
-  constexpr uint32_t STORAGE_BUFFER_SET = 3;
-
-  constexpr uint32_t BINDING_0 = 0;
-  constexpr uint32_t BINDING_1 = 1;
-  constexpr uint32_t BINDING_2 = 2;
-  constexpr uint32_t BINDING_3 = 3;
-  auto emptyTexture =
-      context.createTexture(VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, 0,
-                            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                                VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-                            VkExtent3D{.width = static_cast<uint32_t>(1),
-                                       .height = static_cast<uint32_t>(1),
-                                       .depth = static_cast<uint32_t>(1)},
-                            1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false,
-                            VK_SAMPLE_COUNT_1_BIT, "empty texture");
-
-  std::vector<std::shared_ptr<whzcore::Buffer>> buffers;
-  std::vector<std::shared_ptr<whzcore::Texture>> textures;
-  std::vector<std::shared_ptr<whzcore::Sampler>> samplers;
-  samplers.emplace_back(context.createSampler(
-      VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT,
-      VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_REPEAT, 10.0f,
-      "default sampler"));
-  whzengine::RingBuffer camBuffer(framesInFlight, context, sizeof(UniformTransforms));
-  whzengine::RingBuffer lightCamBuffer(framesInFlight, context,
-                                       sizeof(UniformTransforms));
-
-  uint32_t numMeshes = 0;
-
-  std::shared_ptr<whzengine::Model> scene;
-  BS::thread_pool<BS::tp::pause> pool(std::thread::hardware_concurrency() - 2);
-  pool.pause();
-
-  whzengine::CullingComputePass cullingPass;
-
-  whzengine::DeferredShading gBuffer;
-  gBuffer.init(&context, context.swapchain()->extent().width,
-               context.swapchain()->extent().height);
-
-  whzengine::ShadowPass shadowPass;
-  shadowPass.init(&context);
-
-  whzengine::SSAOPass ssaoPass;
-  ssaoPass.init(&context, gBuffer.depthTexture(), gBuffer.positionTexture(),
-                gBuffer.normalTexture());
-
-  whzengine::FullScreenPass fullscreenPass;
-  fullscreenPass.init(&context, {swapchainFormat});
-
-  UniformTransforms lightCamTransform = {.model = glm::mat4(1.0f),
-                                         .view = light.cam.viewMatrix(),
-                                         .projection = light.cam.projectionMatrix()};
-  whzengine::LightingPass lightingPass;
-  lightingPass.init(&context, gBuffer.normalTexture(), gBuffer.specularTexture(),
-                    gBuffer.baseColorTexture(), gBuffer.positionTexture(),
-                    gBuffer.depthTexture(), ssaoPass.texture(), shadowPass.texture(),
-                    gBuffer.emissiveTexture());
-
-  auto textureToDisplay = lightingPass.texture();
-  fullscreenPass.pipeline()->bindResource(0, 0, 0, {&textureToDisplay, 1}, samplers[0]);
-
-  std::shared_ptr<whzcore::Pipeline> deferredPipeline = gBuffer.pipeline();
-  std::shared_ptr<whzcore::Pipeline> shadowPipeline = shadowPass.pipeline();
-
-  auto textureReadyCB = [&deferredPipeline, &shadowPipeline, &textures](int textureIndex,
-                                                                        int modelId) {
-    deferredPipeline->bindResource(TEXTURES_SET, BINDING_0, 0,
-                                   {textures.begin() + textureIndex, 1}, nullptr,
-                                   textureIndex);
-
-    shadowPipeline->bindResource(TEXTURES_SET, BINDING_0, 0,
-                                 {textures.begin() + textureIndex, 1}, nullptr,
-                                 textureIndex);
-  };
-
-  whzengine::AsyncDataUploader dataUploader(context, textureReadyCB);
-
-  std::function<void(int, int)> gltfTextureDataLoadedCB = [&context, &scene, &textures,
-                                                           &dataUploader](int textureId,
-                                                                          int modelId) {
-    whzengine::AsyncDataUploader::TextureLoadTask t;
-    textures[textureId] = context.createTexture(
-        VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, 0,
-        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-            VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-        VkExtent3D{.width = static_cast<uint32_t>(scene->textures[textureId]->width),
-                   .height = static_cast<uint32_t>(scene->textures[textureId]->height),
-                   .depth = 1},
-        1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, true, VK_SAMPLE_COUNT_1_BIT,
-        std::to_string(textureId));
-    t.texture = textures[textureId].get();
-    t.data = scene->textures[textureId]->data;
-
-    t.index = textureId;
-    t.modelIndex = modelId;
-
-    dataUploader.queueTextureUploadTasks(std::move(t));
-  };
-
-  // load model
-  whzengine::GLTFLoader gltfLoader;
-  {
-    const auto cmdBuffer = cmdMgr.getCmdBufferToBegin();
-    {
-      emptyTexture->transitionImageLayout(cmdBuffer,
-                                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-      samplers.emplace_back(context.createSampler(
-          VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT,
-          VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_REPEAT, 10.0f,
-          "default sampler"));
-
-      const auto exePath = utils::getExecutablePath();
-      const auto modelDir = exePath.parent_path() / "resources/models/";
-      scene = gltfLoader.load((modelDir / "Bistro.glb").string(), pool,
-                              gltfTextureDataLoadedCB);
-      std::cout << "Loaded GLTF model" << (modelDir / "Bistro.glb").string() << std::endl;
-      gltfLoader.convertModel2SingleBuffer(context, cmdMgr, cmdBuffer, *scene.get(),
-                                           buffers, samplers);
-      textures.resize(scene->textures.size(), emptyTexture);
-      numMeshes = scene->meshes.size();
-    }
-    cmdMgr.endCmdBuffer(cmdBuffer);
-    const VkPipelineStageFlags flags = VK_PIPELINE_STAGE_TRANSFER_BIT;
-    const auto submitInfo =
-        context.swapchain()->createSubmitInfo(&cmdBuffer, &flags, false, false);
-    cmdMgr.submit(&submitInfo);
+  auto cmdMgr = context->createGraphicsCommandQueue(1, 1, "shared deferred engine");
+  whzengine::RendererCreateInfo info;
+  info.context = context;
+  info.shaderDirectory =
+      (utils::getExecutablePath().parent_path() / "resources" / "engine-shaders")
+          .string();
+  info.frameSlots = 1;
+  info.submitImmediate = [&](const std::function<void(VkCommandBuffer)>& record) {
+    auto cmd = cmdMgr.getCmdBufferToBegin();
+    record(cmd);
+    cmdMgr.endCmdBuffer(cmd);
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &cmd;
+    cmdMgr.submit(&submit);
     cmdMgr.waitForCompletion();
-  }
-
-  // init pipeline
-  cullingPass.init(&context, &camera, *scene.get(), buffers[3]);
-  cullingPass.upload(cmdMgr);
-
-  // noisePass.upload(cmdMgr);
-  for (uint32_t i = 0; i < framesInFlight; ++i) {
-    deferredPipeline->bindResource(CAMERA_SET, BINDING_0, i, camBuffer.buffer(i), 0,
-                                   sizeof(UniformTransforms),
-                                   VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-  }
-  deferredPipeline->bindResource(STORAGE_BUFFER_SET, BINDING_0, 0,
-                                 {buffers[0], buffers[1], buffers[3], buffers[2]},
-                                 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
-  deferredPipeline->bindResource(TEXTURES_SET, BINDING_0, 0,
-                                 {textures.begin(), textures.end()});
-  deferredPipeline->bindResource(SAMPLER_SET, BINDING_0, 0, {samplers.begin(), 1});
-
-  for (uint32_t i = 0; i < framesInFlight; ++i) {
-    shadowPipeline->bindResource(CAMERA_SET, BINDING_0, i, lightCamBuffer.buffer(i), 0,
-                                 sizeof(UniformTransforms),
-                                 VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-  }
-  shadowPipeline->bindResource(STORAGE_BUFFER_SET, BINDING_0, 0,
-                               {buffers[0], buffers[1], buffers[3], buffers[2]},
-                               VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
-  shadowPipeline->bindResource(TEXTURES_SET, BINDING_0, 0,
-                               {textures.begin(), textures.end()});
-  shadowPipeline->bindResource(SAMPLER_SET, BINDING_0, 0, {samplers.begin(), 1});
-
-  float r = 1.0f, g = 0.3f, b = 0.3f;
-  size_t frame = 0;
-  size_t previousFrame = 0;
-  const std::array<VkClearValue, 2> clearValues = {
-      VkClearValue{.color = {r, g, b, 0.0f}}};
-
-  const glm::mat4 view = glm::translate(glm::mat4(1.0f), {0.0f, 0.0f, 0.5f});
-  auto time = glfwGetTime();
-  dataUploader.startProcessing();
-  pool.unpause();
-  gltfLoader.waitforLoaded();
-
-  // start window loop
+  };
+  whzengine::Renderer renderer(info);
+  whzengine::GLTFLoader loader;
+  auto model = loader.loadForRendering(
+      argc > 1 ? argv[1]
+               : (utils::getExecutablePath().parent_path() / "resources/models/Bistro.glb")
+                     .string());
+  if (!model) return 1;
+  auto& scene = model->scene;
+  const auto& images = model->images;
+  whzengine::RenderLight sun;
+  sun.type = whzengine::RenderLight::Spot;
+  sun.transform = glm::inverse(light.cam.viewMatrix());
+  sun.shadowViewProjection = light.VP;
+  sun.color = glm::vec3(light.color);
+  sun.ambientColor = glm::vec3(light.ambientColor);
+  scene.lights["main"] = sun;
+  renderer.Sync(scene, images);
+  std::array<std::shared_ptr<whzcore::Texture>, 3> attachments;
+  for (int i = 0; i < 3; ++i)
+    attachments[i] = context->createTexture(
+        VK_IMAGE_TYPE_2D, i ? VK_FORMAT_R32_SINT : whzengine::kDepthFormat, 0,
+        (i ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+           : VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT) |
+            VK_IMAGE_USAGE_SAMPLED_BIT,
+        {extents.width, extents.height, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  whzengine::FrameRequest frame;
+  frame.enableSSAO = frame.enableShadows = true;
+  for (const auto& [key, mesh] : scene.meshes) frame.visibleMeshes.insert(key);
   while (!glfwWindowShouldClose(window)) {
-    const auto now = glfwGetTime();
-    const auto delta = now - time;
-    if (delta > 1) {
-      const auto fps = static_cast<double>(frame - previousFrame) / delta;
-      std::cerr << "FPS: " << fps << std::endl;
-      previousFrame = frame;
-      time = now;
-    }
-
-    if (camera.isDirty()) {
-      transform.view = camera.viewMatrix();
-      camera.setNotDirty();
-    }
-
-    camBuffer.buffer()->copyDataToBuffer(&transform, sizeof(UniformTransforms));
-
     if (light.cam.isDirty()) {
-      lightCamTransform.view = light.cam.viewMatrix();
-      lightCamTransform.projection = light.cam.projectionMatrix();
+      auto& source = scene.lights.at("main");
+      source.transform = glm::inverse(light.cam.viewMatrix());
+      light.recalculateVP();
+      source.shadowViewProjection = light.VP;
+      source.color = glm::vec3(light.color);
+      source.ambientColor = glm::vec3(light.ambientColor);
+      ++scene.lightingVersion;
+      ++scene.sceneVersion;
+      renderer.Sync(scene, images);
+      light.cam.setNotDirty();
     }
-    lightCamBuffer.buffer()->copyDataToBuffer(&lightCamTransform,
-                                              sizeof(UniformTransforms));
-
     cmdMgr.waitForCompletion();
-    const auto texture = context.swapchain()->acquireImage();
-    const auto index = context.swapchain()->currentImageIdx();
-
-    auto commandBuffer = cmdMgr.getCmdBufferToBegin();
-
-    cullingPass.cull(commandBuffer, index);
-    cullingPass.addBarrierForCulledBuffers(
-        commandBuffer, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
-        context.physicalDevice().computeFamilyIndex().value(),
-        context.physicalDevice().computeFamilyIndex().value());
-
-    gBuffer.render(commandBuffer, index,
-                   {
-                       {.set = CAMERA_SET, .bindIdx = (uint32_t)index},
-                       {.set = TEXTURES_SET, .bindIdx = 0},
-                       {.set = SAMPLER_SET, .bindIdx = 0},
-                       {.set = STORAGE_BUFFER_SET, .bindIdx = 0},
-                   },
-                   buffers[1]->vkBuffer(),
-                   cullingPass.culledIndirectDrawBuffer()->vkBuffer(),
-                   cullingPass.culledIndirectDrawCountBuffer()->vkBuffer(), numMeshes,
-                   sizeof(whzengine::IndirectDrawAndMeshData));
-    shadowPass.render(commandBuffer, index,
-                      {
-                          {.set = CAMERA_SET, .bindIdx = (uint32_t)index},
-                          {.set = TEXTURES_SET, .bindIdx = 0},
-                          {.set = SAMPLER_SET, .bindIdx = 0},
-                          {.set = STORAGE_BUFFER_SET, .bindIdx = 0},
-                      },
-                      buffers[1]->vkBuffer(), buffers[3]->vkBuffer(), numMeshes,
-                      sizeof(whzengine::IndirectDrawAndMeshData));
-    light.cam.setNotDirty();
-
-    ssaoPass.run(commandBuffer, camera.projectionMatrix());
-
-    lightingPass.render(commandBuffer, index, light, camera.viewMatrix(),
-                        camera.projectionMatrix());
-
-    fullscreenPass.render(commandBuffer, index, false);
-    cmdMgr.endCmdBuffer(commandBuffer);
-
-    const VkPipelineStageFlags flags = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    const auto submitInfo = context.swapchain()->createSubmitInfo(&commandBuffer, &flags);
-    cmdMgr.submit(&submitInfo);
-    cmdMgr.goToNextCmdBuffer();
-
-    context.swapchain()->present();
+    auto color = context->swapchain()->acquireImage();
+    auto cmd = cmdMgr.getCmdBufferToBegin();
+    frame.view = camera.viewMatrix();
+    frame.projection = camera.projectionMatrix();
+    frame.camera = glm::vec3(glm::inverse(camera.viewMatrix())[3]);
+    auto describe = [](auto& texture) {
+      auto extent = texture->vkExtents();
+      return whzengine::ExternalImageDesc{texture->vkImage(),
+                                          texture->vkImageView(),
+                                          texture->vkFormat(),
+                                          {extent.width, extent.height},
+                                          texture->vkLayout()};
+    };
+    frame.outputs[0] = describe(color);
+    for (int i = 0; i < 3; ++i) frame.outputs[i + 1] = describe(attachments[i]);
+    for (int i = 0; i < 4; ++i) {
+      auto layout = i == 1 ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                           : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+      whzengine::TransitionExternalImage(*context, cmd, frame.outputs[i], layout);
+      frame.outputs[i].layout = layout;
+    }
+    auto result = renderer.Record(cmd, frame, 0);
+    auto output = frame.outputs[0];
+    output.layout = result.layouts[0];
+    whzengine::TransitionExternalImage(*context, cmd, output,
+                                       VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    color->setImageLayout(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    for (int i = 0; i < 3; ++i) attachments[i]->setImageLayout(result.layouts[i + 1]);
+    cmdMgr.endCmdBuffer(cmd);
+    VkPipelineStageFlags stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    auto submit = context->swapchain()->createSubmitInfo(&cmd, &stage);
+    cmdMgr.submit(&submit);
+    cmdMgr.waitForCompletion();
+    context->swapchain()->present();
     glfwPollEvents();
-
-    ++frame;
-
-    camBuffer.nextBuffer();
-    lightCamBuffer.nextBuffer();
   }
-
-  vkDeviceWaitIdle(context.device());
-
+  context->vk().vkDeviceWaitIdle(context->device());
   return 0;
 }

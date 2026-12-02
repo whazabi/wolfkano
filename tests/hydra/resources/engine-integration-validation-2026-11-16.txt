@@ -1,0 +1,84 @@
+=== wolfi-final-optimized-tests.log ===
+Test project /home/whazabi/git/whazabi_renderer/build-hydra-2608/usdview/wolfi-perf
+    Start 1: HdWolfiRendererIntegrationTest
+1/6 Test #1: HdWolfiRendererIntegrationTest ...   Passed    2.46 sec
+    Start 2: HdWolfiPluginDiscoveryTest
+2/6 Test #2: HdWolfiPluginDiscoveryTest .......   Passed    0.29 sec
+    Start 3: HdWolfiPluginSupportTest
+3/6 Test #3: HdWolfiPluginSupportTest .........   Passed    0.14 sec
+    Start 4: HdWolfiSceneSnapshotTest
+4/6 Test #4: HdWolfiSceneSnapshotTest .........   Passed    0.06 sec
+    Start 5: HdWolfiTextureLoadQueueTest
+5/6 Test #5: HdWolfiTextureLoadQueueTest ......   Passed    0.02 sec
+    Start 6: WhazabiEngineRendererTest
+6/6 Test #6: WhazabiEngineRendererTest ........   Passed    1.25 sec
+
+100% tests passed, 0 tests failed out of 6
+
+Label Time Summary:
+cpu       =   0.23 sec*proc (3 tests)
+engine    =   1.25 sec*proc (1 test)
+gpu       =   3.99 sec*proc (3 tests)
+hydra     =   2.97 sec*proc (5 tests)
+
+Total Test time (real) =   4.22 sec
+
+=== wolfi-final-debug-tests.log ===
+Test project /home/whazabi/git/whazabi_renderer/build-hydra-2608/usdview/wolfi-build
+    Start 1: HdWolfiRendererIntegrationTest
+1/6 Test #1: HdWolfiRendererIntegrationTest ...   Passed    0.59 sec
+    Start 2: HdWolfiPluginDiscoveryTest
+2/6 Test #2: HdWolfiPluginDiscoveryTest .......   Passed    0.27 sec
+    Start 3: HdWolfiPluginSupportTest
+3/6 Test #3: HdWolfiPluginSupportTest .........   Passed    0.14 sec
+    Start 4: HdWolfiSceneSnapshotTest
+4/6 Test #4: HdWolfiSceneSnapshotTest .........   Passed    0.06 sec
+    Start 5: HdWolfiTextureLoadQueueTest
+5/6 Test #5: HdWolfiTextureLoadQueueTest ......   Passed    0.02 sec
+    Start 6: WhazabiEngineRendererTest
+6/6 Test #6: WhazabiEngineRendererTest ........   Passed    1.26 sec
+
+100% tests passed, 0 tests failed out of 6
+
+Label Time Summary:
+cpu       =   0.23 sec*proc (3 tests)
+engine    =   1.26 sec*proc (1 test)
+gpu       =   2.12 sec*proc (3 tests)
+hydra     =   1.09 sec*proc (5 tests)
+
+Total Test time (real) =   2.35 sec
+
+=== wolfi-final-engine-validation.log ===
+Validation Warning: [ VALIDATION-SETTINGS ] | MessageID = 0x7f1922d7
+vkCreateInstance(): Both GPU Assisted Validation and Normal Core Check Validation are enabled, this is not recommend as it  will be very slow. Once all errors in Core Check are solved, please disable, then only use GPU-AV for best performance.
+
+Validation Warning: [ WARNING-GPU-Assisted-Validation ] | MessageID = 0x24b5c69f
+vkCreateDevice(): Internal Warning: Forcing shaderInt64 to VK_TRUE
+
+Validation Warning: [ WARNING-GPU-Assisted-Validation ] | MessageID = 0x24b5c69f
+vkCreateDevice(): Internal Warning: Forcing VkPhysicalDeviceVulkan12Features::timelineSemaphore to VK_TRUE
+
+Validation Warning: [ WARNING-GPU-Assisted-Validation ] | MessageID = 0x24b5c69f
+vkCreateDevice(): Internal Warning: Forcing VkPhysicalDeviceVulkan12Features::vulkanMemoryModel to VK_TRUE
+
+Validation Warning: [ WARNING-GPU-Assisted-Validation ] | MessageID = 0x24b5c69f
+vkCreateDevice(): Internal Warning: Forcing VkPhysicalDeviceVulkan12Features::vulkanMemoryModelDeviceScope to VK_TRUE
+
+Validation Warning: [ WARNING-GPU-Assisted-Validation ] | MessageID = 0x24b5c69f
+vkCreateDevice(): Internal Warning: Forcing VkPhysicalDeviceVulkan12Features::bufferDeviceAddress to VK_TRUE
+
+Validation Warning: [ WARNING-GPU-Assisted-Validation ] | MessageID = 0x24b5c69f
+vkCreateDevice(): Internal Warning: Forcing VkPhysicalDeviceVulkan12Features::storageBuffer8BitAccess to VK_TRUE
+
+Validation Warning: [ WARNING-GPU-Assisted-Validation ] | MessageID = 0x24b5c69f
+vkCreateDevice(): Internal Warning: Ray Query validation option was enabled, but the rayQuery feature was not supported [Disabling gpuav_validate_ray_query]
+
+PASS: native engine without Hydra, borrowed-device lifetime, deferred color, picking, culling/effect toggles and empty clear
+
+UsdviewSurfaceTest: PASS: RGB/RGBA/gray/gray-alpha/HDR texture reads, USD material binding, face-varying UV texture, texture edit, terminal reconnect, light update/removal and attenuation, material removal, face subsets and opacity cutout
+
+UsdviewEngineEffectsTest: PASS: shared deferred renderer, optional SSAO/shadows/culling and retained geometry
+
+UsdviewPresentationTest: PASS: Vulkan usdview presentation and resize
+
+Installed bundle, cwd=/tmp: PASS: shared deferred renderer, optional SSAO/shadows/culling and retained geometry

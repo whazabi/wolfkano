@@ -12,11 +12,15 @@ set_target_properties(${TARGET_NAME} PROPERTIES CMAKE_CXX_STANDARD 20)
 
 target_include_directories(${TARGET_NAME} PRIVATE ${PROJECT_SOURCE_DIR}/../..)
 target_link_libraries(${TARGET_NAME} PUBLIC whazabi_core whazabi_engine glfw)
-file(COPY resources DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
+stage_example_shaders(${TARGET_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/resources/shaders/triangle.slang")
+set_example_slang_runtime(${TARGET_NAME})
+if(WIN32)
+    add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:slang::slang>" "$<TARGET_FILE:slang::slang-glslang>"
+            "$<TARGET_FILE_DIR:${TARGET_NAME}>"
+        VERBATIM)
+endif()
 
-# Set installation rules for deployment
 install(TARGETS ${TARGET_NAME}
         RUNTIME DESTINATION bin)
-        
-install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/resources
-        DESTINATION bin)

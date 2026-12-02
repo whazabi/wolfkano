@@ -2,6 +2,7 @@
 #include <string>
 #include <vector>
 
+#include "MeshUpload.h"
 #include "core/Context.h"
 #include "core/FrameBuffer.h"
 #include "core/RenderPass.h"
@@ -9,9 +10,9 @@
 #include "core/Utils.h"
 #include "engine/AsyncDataUploader.h"
 #include "engine/Camera.h"
+#include "engine/Depth.h"
 #include "engine/CullingComputePass.h"
 #include "engine/GLFWUtils.h"
-#include "engine/GLTFLoader.h"
 #include "engine/RingBuffer.h"
 
 GLFWwindow* window = nullptr;
@@ -51,10 +52,11 @@ int main(int argc, char** argv) {
 
   whzcore::Context context(
       windowHandle, validationLayers, instExtension, deviceExtension,
-      VkQueueFlags(VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT));
+      VkQueueFlags(VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT),
+      "", getWindowDisplay());
 
   const VkExtent2D extents =
-      context.physicalDevice().surfaceCapabilities().minImageExtent;
+      getSwapchainExtent(window, context.physicalDevice().surfaceCapabilities());
   const VkFormat swapchainFormat = VK_FORMAT_B8G8R8A8_UNORM;
 
   context.createSwapchain(swapchainFormat, VK_COLORSPACE_SRGB_NONLINEAR_KHR,
@@ -97,9 +99,8 @@ int main(int argc, char** argv) {
 
   uint32_t numMeshes = 0;
 
-  std::shared_ptr<whzengine::Model> scene;
+  std::optional<whzengine::GLTFScene> asset;
   BS::thread_pool<BS::tp::pause> pool(std::thread::hardware_concurrency() - 2);
-  pool.pause();
 
   std::shared_ptr<whzcore::Pipeline> pipeline;
 
@@ -112,28 +113,7 @@ int main(int argc, char** argv) {
 
   whzengine::AsyncDataUploader dataUploader(context, textureReadyCB);
 
-  std::function<void(int, int)> gltfTextureDataLoadedCB = [&context, &scene, &textures,
-                                                           &dataUploader](int textureId,
-                                                                          int modelId) {
-    whzengine::AsyncDataUploader::TextureLoadTask t;
-    textures[textureId] = context.createTexture(
-        VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, 0,
-        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-            VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-        VkExtent3D{.width = static_cast<uint32_t>(scene->textures[textureId]->width),
-                   .height = static_cast<uint32_t>(scene->textures[textureId]->height),
-                   .depth = 1},
-        1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, true, VK_SAMPLE_COUNT_1_BIT,
-        std::to_string(textureId));
-    t.texture = textures[textureId].get();
-    t.data = scene->textures[textureId]->data;
-
-    t.index = textureId;
-    t.modelIndex = modelId;
-
-    dataUploader.queueTextureUploadTasks(std::move(t));
-  };
-
+  std::vector<whzengine::CullingComputePass::MeshBBoxBuffer> bounds;
   whzengine::GLTFLoader gltfLoader;
   {
     const auto cmdBuffer = cmdMgr.getCmdBufferToBegin();
@@ -147,13 +127,13 @@ int main(int argc, char** argv) {
 
       const auto exePath = utils::getExecutablePath();
       const auto modelDir = exePath.parent_path() / "resources/models/";
-      scene = gltfLoader.load((modelDir / "Bistro.glb").string(), pool,
-                              gltfTextureDataLoadedCB);
-      std::cout << "Loaded GLTF model" << (modelDir / "Bistro.glb").string() << std::endl;
-      gltfLoader.convertModel2SingleBuffer(context, cmdMgr, cmdBuffer, *scene.get(),
-                                           buffers, samplers);
-      textures.resize(scene->textures.size(), emptyTexture);
-      numMeshes = scene->meshes.size();
+      asset = gltfLoader.loadForRendering((modelDir / "Bistro.glb").string());
+      if (!asset) return 1;
+      const whzexample::MeshUpload meshUpload(asset->scene);
+      meshUpload.UploadIndirect(context, cmdMgr, cmdBuffer, buffers);
+      textures.resize(asset->imageCount, emptyTexture);
+      numMeshes = meshUpload.MeshCount();
+      bounds = meshUpload.Bounds();
     }
     cmdMgr.endCmdBuffer(cmdBuffer);
     const VkPipelineStageFlags flags = VK_PIPELINE_STAGE_TRANSFER_BIT;
@@ -164,7 +144,7 @@ int main(int argc, char** argv) {
   }
 
   auto depthTexture =
-      context.createTexture(VK_IMAGE_TYPE_2D, VK_FORMAT_D24_UNORM_S8_UINT, 0,
+      context.createTexture(VK_IMAGE_TYPE_2D, whzengine::kDepthFormat, 0,
                             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
                             {
                                 .width = context.swapchain()->extent().width,
@@ -177,12 +157,12 @@ int main(int argc, char** argv) {
   const auto deviceExtensions = context.physicalDevice().enabledExtensions();
 
   const auto exePath = utils::getExecutablePath();
-  const auto shaderDir = exePath.parent_path() / "resources/shaders/";
+  const auto shaderDir = exePath.parent_path() / "resources/shaders/MeshGPUCull";
+  const auto shader = shaderDir / "indirect.slang";
   const auto vertexShader = context.createShaderModule(
-      (shaderDir / "indirect.vert").string(), VK_SHADER_STAGE_VERTEX_BIT, "main vertex");
-  const auto fragmentShader =
-      context.createShaderModule((shaderDir / "indirect.frag").string(),
-                                 VK_SHADER_STAGE_FRAGMENT_BIT, "main fragment");
+      shader.string(), VK_SHADER_STAGE_VERTEX_BIT, "vertexMain");
+  const auto fragmentShader = context.createShaderModule(
+      shader.string(), VK_SHADER_STAGE_FRAGMENT_BIT, "fragmentMain");
   const std::vector<whzcore::Pipeline::SetDescriptor> setLayout = {
       {
           .set = CAMERA_SET,  // set number
@@ -215,7 +195,7 @@ int main(int argc, char** argv) {
               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)},
       }};
 
-  const whzcore::Pipeline::GraphicsPipelineDescriptor gpDesc = {
+  whzcore::Pipeline::GraphicsPipelineDescriptor gpDesc = {
       .sets = setLayout,
       .vertexShader = vertexShader,
       .fragmentShader = fragmentShader,
@@ -227,7 +207,7 @@ int main(int argc, char** argv) {
       .viewport = context.swapchain()->extent(),
       .depthTestEnabled = true,
       .depthWriteEnabled = true,
-      .depthCompareOp = VK_COMPARE_OP_LESS,
+      .depthCompareOp = whzengine::kDepthCompareOp,
   };
 
   std::vector<std::unique_ptr<whzcore::FrameBuffer>> framebuffers(
@@ -245,9 +225,12 @@ int main(int argc, char** argv) {
         nullptr, nullptr, "swapchain framebuffer " + std::to_string(framebuffers.size()));
   }
 
-  cullingPass.init(&context, &camera, *scene.get(), buffers[3]);
+  cullingPass.init(
+      &context, &camera, std::move(bounds), buffers[3],
+      shaderDir.string());
   cullingPass.upload(cmdMgr);
-  pipeline = context.createGraphicsPipeline(gpDesc, renderPass->vkRenderPass(), "main");
+  gpDesc.renderPass = renderPass->vkRenderPass();
+  pipeline = context.createGraphicsPipeline(gpDesc, "main");
   pipeline->allocateDescriptors({
       {.set = CAMERA_SET, .count = framesInFlight},
       {.set = TEXTURES_SET, .count = 1},
@@ -259,9 +242,10 @@ int main(int argc, char** argv) {
     pipeline->bindResource(CAMERA_SET, BINDING_0, i, camBuffer.buffer(i), 0,
                            sizeof(UniformTransforms), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
   }
-  pipeline->bindResource(STORAGE_BUFFER_SET, BINDING_0, 0,
-                         {buffers[0], buffers[1], buffers[3], buffers[2]},
-                         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+  pipeline->bindResource(
+      STORAGE_BUFFER_SET, BINDING_0, 0,
+      {buffers[0], buffers[1], cullingPass.culledIndirectDrawBuffer(), buffers[2]},
+      VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
   pipeline->bindResource(TEXTURES_SET, BINDING_0, 0, {textures.begin(), textures.end()});
   pipeline->bindResource(SAMPLER_SET, BINDING_0, 0, {samplers.begin(), 1});
 
@@ -269,13 +253,13 @@ int main(int argc, char** argv) {
   size_t frame = 0;
   size_t previousFrame = 0;
   const std::array<VkClearValue, 2> clearValues = {VkClearValue{.color = {r, g, b, 0.0f}},
-                                                   VkClearValue{.depthStencil = {1.0f}}};
+                                                   VkClearValue{.depthStencil = {whzengine::kDepthClear, 0}}};
 
   const glm::mat4 view = glm::translate(glm::mat4(1.0f), {0.0f, 0.0f, 0.5f});
   auto time = glfwGetTime();
   dataUploader.startProcessing();
-  pool.unpause();
-  gltfLoader.waitforLoaded();
+  whzexample::QueueTextures(*asset, context, pool, dataUploader, textures);
+  asset.reset();
   while (!glfwWindowShouldClose(window)) {
     const auto now = glfwGetTime();
     const auto delta = now - time;
@@ -288,6 +272,7 @@ int main(int argc, char** argv) {
 
     if (camera.isDirty()) {
       transform.view = camera.viewMatrix();
+      transform.projection = camera.projectionMatrix();
       camera.setNotDirty();
     }
 
@@ -299,11 +284,7 @@ int main(int argc, char** argv) {
 
     auto commandBuffer = cmdMgr.getCmdBufferToBegin();
 
-    cullingPass.cull(commandBuffer, index);
-    cullingPass.addBarrierForCulledBuffers(
-        commandBuffer, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
-        context.physicalDevice().computeFamilyIndex().value(),
-        context.physicalDevice().computeFamilyIndex().value());
+    cullingPass.cull(commandBuffer, frame % framesInFlight);
     const VkRenderPassBeginInfo renderpassInfo = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
         .renderPass = renderPass->vkRenderPass(),
@@ -353,7 +334,7 @@ int main(int argc, char** argv) {
     pipeline->updateDescriptorSets();
     vkCmdBindIndexBuffer(commandBuffer, buffers[1]->vkBuffer(), 0, VK_INDEX_TYPE_UINT32);
 
-    vkCmdDrawIndexedIndirectCount(
+    context.vk().vkCmdDrawIndexedIndirectCount(
         commandBuffer, cullingPass.culledIndirectDrawBuffer()->vkBuffer(), 0,
         cullingPass.culledIndirectDrawCountBuffer()->vkBuffer(), 0, numMeshes,
         sizeof(whzengine::IndirectDrawAndMeshData));

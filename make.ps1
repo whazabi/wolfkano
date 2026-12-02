@@ -4,11 +4,16 @@ param(
     
     [string]$Config = "Debug",
     
-    [string]$Generator = "auto"  # auto, vs, ninja, nmake
+    [string]$Generator = "auto",  # auto, vs, ninja, nmake
+    [string]$BuildDir = "build",
+    [int]$Jobs = [Environment]::ProcessorCount,
+    [string[]]$CMakeArgs = @(),
+    [string[]]$CTestArgs = @(),
+    [string[]]$InstallArgs = @()
 )
 
 # Build directory
-$BUILD_DIR = "build"
+$BUILD_DIR = $BuildDir
 
 function Test-VSBuildTools {
     Write-Host "Checking for Visual Studio Build Tools..." -ForegroundColor Yellow
@@ -87,6 +92,31 @@ function Find-VcpkgInstallation {
     return $null
 }
 
+function Initialize-GitEnvironment {
+    $gitCandidates = @(
+        (Get-Command git -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+        "C:\Program Files\Git\cmd\git.exe",
+        "C:\Program Files\Git\bin\git.exe",
+        "C:\Program Files (x86)\Git\cmd\git.exe",
+        "C:\Program Files (x86)\Git\bin\git.exe"
+    ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
+
+    if ($gitCandidates.Count -gt 0) {
+        $gitPath = $gitCandidates[0]
+        $gitDir = Split-Path $gitPath -Parent
+        if (-not ($env:PATH -split ';' | Where-Object { $_ -eq $gitDir })) {
+            $env:PATH = "$gitDir;$env:PATH"
+        }
+        $env:GIT = $gitPath
+        $env:VCPKG_FORCE_SYSTEM_BINARIES = "1"
+        Write-Host "✓ Using Git from: $gitPath" -ForegroundColor Green
+        return $true
+    }
+
+    Write-Host "⚠ Git not found in common locations. vcpkg may try to download its own tools." -ForegroundColor Yellow
+    return $false
+}
+
 function Initialize-BuildEnvironment {
     Write-Host "Initializing build environment..." -ForegroundColor Cyan
     
@@ -116,6 +146,14 @@ function Initialize-BuildEnvironment {
     } elseif (-not $env:VCPKG_ROOT) {
         Write-Host "⚠ vcpkg not found. Package management may not work." -ForegroundColor Yellow
     }
+
+    Initialize-GitEnvironment | Out-Null
+
+    # Visual Studio bundles Ninja even when it is not on PATH.
+    if ($hasBuildTools -and -not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+        $ninjaDir = Join-Path $hasBuildTools "Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja"
+        if (Test-Path "$ninjaDir/ninja.exe") { $env:PATH = "$ninjaDir;$env:PATH" }
+    }
     
     Write-Host "" # Empty line for better readability
 }
@@ -128,16 +166,21 @@ function Show-Help {
     Write-Host "  all (default) - Configure and build the project"
     Write-Host "  configure     - Configure the build system with CMake"
     Write-Host "  build         - Build the project"
-    Write-Host "  clean         - Remove the build directory"
-    Write-Host "  rebuild       - Clean and rebuild from scratch"
+    Write-Host "  hydra         - Build the hdWolfi plugin"
+    Write-Host "  clean         - Clean compiled outputs, retaining dependencies"
+    Write-Host "  rebuild       - Clean and rebuild"
     Write-Host "  debug         - Build with Debug configuration"
     Write-Host "  release       - Build with Release configuration"
     Write-Host "  vcpkg-config  - Configure project with vcpkg (clean configure)"
+    Write-Host "  test          - Build and run all CTest tests"
+    Write-Host "  test-hydra    - Build and run the HdWolfi CTest tests"
+    Write-Host "  update-hydra-golden - Unsupported (Hydra tests do not use golden images)"
     Write-Host "  install       - Install the project"
     Write-Host "  run-triangle  - Run the Triangle example"
     Write-Host "  run-mesh      - Run the Mesh example"
     Write-Host "  run-mesh-direct - Run the MeshDirect example"
-    Write-Host "  run-gpu-cull - Run the GPU Culling example"
+    Write-Host "  run-mesh-indirect - Run the MeshIndirect example"
+    Write-Host "  run-gpu-culling - Run the GPU Culling example"
     Write-Host "  run-deferred - Run the Deferred Shading example"
     Write-Host ""
     Write-Host "Available generators:" -ForegroundColor Green
@@ -150,6 +193,7 @@ function Show-Help {
     Write-Host "  .\make.ps1                              # Build with default settings"
     Write-Host "  .\make.ps1 release                      # Build release configuration"
     Write-Host "  .\make.ps1 -Config Release              # Alternative release build"
+    Write-Host "  .\make.ps1 hydra -Config Release        # Build the Hydra plugin (default: Debug)"
     Write-Host "  .\make.ps1 -Generator ninja             # Use Ninja generator"
     Write-Host "  .\make.ps1 run-deferred -Generator ninja # Run with Ninja"
     Write-Host "  .\make.ps1 clean                        # Clean build directory"
@@ -241,16 +285,8 @@ function Get-CMakeGenerator {
     switch ($RequestedGenerator.ToLower()) {
         "ninja" {
             if (-not (Test-Ninja)) {
-                $install = Read-Host "Ninja not found. Install it now? (y/N)"
-                if ($install -eq 'y' -or $install -eq 'Y') {
-                    if (-not (Install-Ninja)) {
-                        Write-Error "Cannot use Ninja generator without Ninja installed"
-                        exit 1
-                    }
-                } else {
-                    Write-Error "Ninja generator requires Ninja to be installed"
-                    exit 1
-                }
+                Write-Error "Ninja generator requires a locally installed Ninja"
+                exit 1
             }
             return @{
                 Generator = "Ninja"
@@ -292,6 +328,16 @@ function Get-CMakeGenerator {
             }
         }
         "auto" {
+            if (Test-Path "$BUILD_DIR/CMakeCache.txt") {
+                $cached = Select-String -Path "$BUILD_DIR/CMakeCache.txt" -Pattern '^CMAKE_GENERATOR:INTERNAL=(.+)$'
+                if ($cached) {
+                    return @{
+                        Generator = $cached.Matches[0].Groups[1].Value
+                        Platform = $null
+                        UsesConfig = $cached.Matches[0].Groups[1].Value -notmatch 'Visual Studio|Multi-Config'
+                    }
+                }
+            }
             # Prefer Ninja if available, then Visual Studio
             if (Test-Ninja) {
                 Write-Host "Auto-detected: Using Ninja generator" -ForegroundColor Yellow
@@ -317,6 +363,7 @@ function Get-CMakeGenerator {
 
 function Invoke-Configure {
     Write-Host "Configuring build system with vcpkg..." -ForegroundColor Green
+    Initialize-GitEnvironment | Out-Null
     
     # Check for vcpkg
     if (-not $env:VCPKG_ROOT) {
@@ -349,20 +396,6 @@ function Invoke-Configure {
     # Initialize VS environment to ensure compilers are available
     Initialize-VSEnvironment
     
-    # Clean build directory if generator changed
-    if (Test-Path "$BUILD_DIR/CMakeCache.txt") {
-        $cacheContent = Get-Content "$BUILD_DIR/CMakeCache.txt" -ErrorAction SilentlyContinue
-        $currentGenerator = $cacheContent | Where-Object { $_ -match "CMAKE_GENERATOR:INTERNAL=(.+)" } | ForEach-Object { $matches[1] }
-        
-        $genInfo = Get-CMakeGenerator $Generator
-        if ($currentGenerator -and $currentGenerator -ne $genInfo.Generator) {
-            Write-Host "Generator changed from '$currentGenerator' to '$($genInfo.Generator)'. Cleaning build directory..." -ForegroundColor Yellow
-            if (Test-Path $BUILD_DIR) {
-                Remove-Item -Recurse -Force $BUILD_DIR
-            }
-        }
-    }
-    
     # Get the appropriate generator
     $genInfo = Get-CMakeGenerator $Generator
     
@@ -370,39 +403,44 @@ function Invoke-Configure {
     
     # Build CMake command with vcpkg toolchain
     $toolchainFile = Join-Path $env:VCPKG_ROOT "scripts\buildsystems\vcpkg.cmake"
-    $cmakeArgs = @("-B", $BUILD_DIR, "-G", $genInfo.Generator, "-DCMAKE_TOOLCHAIN_FILE=$toolchainFile")
+    $configureArgs = @("-S", ".", "-B", $BUILD_DIR, "-G", $genInfo.Generator, "-DCMAKE_TOOLCHAIN_FILE=$toolchainFile")
+    # Older versions forced one MSVC runtime into every configuration. Remove
+    # their cached overrides so CMake can choose the runtime for Debug/Release.
+    if (Test-Path "$BUILD_DIR/CMakeCache.txt") {
+        $legacyRuntimeOptions = @{
+            CMAKE_CXX_FLAGS = '/EHsc /MDd?'
+            CMAKE_C_FLAGS = '/MDd?'
+            CMAKE_MSVC_RUNTIME_LIBRARY = 'MultiThreaded(Debug)?DLL'
+            CMAKE_CXX_FLAGS_DEBUG = '/Od /Zi /MDd'
+            CMAKE_C_FLAGS_DEBUG = '/Od /Zi /MDd'
+        }
+        foreach ($option in $legacyRuntimeOptions.Keys) {
+            if (Select-String -Path "$BUILD_DIR/CMakeCache.txt" -Pattern "^${option}:[^=]+=$($legacyRuntimeOptions[$option])$" -Quiet) {
+                Write-Host "Removing legacy runtime override: $option"
+                $configureArgs += @('-U', $option)
+            }
+        }
+    }
+    if ((Test-Path "$BUILD_DIR/CMakeCache.txt") -and
+        -not (Select-String -Path "$BUILD_DIR/CMakeCache.txt" -Pattern '^Z_VCPKG_ROOT_DIR:INTERNAL=' -Quiet)) {
+        Write-Host "Refreshing CMake cache: vcpkg was not initialized. Supply custom cache options again through -CMakeArgs."
+        $configureArgs += "--fresh"
+    }
     
     # Add platform if needed
     if ($genInfo.Platform) {
-        $cmakeArgs += @("-A", $genInfo.Platform)
+        $configureArgs += @("-A", $genInfo.Platform)
     }
     
     # Add configuration for single-config generators
     if ($genInfo.UsesConfig) {
-        $cmakeArgs += "-DCMAKE_BUILD_TYPE=$Config"
+        $configureArgs += "-DCMAKE_BUILD_TYPE=$Config"
     }
     
-    # Configure runtime library based on build type
-    if ($Config -eq "Debug") {
-        Write-Host "Using Debug runtime library (/MDd) for Debug build" -ForegroundColor Yellow
-        $cmakeArgs += @(
-            "-DCMAKE_CXX_FLAGS=/EHsc /MDd",
-            "-DCMAKE_C_FLAGS=/MDd",
-            "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDebugDLL",
-            "-DCMAKE_CXX_FLAGS_DEBUG=/Od /Zi /MDd",
-            "-DCMAKE_C_FLAGS_DEBUG=/Od /Zi /MDd"
-        )
-    } else {
-        Write-Host "Using Release runtime library (/MD) for Release build" -ForegroundColor Yellow
-        $cmakeArgs += @(
-            "-DCMAKE_CXX_FLAGS=/EHsc /MD",
-            "-DCMAKE_C_FLAGS=/MD",
-            "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL"
-        )
-    }
-    
-    Write-Host "CMake command: cmake $($cmakeArgs -join ' ')" -ForegroundColor Cyan
-    & cmake @cmakeArgs
+    $configureArgs += $CMakeArgs
+
+    Write-Host "CMake command: cmake $($configureArgs -join ' ')" -ForegroundColor Cyan
+    & cmake @configureArgs
     
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Configuration failed"
@@ -410,17 +448,47 @@ function Invoke-Configure {
     }
 }
 
-function Invoke-Build {
+function Test-BuildIsConfiguredForCurrentSettings {
+    return Test-Path "$BUILD_DIR/CMakeCache.txt"
+}
+
+function Invoke-EnsureConfigured {
     Invoke-Configure
+}
+
+function Invoke-BuildTarget {
+    param(
+        [string]$TargetName
+    )
+
+    Invoke-EnsureConfigured
+    Write-Host "Building target '$TargetName' with $Config configuration..." -ForegroundColor Yellow
+    $cores = $Jobs
+    $genInfo = Get-CMakeGenerator $Generator
+
+    if ($genInfo.UsesConfig) {
+        cmake --build $BUILD_DIR --target $TargetName --config $Config -j $cores
+    } else {
+        cmake --build $BUILD_DIR --target $TargetName --config $Config -j $cores
+    }
+
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "Build failed"
+        exit 1
+    }
+}
+
+function Invoke-Build {
+    Invoke-EnsureConfigured
     Write-Host "Building project with $Config configuration..." -ForegroundColor Yellow
-    $cores = [Environment]::ProcessorCount
+    $cores = $Jobs
     
     # Get generator info to determine build command
     $genInfo = Get-CMakeGenerator $Generator
     
     if ($genInfo.UsesConfig) {
         # Single-config generators (Ninja, NMake) - config was set during configure
-        cmake --build $BUILD_DIR -j $cores
+        cmake --build $BUILD_DIR --config $Config -j $cores
     } else {
         # Multi-config generators (Visual Studio) - specify config during build
         cmake --build $BUILD_DIR --config $Config -j $cores
@@ -433,12 +501,17 @@ function Invoke-Build {
 }
 
 function Invoke-Clean {
-    Write-Host "Cleaning build directory..." -ForegroundColor Yellow
-    if (Test-Path $BUILD_DIR) {
-        Remove-Item -Recurse -Force $BUILD_DIR
-        Write-Host "Build directory cleaned" -ForegroundColor Green
+    $complete = (Test-Path "$BUILD_DIR/CMakeCache.txt") -and (
+        ((Test-Path "$BUILD_DIR/build.ninja") -and (Test-Path "$BUILD_DIR/CMakeFiles/rules.ninja")) -or
+        ((Test-Path "$BUILD_DIR/Makefile") -and (Test-Path "$BUILD_DIR/CMakeFiles/Makefile2")) -or
+        (Test-Path "$BUILD_DIR/*.sln") -or (Test-Path "$BUILD_DIR/*.slnx") -or
+        ((Test-Path "$BUILD_DIR/Makefile") -and (Test-Path "$BUILD_DIR/CMakeFiles/Makefile.cmake")))
+    if ($complete) {
+        Initialize-VSEnvironment | Out-Null
+        cmake --build $BUILD_DIR --config $Config --target clean
+        if ($LASTEXITCODE -ne 0) { Write-Error "Clean failed"; exit 1 }
     } else {
-        Write-Host "Build directory doesn't exist, nothing to clean" -ForegroundColor Yellow
+        Write-Host "Skipping clean: no complete generated build system in $BUILD_DIR. Run .\make.ps1 configure to regenerate it."
     }
 }
 
@@ -472,13 +545,7 @@ function Invoke-VcpkgConfigure {
     
     Write-Host "vcpkg root: $env:VCPKG_ROOT" -ForegroundColor Yellow
     
-    # Clean build directory if it exists
-    if (Test-Path $BUILD_DIR) {
-        Write-Host "Cleaning existing build directory..." -ForegroundColor Yellow
-        Remove-Item -Recurse -Force $BUILD_DIR
-    }
-    
-    # Force reconfigure
+    $CMakeArgs = @("--fresh") + $CMakeArgs
     Invoke-Configure
     
     Write-Host "vcpkg configuration completed successfully!" -ForegroundColor Green
@@ -486,84 +553,95 @@ function Invoke-VcpkgConfigure {
 }
 
 function Invoke-Install {
+    Invoke-Build
     Write-Host "Installing project..." -ForegroundColor Yellow
-    cmake --install $BUILD_DIR --config $Config
+    cmake --install $BUILD_DIR --config $Config @InstallArgs
     if ($LASTEXITCODE -ne 0) {
         Write-Error "Installation failed"
         exit 1
     }
 }
 
-function Invoke-RunTriangle {
+function Invoke-Test {
     Invoke-Build
-    Write-Host "Running Triangle example..." -ForegroundColor Yellow
-    $exePath = Join-Path $BUILD_DIR "src\examples\triangle\Triangle.exe"
-    if (Test-Path $exePath) {
-        & $exePath
+    Initialize-RuntimeEnvironment
+    Write-Host "Running CTest suite..." -ForegroundColor Yellow
+    $genInfo = Get-CMakeGenerator $Generator
+
+    if ($genInfo.UsesConfig) {
+        ctest --test-dir $BUILD_DIR --output-on-failure -C $Config @CTestArgs
     } else {
-        Write-Error "Triangle executable not found at $exePath"
+        ctest --test-dir $BUILD_DIR --output-on-failure -C $Config @CTestArgs
+    }
+
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "CTest failed"
         exit 1
     }
+}
+
+function Invoke-HydraTest {
+    Invoke-Build
+    Initialize-RuntimeEnvironment
+    ctest --test-dir $BUILD_DIR -C $Config --output-on-failure --no-tests=error -R '^HdWolfi' @CTestArgs
+    if ($LASTEXITCODE -ne 0) { Write-Error "Hydra tests failed"; exit 1 }
+}
+
+function Initialize-RuntimeEnvironment {
+    # USD plugins and their transitive DLLs are not all copied by vcpkg applocal.
+    $cache = Get-Content "$BUILD_DIR/CMakeCache.txt"
+    $installed = ($cache | Select-String '^VCPKG_INSTALLED_DIR:[^=]+=(.+)$').Matches.Groups[1].Value
+    $triplet = ($cache | Select-String '^VCPKG_TARGET_TRIPLET:[^=]+=(.+)$').Matches.Groups[1].Value
+    if ($installed -and $triplet) {
+        $bin = if ($Config -eq "Debug") { "$installed/$triplet/debug/bin" } else { "$installed/$triplet/bin" }
+        $pluginDir = [IO.Path]::GetFullPath("$BUILD_DIR/plugin/usd/$Config/hdWolfi")
+        $env:PATH = "$pluginDir;$bin;$env:PATH"
+    }
+}
+
+function Invoke-Example {
+    param([string]$Directory, [string]$Example)
+    Initialize-RuntimeEnvironment
+    $exampleDir = Join-Path $BUILD_DIR "src/examples/$Directory"
+    Push-Location $exampleDir
+    try {
+        $exePath = "./$Config/$Example.exe"
+        if (-not (Test-Path $exePath)) { $exePath = "./$Example.exe" }
+        & $exePath
+        if ($LASTEXITCODE -ne 0) { throw "$Example failed with exit code $LASTEXITCODE" }
+    } finally {
+        Pop-Location
+    }
+}
+
+function Invoke-RunTriangle {
+    Invoke-Build
+    Invoke-Example "triangle" "Triangle"
 }
 
 function Invoke-RunMesh {
     Invoke-Build
-    Write-Host "Running Mesh example..." -ForegroundColor Yellow
-    $exePath = Join-Path $BUILD_DIR "src\examples\mesh\Mesh.exe"
-    if (Test-Path $exePath) {
-        & $exePath
-    } else {
-        Write-Error "Mesh executable not found at $exePath"
-        exit 1
-    }
+    Invoke-Example "mesh" "Mesh"
 }
 
 function Invoke-RunMeshDirect {
     Invoke-Build
-    Write-Host "Running MeshDirect example..." -ForegroundColor Yellow
-    $exePath = Join-Path $BUILD_DIR "src\examples\mesh\MeshDirect.exe"
-    if (Test-Path $exePath) {
-        & $exePath
-    } else {
-        Write-Error "MeshDirect executable not found at $exePath"
-        exit 1
-    }
+    Invoke-Example "mesh" "MeshDirect"
 }
 
 function Invoke-RunMeshIndirect {
     Invoke-Build
-    Write-Host "Running MeshIndirect example..." -ForegroundColor Yellow
-    $exePath = Join-Path $BUILD_DIR "src\examples\mesh\$Config\MeshIndirect.exe"
-    if (Test-Path $exePath) {
-        & $exePath
-    } else {
-        Write-Error "MeshIndirect executable not found at $exePath"
-        exit 1
-    }
+    Invoke-Example "mesh" "MeshIndirect"
 }
 
 function Invoke-RunGpuCulling {
     Invoke-Build
-    Write-Host "Running GpuCulling example..." -ForegroundColor Yellow
-    $exePath = Join-Path $BUILD_DIR "src\examples\mesh\$Config\MeshGpuCull.exe"
-    if (Test-Path $exePath) {
-        & $exePath
-    } else {
-        Write-Error "MeshGpuCulling executable not found at $exePath"
-        exit 1
-    }
+    Invoke-Example "mesh" "MeshGPUCull"
 }
 
 function Invoke-RunDeferred {
     Invoke-Build
-    Write-Host "Running Deferred Rendering example..." -ForegroundColor Yellow
-    $exePath = Join-Path $BUILD_DIR "src\examples\mesh\Deferred.exe"#"src\examples\mesh\$Config\Deferred.exe"
-    if (Test-Path $exePath) {
-        & $exePath
-    } else {
-        Write-Error "Deferred executable not found at $exePath"
-        exit 1
-    }
+    Invoke-Example "mesh" "Deferred"
 }
 
 # Main execution logic
@@ -596,6 +674,19 @@ switch ($Target.ToLower()) {
     }
     "install" { 
         Invoke-Install 
+    }
+    "test" {
+        Invoke-Test
+    }
+    "hydra" {
+        Invoke-BuildTarget "hdWolfi"
+    }
+    "test-hydra" {
+        Invoke-HydraTest
+    }
+    "update-hydra-golden" {
+        Write-Error "The current Hydra tests do not use golden images. Run .\make.ps1 test-hydra."
+        exit 1
     }
     "run-triangle" { 
         Invoke-RunTriangle 

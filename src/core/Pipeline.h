@@ -5,6 +5,7 @@
 #include <mutex>
 #include <span>
 #include <unordered_map>
+#include <utility>
 
 #include "Utils.h"
 
@@ -12,7 +13,6 @@ namespace whzcore {
 
 class Buffer;
 class Context;
-class RenderPass;
 class Sampler;
 class ShaderModule;
 class Texture;
@@ -65,13 +65,14 @@ class Pipeline final {
     VkViewport _vkViewport = {};
   };
 
+  enum class DescriptorSetMode { Indexed, Recyclable };
+
   struct GraphicsPipelineDescriptor {
     std::vector<SetDescriptor> sets;
     std::weak_ptr<ShaderModule> vertexShader;
     std::weak_ptr<ShaderModule> fragmentShader;
     std::vector<VkPushConstantRange> pushConstants;
     std::vector<VkDynamicState> dynamicStates;
-    bool useDynamicRendering = false;
     std::vector<VkFormat> colorTextureFormats;
     VkFormat depthTextureFormat = VK_FORMAT_UNDEFINED;
     VkFormat stencilTextureFormat = VK_FORMAT_UNDEFINED;
@@ -99,6 +100,8 @@ class Pipeline final {
     void* vertexSpecializationData = nullptr;
     void* fragmentSpecializationData = nullptr;
     std::vector<VkPipelineColorBlendAttachmentState> blendAttachmentStates;
+    DescriptorSetMode descriptorSetMode = DescriptorSetMode::Indexed;
+    VkRenderPass renderPass = VK_NULL_HANDLE;
   };
 
   struct ComputePipelineDescriptor {
@@ -107,11 +110,12 @@ class Pipeline final {
     std::vector<VkPushConstantRange> pushConstants;
     std::vector<VkSpecializationMapEntry> specializationConstants;
     void* specializationData = nullptr;
+    DescriptorSetMode descriptorSetMode = DescriptorSetMode::Indexed;
   };
 
-  explicit Pipeline(const Context* ctx, const GraphicsPipelineDescriptor& desc,
-                    VkRenderPass renderPass, const std::string& name = "");
-  explicit Pipeline(const Context* ctx, const ComputePipelineDescriptor& desc,
+  explicit Pipeline(const Context& context, const GraphicsPipelineDescriptor& desc,
+                    const std::string& name = "");
+  explicit Pipeline(const Context& context, const ComputePipelineDescriptor& desc,
                     const std::string& name = "");
 
   ~Pipeline();
@@ -135,6 +139,9 @@ class Pipeline final {
   };
 
   void allocateDescriptors(const std::vector<SetAndCount>& setAndCount);
+  VkDescriptorSet allocateDescriptorSet(uint32_t set = 0);
+  // The caller must wait for GPU use of the set to finish before freeing it.
+  void freeDescriptorSet(VkDescriptorSet set);
 
   struct SetAndBindIndex {
     uint32_t set;
@@ -143,6 +150,8 @@ class Pipeline final {
 
   void bindDescriptorSets(VkCommandBuffer cmdBuffer,
                           const std::vector<SetAndBindIndex>& sets);
+  void bindDescriptorSets(VkCommandBuffer cmdBuffer, std::span<const VkDescriptorSet> sets,
+                          uint32_t firstSet = 0);
 
   struct SetBindings {
     uint32_t set = 0;
@@ -162,6 +171,21 @@ class Pipeline final {
   void updateBuffersDescriptorSets(uint32_t set, uint32_t idx, VkDescriptorType type,
                                    const std::vector<SetBindings>& bindings);
   void updateDescriptorSets();
+  // The descriptor info must outlive submission of the returned write.
+  static VkWriteDescriptorSet imageDescriptorWrite(
+      VkDescriptorSet set, uint32_t binding, VkDescriptorType type,
+      std::span<const VkDescriptorImageInfo> images);
+  static VkWriteDescriptorSet bufferDescriptorWrite(
+      VkDescriptorSet set, uint32_t binding, VkDescriptorType type,
+      std::span<const VkDescriptorBufferInfo> buffers);
+  void updateImageDescriptor(VkDescriptorSet set, uint32_t binding, VkDescriptorType type,
+                             Texture& texture, VkSampler sampler,
+                             VkImageLayout layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) const;
+  void updateBufferDescriptor(VkDescriptorSet set, uint32_t binding, VkDescriptorType type,
+                              const Buffer& buffer) const;
+
+  // Submit immediately while the writes and their descriptor info are still in scope.
+  void updateDescriptorSets(std::span<const VkWriteDescriptorSet> writes) const;
 
   void bindResource(uint32_t set, uint32_t binding, uint32_t idx,
                     std::shared_ptr<Buffer> buffer, uint32_t offset, uint32_t size,
@@ -186,24 +210,22 @@ class Pipeline final {
                     VkAccelerationStructureKHR* accelStructHandle);
 
  private:
-  void createGraphicsPipeline();
-  void createComputePipeline();
+  Pipeline(const Context& context, VkPipelineBindPoint bindPoint, DescriptorSetMode mode,
+           const std::vector<SetDescriptor>& sets, const std::string& name);
 
-  VkPipelineLayout createPipelineLayout(
-      const std::vector<VkDescriptorSetLayout>& descLayouts,
-      const std::vector<VkPushConstantRange>& pushConstants) const;
-
-  void initDescriptorPool();
-  void initDescriptorLayout();
+  void createGraphicsPipeline(const GraphicsPipelineDescriptor& desc);
+  void createComputePipeline(const ComputePipelineDescriptor& desc);
+  void createLayout(std::span<const VkPushConstantRange> pushConstants);
+  VkDescriptorPool createDescriptorPool() const;
+  std::pair<VkDescriptorSet, VkDescriptorPool> allocateOneDescriptorSet(uint32_t set);
 
   const Context* _context = nullptr;
   std::string _name;
-  GraphicsPipelineDescriptor _graphicsPipelineDescriptor;
-  ComputePipelineDescriptor _computePipelineDescriptor;
+  std::vector<SetDescriptor> _setDescriptors;
   VkPipelineBindPoint _bindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+  DescriptorSetMode _descriptorSetMode = DescriptorSetMode::Indexed;
   VkPipeline _vkPipeline = VK_NULL_HANDLE;
   VkPipelineLayout _vkPipelineLayout = VK_NULL_HANDLE;
-  VkRenderPass _vkRenderPass = VK_NULL_HANDLE;
 
   struct DescriptorSet {
     std::vector<VkDescriptorSet> vkSets;
@@ -211,8 +233,9 @@ class Pipeline final {
   };
 
   std::unordered_map<uint32_t, DescriptorSet> _descriptorSets;
-  VkDescriptorPool _vkDescriptorPool = VK_NULL_HANDLE;
-  std::vector<VkPushConstantRange> _pushConstants;
+  std::vector<VkDescriptorPool> _descriptorPools;
+  std::unordered_map<VkDescriptorSet, VkDescriptorPool> _descriptorSetOwners;
+  std::mutex _descriptorPoolMutex;
 
   std::list<std::vector<VkDescriptorBufferInfo>> _bufferInfo;
   std::list<VkBufferView> _bufferViewInfo;

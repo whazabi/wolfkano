@@ -3,19 +3,31 @@
   "version": "0.0.1",
   "dependencies": [
     "vulkan",
-    "glslang",
-    "spirv-reflect",
-    "spirv-tools",
     "volk",
     "vulkan-memory-allocator",
     "glm",
     "glfw3",
+    {
+      "name": "glfw3",
+      "platform": "!windows",
+      "features": [
+        "wayland"
+      ]
+    },
     "stb",
     "fastgltf",
     "meshoptimizer",
     "shader-slang",
     "imgui",
-    "bshoshany-thread-pool"
+    "bshoshany-thread-pool",
+    {
+      "name": "usd",
+      "version>=": "26.8",
+      "features": [
+        "imaging",
+        "vulkan"
+      ]
+    }
   ],
-  "builtin-baseline": "594ad8871e1e8e45f8e626c015fd611163430207"
+  "builtin-baseline": "fe8e78fac7df2793f9848ed0d27aa59d9c035998"
 }

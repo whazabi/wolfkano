@@ -3,7 +3,9 @@
 #include <any>
 #include <array>
 #include <glm/glm.hpp>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -58,21 +60,26 @@ class Context final {
  public:
   Context(const Context&) = delete;
   Context& operator=(const Context&) = delete;
-  Context(Context&&) noexcept = default;
-  Context& operator=(Context&&) noexcept = default;
+  Context(Context&&) noexcept = delete;
+  Context& operator=(Context&&) noexcept = delete;
 
   explicit Context(void* window, const std::vector<std::string>& requestedLayers,
                    const std::vector<std::string>& requestedInstanceExts,
                    const std::vector<std::string>& requestedDeviceExts,
-                   VkQueueFlags requestedQueueTypes, const std::string& name = "");
+                   VkQueueFlags requestedQueueTypes, const std::string& name = "",
+                   void* nativeDisplay = nullptr,
+                   const std::function<bool(VkPhysicalDevice, const VolkInstanceTable&)>&
+                       preferredDevice = {});
 
   ~Context();
+  const VolkDeviceTable& vk() const { return _deviceDispatch; }
+  const VolkInstanceTable& instanceVk() const { return _instanceDispatch; }
+  uint32_t graphicsQueueFamily() const { return _graphicsQueueFamily; }
+  bool drawIndirectCountEnabled() const { return _drawIndirectCountEnabled; }
 
   static bool _enableMultiViewFlag;
   static void enableDefaultFeatures();
   static void enableMultiView();
-
-  static void enableDynamicRenderingFeature();
 
   static void enableBufferDeviceAddressFeature();
 
@@ -98,14 +105,14 @@ class Context final {
 
   VkQueue graphicsQueue(int idx = 0) const { return _gfxQueues[idx]; }
 
-  Slang::ComPtr<slang::ISession> slangSession() const { return _slangSession; }
-
   std::shared_ptr<Buffer> createBuffer(size_t size, VkBufferUsageFlags flags,
                                        VmaMemoryUsage memoryUsage,
                                        const std::string& name = "") const;
 
   std::shared_ptr<Buffer> createPersistentBuffer(size_t size, VkBufferUsageFlags flags,
                                                  const std::string& name = "") const;
+  std::shared_ptr<Buffer> createReadbackBuffer(size_t size, VkBufferUsageFlags flags,
+                                               const std::string& name = "") const;
 
   std::shared_ptr<Buffer> createStagingBuffer(VkDeviceSize size, VkBufferUsageFlags flags,
                                               const std::string& name = "") const;
@@ -144,18 +151,7 @@ class Context final {
 
   std::shared_ptr<ShaderModule> createShaderModule(const std::string& filePath,
                                                    VkShaderStageFlagBits stages,
-                                                   const std::string& name = "");
-  std::shared_ptr<ShaderModule> createSlangShaderModule(
-      const std::string& filePath, VkShaderStageFlagBits stages,
-      const std::string& entryPoint = "");
-  std::shared_ptr<ShaderModule> createShaderModule(const std::string& filePath,
-                                                   const std::string& entryPoint,
-                                                   VkShaderStageFlagBits stages,
-                                                   const std::string& name = "");
-  std::shared_ptr<ShaderModule> createShaderModule(const std::vector<char>& shader,
-                                                   const std::string& entryPoint,
-                                                   VkShaderStageFlagBits stages,
-                                                   const std::string& name = "");
+                                                   const std::string& entryPoint);
 
   std::shared_ptr<Texture> createTexture(
       VkImageType type, VkFormat format, VkImageCreateFlags createFlags,
@@ -178,10 +174,12 @@ class Context final {
                                          const std::string& name = "") const;
 
   std::shared_ptr<Pipeline> createGraphicsPipeline(
-      const Pipeline::GraphicsPipelineDescriptor& desc, VkRenderPass renderPass,
-      const std::string& name = "");
+      const Pipeline::GraphicsPipelineDescriptor& desc,
+      const std::string& name = "") const;
   std::shared_ptr<Pipeline> createComputePipeline(
-      const Pipeline::ComputePipelineDescriptor& desc, const std::string& name = "");
+      const Pipeline::ComputePipelineDescriptor& desc,
+      const std::string& name = "") const;
+
   template <typename T>
   void setVkObjectName(T handle, VkObjectType type, const std::string& name) const {
     (void)handle;
@@ -197,6 +195,8 @@ class Context final {
   void createMemoryAllocator();
 
  private:
+  void destroyVulkan();
+
   [[nodiscard]] static std::vector<std::string> enumerateInstanceLayers(
       bool print = false);
 
@@ -215,13 +215,18 @@ class Context final {
       .applicationVersion = VK_MAKE_VERSION(0, 0, 1),
       .apiVersion = VK_API_VERSION_1_4,
   };
+  uint32_t _graphicsQueueFamily = 0;
+  bool _drawIndirectCountEnabled = false;
+  VolkDeviceTable _deviceDispatch{};
+  VolkInstanceTable _instanceDispatch{};
   VkInstance _instance = VK_NULL_HANDLE;
   PhysicalDevice _physicalDevice;
   VkDevice _device = VK_NULL_HANDLE;
   VmaAllocator _allocator = nullptr;
   VkSurfaceKHR _surface = VK_NULL_HANDLE;
   Slang::ComPtr<slang::IGlobalSession> _slangGlobalSession;
-  Slang::ComPtr<slang::ISession> _slangSession;
+  std::map<std::string, Slang::ComPtr<slang::ISession>> _slangSessions;
+  std::mutex _slangMutex;
 
   VkQueue _presentQueue = VK_NULL_HANDLE;
   std::vector<VkQueue> _gfxQueues;

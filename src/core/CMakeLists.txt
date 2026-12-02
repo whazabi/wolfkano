@@ -14,10 +14,6 @@ target_link_libraries(${PROJECT_NAME} PUBLIC
     volk::volk
     GPUOpen::VulkanMemoryAllocator
     glm::glm
-    glslang::glslang
-    glslang::glslang-default-resource-limits
-    glslang::SPIRV
-    unofficial::spirv-reflect
 )
 
 # Link shader-slang from vcpkg
@@ -36,3 +32,12 @@ endif()
 target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_20)
 set_property(TARGET ${PROJECT_NAME} PROPERTY CMAKE_CXX_STANDARD 20)
 
+
+set_target_properties(${PROJECT_NAME} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# Keep VMA's C++ implementation private too: hosts may build it with different
+# configuration macros even when their public API version matches ours.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    set_source_files_properties(vma.cpp PROPERTIES
+        COMPILE_OPTIONS "-fvisibility=hidden;-fvisibility-inlines-hidden")
+endif()

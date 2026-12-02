@@ -33,26 +33,24 @@ int main(int argc, char** argv) {
                                VK_EXT_DEBUG_UTILS_EXTENSION_NAME,
                                VK_KHR_SHADER_NON_SEMANTIC_INFO_EXTENSION_NAME,
                            },
-                           {VK_KHR_SWAPCHAIN_EXTENSION_NAME}, VK_QUEUE_GRAPHICS_BIT);
+                           {VK_KHR_SWAPCHAIN_EXTENSION_NAME}, VK_QUEUE_GRAPHICS_BIT, "",
+                           getWindowDisplay());
 
   // Create the swapchain
   const VkExtent2D extents =
-      context.physicalDevice().surfaceCapabilities().minImageExtent;
+      getSwapchainExtent(_window, context.physicalDevice().surfaceCapabilities());
   const VkFormat swapchainFormat = VK_FORMAT_B8G8R8A8_UNORM;
   context.createSwapchain(swapchainFormat, VK_COLORSPACE_SRGB_NONLINEAR_KHR,
                           VK_PRESENT_MODE_FIFO_KHR, extents);
   const VkRect2D renderArea = {.offset = {.x = 0, .y = 0}, .extent = extents};
 
   // Create shader modules
-  const auto executablePath = utils::getExecutablePath();
-  const auto executableDir = executablePath.parent_path();
-  const auto shadersPath = executableDir / "resources/shaders";
-  const auto vertexShaderPath = shadersPath / "triangle.vert";
-  const auto fragmentShaderPath = shadersPath / "triangle.frag";
-  const auto vertexShader =
-      context.createShaderModule(vertexShaderPath.string(), VK_SHADER_STAGE_VERTEX_BIT);
-  const auto fragmentShader = context.createShaderModule(fragmentShaderPath.string(),
-                                                         VK_SHADER_STAGE_FRAGMENT_BIT);
+  const auto shader = utils::getExecutablePath().parent_path() /
+                      "resources/shaders/Triangle/triangle.slang";
+  const auto vertexShader = context.createShaderModule(
+      shader.string(), VK_SHADER_STAGE_VERTEX_BIT, "vertexMain");
+  const auto fragmentShader = context.createShaderModule(
+      shader.string(), VK_SHADER_STAGE_FRAGMENT_BIT, "fragmentMain");
 
   // Create framebuffers
   std::vector<std::shared_ptr<whzcore::FrameBuffer>> framebuffers(
@@ -74,16 +72,15 @@ int main(int argc, char** argv) {
   };
 
   // Create pipeline
-  auto pipeline = context.createGraphicsPipeline(
-      whzcore::Pipeline::GraphicsPipelineDescriptor{
-          .vertexShader = vertexShader,
-          .fragmentShader = fragmentShader,
-          .colorTextureFormats = {swapchainFormat},
-          .frontFace = VK_FRONT_FACE_CLOCKWISE,
-          .viewport = viewport,
-          .depthTestEnabled = false,
-      },
-      renderPass->vkRenderPass());
+  auto pipeline = context.createGraphicsPipeline({
+      .vertexShader = vertexShader,
+      .fragmentShader = fragmentShader,
+      .colorTextureFormats = {swapchainFormat},
+      .frontFace = VK_FRONT_FACE_CLOCKWISE,
+      .viewport = viewport,
+      .depthTestEnabled = false,
+      .renderPass = renderPass->vkRenderPass(),
+  });
 
   // Create command manager
   auto cmdManager = context.createGraphicsCommandQueue(context.swapchain()->imageCount(),

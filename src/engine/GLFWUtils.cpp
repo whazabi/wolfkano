@@ -3,6 +3,9 @@
 #include <imgui.h>
 
 #include <cstdio>
+#include <algorithm>
+#include <limits>
+#include <stdexcept>
 #include <glm/glm.hpp>
 #if defined(GLFW_EXPOSE_NATIVE_X11)
 #include <X11/Xatom.h>
@@ -25,6 +28,11 @@ glm::vec2 _mousePos = glm::vec2(0.0f);
 void* initWindow(GLFWwindow** outWindow, whzengine::Camera* camPtr, whzengine::Light* lightPtr, int width,
                  int height) {
   void* windowHandle = nullptr;
+#if defined(USE_WAYLAND)
+  glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_WAYLAND);
+#elif defined(USE_X11)
+  glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_X11);
+#endif
   if (!glfwInit()) {
     return windowHandle;
   }
@@ -213,6 +221,11 @@ void* initWindow(GLFWwindow** outWindow, whzengine::Camera* camPtr, whzengine::L
 
 void* initWindow(GLFWwindow** outWindow, const char* title = "WhazabiEngine") {
   void* windowHandle = nullptr;
+#if defined(USE_WAYLAND)
+  glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_WAYLAND);
+#elif defined(USE_X11)
+  glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_X11);
+#endif
   if (!glfwInit()) {
     return windowHandle;
   }
@@ -274,3 +287,32 @@ void* initWindow(GLFWwindow** outWindow, const char* title = "WhazabiEngine") {
 }
 
 #endif
+void* getWindowDisplay() {
+#if defined(USE_WAYLAND)
+  return glfwGetWaylandDisplay();
+#else
+  return nullptr;
+#endif
+}
+
+VkExtent2D getSwapchainExtent(GLFWwindow* window,
+                              const VkSurfaceCapabilitiesKHR& capabilities) {
+  if (capabilities.currentExtent.width != std::numeric_limits<uint32_t>::max()) {
+    return capabilities.currentExtent;
+  }
+
+  int width = 0;
+  int height = 0;
+  glfwGetFramebufferSize(window, &width, &height);
+  if (width <= 0 || height <= 0) {
+    throw std::runtime_error("Cannot create a swapchain for an empty framebuffer");
+  }
+  // Wayland leaves the swapchain size to the application. minImageExtent
+  // describes the supported lower bound, not the window's pixel dimensions.
+  return {
+      std::clamp(static_cast<uint32_t>(width), capabilities.minImageExtent.width,
+                 capabilities.maxImageExtent.width),
+      std::clamp(static_cast<uint32_t>(height), capabilities.minImageExtent.height,
+                 capabilities.maxImageExtent.height),
+  };
+}

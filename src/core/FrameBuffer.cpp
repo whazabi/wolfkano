@@ -11,7 +11,7 @@ FrameBuffer::FrameBuffer(const Context& ctx, VkDevice device, VkRenderPass rende
                          const std::shared_ptr<Texture> depthAttachment,
                          const std::shared_ptr<Texture> stencilAttachment,
                          const std::string& name)
-    : _device(device) {
+    : _dispatch(&ctx.vk()), _device(device) {
   std::vector<VkImageView> imageViews;
   for (const auto& texture : attachments) {
     imageViews.push_back(texture->vkImageView(0));
@@ -40,10 +40,13 @@ FrameBuffer::FrameBuffer(const Context& ctx, VkDevice device, VkRenderPass rende
       .height = height,
       .layers = 1};
 
-  VK_CHECK(vkCreateFramebuffer(_device, &framebufferInfo, nullptr, &_framebuffer));
+  VK_CHECK(
+      _dispatch->vkCreateFramebuffer(_device, &framebufferInfo, nullptr, &_framebuffer));
   ctx.setVkObjectName(_framebuffer, VK_OBJECT_TYPE_FRAMEBUFFER, "Framebuffer: " + name);
 }
 
-FrameBuffer::~FrameBuffer() { vkDestroyFramebuffer(_device, _framebuffer, nullptr); }
+FrameBuffer::~FrameBuffer() {
+  _dispatch->vkDestroyFramebuffer(_device, _framebuffer, nullptr);
+}
 
 }  // namespace whzcore
