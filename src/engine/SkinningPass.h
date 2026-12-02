@@ -18,10 +18,11 @@ class SkinningPass {
   struct Constants {
     uint32_t count = 0, source = 0, destination = 0, stride = 0, flags = 0;
     uint32_t poseOffset = 0, weightOffset = 0, weightCount = 0;
-    uint32_t cornerPointsOffset = 0, influencesOffset = 0, rangesOffset = 0, rangeCount = 0;
+    uint32_t vertexPointsOffset = 0, influencesOffset = 0, rangesOffset = 0, rangeCount = 0;
     uint32_t offsetsOffset = 0, jointCount = 0;
+    uint32_t restAttributesOffset = 0, attributesOffset = 0;
   };
-  static_assert(sizeof(Constants) == 56);
+  static_assert(sizeof(Constants) == 64);
   static constexpr size_t jointBytes = 112;  // Object matrix + normal matrix columns.
 
   // A descriptor set freed with its last owner. Owners outlive GPU use through

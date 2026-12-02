@@ -120,7 +120,7 @@ struct Group {
   glm::mat4 transform{1};
   bool selected = false, visible = true;
   int primId = 0, instanceId = -1;
-  // Skinned groups: rest corners and skinning inputs on the GPU (null when the
+  // Skinned groups: rest vertices and skinning inputs on the GPU (null when the
   // group is not skinned), the constant part of the dispatch, and object-space
   // bounds of the current pose.
   std::shared_ptr<SkinningPass::Set> skin;
@@ -301,8 +301,10 @@ struct BindlessBatch {
   std::vector<Image> textures;
   std::vector<IndirectDrawAndMeshData> commands;
   std::vector<size_t> groups;
-  // Where each group's corners live in the vertex buffer, for in-place patches.
+  // Where each group part's vertices and indices live, for in-place patches.
   std::vector<detail::SurfaceBatchPlan::Range> ranges;
+  // buffers[0] holds positions, then attributes at layout.attributesOffset.
+  detail::SurfaceBatchLayout layout{0, 16};
   // The vertex buffer as skinning output, when the batch holds skinned groups.
   std::shared_ptr<SkinningPass::Set> skinVertices;
 };
@@ -635,8 +637,8 @@ struct Renderer::Impl {
     return buffer;
   }
   // Overwrite the vertices of groups whose geometry changed in place, when the
-  // batch layout is unaffected (same groups, materials, textures, IDs and
-  // corner counts). Returns false when the batches must be rebuilt instead.
+  // batch layout is unaffected (same groups, materials, textures, IDs, parts
+  // and triangles). Returns false when the batches must be rebuilt instead.
   bool PatchBindlessBatches(const std::vector<std::shared_ptr<Group>>& next) {
     if (!batches || next.size() != groups.size()) return false;
     std::vector<char> changed(next.size(), 0);
@@ -648,8 +650,11 @@ struct Renderer::Impl {
           a.materialRevision != b.materialRevision ||
           a.materialSupported != b.materialSupported || a.metallic != b.metallic ||
           a.roughness != b.roughness || a.primId != b.primId ||
-          a.instanceId != b.instanceId || !a.geometry || !b.geometry ||
-          a.geometry->corners.size() != b.geometry->corners.size())
+          a.instanceId != b.instanceId)
+        return false;
+      if (!a.geometry || !b.geometry ||
+          a.geometry->parts != b.geometry->parts ||
+          a.geometry->indices != b.geometry->indices)
         return false;
       for (size_t t = 0; t < a.textures.size(); ++t)
         if (a.textures[t].texture != b.textures[t].texture) return false;
@@ -657,56 +662,27 @@ struct Renderer::Impl {
     }
     if (!any) return true;
     const auto start = Clock::now();
-    struct Job {
-      std::byte* destination;
-      const Vertex* source;
-      size_t count;
-      int32_t material;
-    };
-    std::vector<Job> jobs;
-    std::vector<size_t> copies;
-    size_t jobVertices = 0, bytes = 0;
-    auto run = [&] {
-      workers.Run(jobs.size(), jobVertices, [&](size_t j) {
-        const auto& job = jobs[j];
-        for (size_t k = 0; k < job.count; ++k) {
-          const Vertex vertex = detail::BatchVertex(job.source[k], job.material);
-          std::memcpy(job.destination + k * sizeof(Vertex), &vertex, sizeof(Vertex));
-        }
-      });
-      for (size_t c : copies) FinishStaging(pendingCopies[c]);
-      jobs.clear();
-      copies.clear();
-      jobVertices = 0;
-      if (pendingBytes > std::max<size_t>(info.deferredCopyBytes, StagingPool::pageBytes))
-        FlushCopies();
-    };
+    size_t bytes = 0;
     for (const auto& batch : *batches)
-      for (size_t r = 0; r < batch.ranges.size();) {
-        const auto& range = batch.ranges[r];
-        if (!changed[range.group]) {
-          ++r;
-          continue;
-        }
-        // Merge the contiguous chunks of one group into a single copy.
-        size_t count = range.count, end = r + 1;
-        while (end < batch.ranges.size() && batch.ranges[end].group == range.group &&
-               batch.ranges[end].destination == range.destination + count &&
-               batch.ranges[end].material == range.material) {
-          count += batch.ranges[end].count;
-          ++end;
-        }
-        auto* staged = StageCopy(batch.buffers[0], range.destination * sizeof(Vertex),
-                                 count * sizeof(Vertex));
-        copies.push_back(pendingCopies.size() - 1);
-        jobs.push_back({staged, next[range.group]->geometry->corners.data() + range.source,
-                        count, range.material});
-        jobVertices += count;
-        bytes += count * sizeof(Vertex);
-        if (jobVertices * sizeof(Vertex) >= StagingPool::pageBytes) run();
-        r = end;
+      for (const auto& range : batch.ranges) {
+        if (!changed[range.group] || !range.vertexCount) continue;
+        const Geometry& geometry = *next[range.group]->geometry;
+        // Indices are unchanged, so only the two vertex streams are rewritten.
+        auto stage = [&](size_t destination, const void* source, size_t size) {
+          std::memcpy(StageCopy(batch.buffers[0], destination, size), source, size);
+          FinishStaging(pendingCopies.back());
+          bytes += size;
+          if (pendingBytes > std::max<size_t>(info.deferredCopyBytes, StagingPool::pageBytes))
+            FlushCopies();
+        };
+        stage(range.vertexDestination * kSurfacePositionBytes,
+              geometry.positions.data() + range.vertexSource,
+              range.vertexCount * kSurfacePositionBytes);
+        stage(batch.layout.attributesOffset +
+                  range.vertexDestination * sizeof(SurfaceAttributes),
+              geometry.attributes.data() + range.vertexSource,
+              range.vertexCount * sizeof(SurfaceAttributes));
       }
-    if (!jobs.empty()) run();
     stats["batchPatches"]++;
     stats["batchPatchBytes"] += bytes;
     stats["batchPatchMs"] += Ms(start);
@@ -741,18 +717,20 @@ struct Renderer::Impl {
     ++drawDataGeneration;
     stats["transformUpdates"]++;
   }
-  // Upload a skinned group's rest corners and skinning inputs. Layout matches
+  // Upload a skinned group's rest vertices and skinning inputs. Layout matches
   // the offsets in shaders/skinning.slang.
-  void CreateSkin(Group& group, const RenderMesh& mesh, std::span<const uint32_t> cornerPoints) {
+  void CreateSkin(Group& group, const RenderMesh& mesh) {
     const RenderSkin& skin = *mesh.skin;
-    const auto& corners = group.geometry->corners;
-    if (cornerPoints.size() != corners.size()) return;
+    const Geometry& geometry = *group.geometry;
+    const std::span<const uint32_t> vertexPoints = geometry.vertexPoints;
     skinning.ensure(*context, info.shaderDirectory);
     auto align = [](size_t bytes) { return (bytes + 15) & ~size_t(15); };
     SkinningPass::Constants c;
-    size_t size = corners.size() * sizeof(Vertex);
+    size_t size = align(geometry.positions.size() * kSurfacePositionBytes);
+    const size_t restAttributesOffset = size;
+    size = align(size + geometry.attributes.size() * sizeof(SurfaceAttributes));
     const size_t pointsOffset = size;
-    size = align(size + cornerPoints.size_bytes());
+    size = align(size + vertexPoints.size_bytes());
     const size_t influencesOffset = size;
     size = align(size + skin.influences.size_bytes());
     const size_t rangesOffset = size;
@@ -768,12 +746,14 @@ struct Renderer::Impl {
     auto put = [&](size_t offset, auto span) {
       if (!span.empty()) std::memcpy(bytes.data() + offset, span.data(), span.size_bytes());
     };
-    put(0, std::span(corners));
-    put(pointsOffset, cornerPoints);
+    put(0, std::span(geometry.positions));
+    put(restAttributesOffset, std::span(geometry.attributes));
+    put(pointsOffset, vertexPoints);
     put(influencesOffset, skin.influences);
     put(rangesOffset, skin.blendShapeOffsetRanges);
     put(offsetsOffset, skin.blendShapeOffsets);
-    c.cornerPointsOffset = uint32_t(pointsOffset);
+    c.restAttributesOffset = uint32_t(restAttributesOffset);
+    c.vertexPointsOffset = uint32_t(pointsOffset);
     c.influencesOffset = uint32_t(influencesOffset);
     c.rangesOffset = uint32_t(rangesOffset);
     c.offsetsOffset = uint32_t(offsetsOffset);
@@ -851,7 +831,7 @@ struct Renderer::Impl {
       frame.skinPose->buffer->upload();
     }
     skinning.begin(cmd);
-    size_t corners = 0;
+    size_t vertices = 0;
     for (const auto& batch : *batches) {
       if (!batch.skinVertices) continue;
       for (const auto& range : batch.ranges) {
@@ -860,20 +840,21 @@ struct Renderer::Impl {
         const auto found = ranges.find(group.object);
         if (found == ranges.end()) continue;
         SkinningPass::Constants c = group.skinConstants;
-        c.count = uint32_t(range.count);
-        c.source = uint32_t(range.source);
-        c.destination = uint32_t(range.destination);
+        c.count = uint32_t(range.vertexCount);
+        c.source = uint32_t(range.vertexSource);
+        c.destination = uint32_t(range.vertexDestination);
+        c.attributesOffset = uint32_t(batch.layout.attributesOffset);
         c.poseOffset = found->second.poseOffset;
         c.weightOffset = found->second.weightOffset;
         c.weightCount = found->second.weightCount;
         c.jointCount = found->second.jointCount;
         skinning.dispatch(cmd, *frame.skinPose, *group.skin, *batch.skinVertices, c);
-        corners += range.count;
+        vertices += range.vertexCount;
       }
     }
     skinning.end(cmd);
     stats["skinningDispatches"]++;
-    stats["skinnedCorners"] = double(corners);
+    stats["skinnedVertices"] = double(vertices);
     stats["skinningPoseBytes"] = double(pose.size() * sizeof(glm::vec4));
   }
   VkFormat outputFormat = VK_FORMAT_UNDEFINED;
@@ -889,15 +870,16 @@ struct Renderer::Impl {
                                           "gbuffer.slang"))
       throw std::runtime_error("Engine shaders not found in " + info.shaderDirectory);
     const auto& limits = context->physicalDevice().properties().properties.limits;
+    // The geometry passes bind five batch buffers plus picking IDs and transforms.
     if (limits.maxBoundDescriptorSets < 5 ||
-        limits.maxPerStageDescriptorStorageBuffers < 5 ||
-        limits.maxDescriptorSetStorageBuffers < 5 || limits.maxPerStageResources < 10 ||
+        limits.maxPerStageDescriptorStorageBuffers < 6 ||
+        limits.maxDescriptorSetStorageBuffers < 7 || limits.maxPerStageResources < 10 ||
         limits.maxPerStageDescriptorSampledImages < 4 ||
         limits.maxDescriptorSetSampledImages < 4)
       throw std::runtime_error(
           "Deferred engine requires bindless descriptor capacity for at least four "
           "textures "
-          "per draw and five storage buffers");
+          "per draw and six storage buffers per stage");
     textureCapacity =
         std::min({1024u, limits.maxPerStageDescriptorSampledImages,
                   limits.maxDescriptorSetSampledImages, limits.maxPerStageResources - 6});
@@ -1233,20 +1215,42 @@ struct Renderer::Impl {
         .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
     });
   }
+  // Every geometry part fits one batch. Skinning binds a batch's whole vertex
+  // buffer (both streams and their alignment gap) and the shaders bind the
+  // index buffer, so each is limited by the storage descriptor range.
+  detail::GeometryLimits PartLimits() const {
+    const auto& limits = context->physicalDevice().properties().properties.limits;
+    const size_t range = limits.maxStorageBufferRange;
+    const size_t vertexBytes = kSurfacePositionBytes + sizeof(SurfaceAttributes);
+    const size_t gap = std::max<size_t>(StorageAlignment(), 16);
+    return {std::min<size_t>((range > gap ? range - gap : 0) / vertexBytes, UINT32_MAX),
+            std::min<size_t>(range / sizeof(uint32_t), UINT32_MAX)};
+  }
+  size_t StorageAlignment() const {
+    return context->physicalDevice().properties().properties.limits
+        .minStorageBufferOffsetAlignment;
+  }
   void BuildBindlessBatches(const std::vector<std::shared_ptr<Group>>& nextGroups) {
     auto planStart = Clock::now();
     auto next = std::make_shared<BindlessBatches>();
     const auto& limits = context->physicalDevice().properties().properties.limits;
-    const size_t maxVertices = limits.maxStorageBufferRange / sizeof(Vertex);
-    const size_t maxDraws = std::min({size_t(limits.maxDrawIndirectCount),
-                                      size_t(limits.maxComputeWorkGroupCount[0]) * 256,
-                                      limits.maxStorageBufferRange / sizeof(Material)});
+    const auto partLimits = PartLimits();
+    const detail::BatchLimits batchLimits{
+        partLimits.vertices, partLimits.indices,
+        std::min({size_t(limits.maxDrawIndirectCount),
+                  size_t(limits.maxComputeWorkGroupCount[0]) * 256,
+                  limits.maxStorageBufferRange / sizeof(Material)}),
+        textureCapacity};
     constexpr std::array<int, 4> slots{0, 1, 3, 4};
     std::vector<detail::BatchSource> sources;
     sources.reserve(nextGroups.size());
     for (const auto& group : nextGroups) {
       auto& source = sources.emplace_back();
-      source.corners = group->geometry->corners;
+      const Geometry& geometry = *group->geometry;
+      source.positions = geometry.positions;
+      source.attributes = geometry.attributes;
+      source.indices = geometry.indices;
+      source.parts = geometry.parts;
       source.ids = {group->primId, group->instanceId};
       source.supported = group->materialSupported;
       source.metallic = group->metallic;
@@ -1255,13 +1259,16 @@ struct Renderer::Impl {
         if (const auto& texture = group->textures[slots[i]].texture)
           source.views[i] = texture->vkImageView();
     }
+    double vertexCount = 0, indexCount = 0;
     detail::PlanSurfaceBatches(
-        sources, maxVertices, maxDraws, textureCapacity,
+        sources, batchLimits,
         [&](detail::SurfaceBatchPlan& plan) {
           stats["batchPlanMs"] += Ms(planStart);
           const auto fillStart = Clock::now();
-          auto data = detail::FillSurfaceBatch(sources, plan, workers);
+          auto data = detail::FillSurfaceBatch(sources, plan, workers, StorageAlignment());
           stats["batchFillMs"] += Ms(fillStart);
+          vertexCount += plan.vertexCount;
+          indexCount += plan.indexCount;
           constexpr auto storage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
           BindlessBatch batch;
           for (auto [group, slot] : plan.textures)
@@ -1270,9 +1277,11 @@ struct Renderer::Impl {
           batch.commands = std::move(plan.commands);
           batch.groups = std::move(plan.groups);
           batch.ranges = std::move(plan.ranges);
+          batch.layout = data.layout;
           batch.buffers = {
-              UploadBuffer(data.vertices.get(), plan.count * sizeof(Vertex), storage),
-              UploadBuffer(data.indices.get(), plan.count * sizeof(uint32_t),
+              UploadBuffer(data.vertices.get(), data.layout.bytes, storage),
+              UploadBuffer(data.indices.get(),
+                           std::max<size_t>(plan.indexCount, 1) * sizeof(uint32_t),
                            storage | VK_BUFFER_USAGE_INDEX_BUFFER_BIT),
               UploadBuffer(batch.commands.data(),
                            batch.commands.size() * sizeof(IndirectDrawAndMeshData),
@@ -1295,6 +1304,8 @@ struct Renderer::Impl {
     if (pendingBytes > info.deferredCopyBytes) FlushCopies();
     stats["stagingPages"] = stagingPool->created;
     stats["bindlessBatches"] = next->size();
+    stats["batchVertices"] = vertexCount;
+    stats["batchIndices"] = indexCount;
     batches = std::move(next);
   }
   std::shared_ptr<BindlessDescriptors> BindlessSets(FrameSlot& frame) {
@@ -1334,9 +1345,14 @@ struct Renderer::Impl {
                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
       images.resize(textureCapacity, images.front());
       const VkDescriptorImageInfo sampler{descriptors->sampler->vkSampler()};
-      std::array<VkDescriptorBufferInfo, 4> buffers;
-      for (size_t i = 0; i < buffers.size(); ++i)
+      // Positions, indices, draws, materials, attributes (common.slang).
+      std::array<VkDescriptorBufferInfo, 5> buffers;
+      for (size_t i = 0; i < batch.buffers.size(); ++i)
         buffers[i] = {batch.buffers[i]->vkBuffer(), 0, batch.buffers[i]->size()};
+      const auto& layout = batch.layout;
+      buffers[0].range = std::max<size_t>(layout.PositionsBytes(), 16);
+      buffers[4] = {batch.buffers[0]->vkBuffer(), layout.attributesOffset,
+                    std::max<size_t>(layout.AttributesBytes(), 16)};
       const VkDescriptorBufferInfo ids{batch.pickingIds->vkBuffer(), 0,
                                        batch.pickingIds->size()};
       draw.transforms = context->createPersistentBuffer(
@@ -1643,8 +1659,8 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
   std::map<Impl::GeometryKey, Impl::GeometryRequest> misses;
   std::map<std::string, Impl::MeshEntry> updates;
   std::vector<std::shared_ptr<Group>> groups;
-  // New skinned groups and the rest point of each of their corners.
-  std::vector<std::tuple<Group*, const RenderMesh*, std::vector<uint32_t>>> newSkins;
+  // New skinned groups; their geometry records each vertex's rest point.
+  std::vector<std::pair<Group*, const RenderMesh*>> newSkins;
   size_t changedGroups = 0, missingCorners = 0;
   for (const auto& [key, mesh] : input.meshes) {
     const Impl::MeshEntry empty;
@@ -1707,11 +1723,7 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
       group->materialRevision = material.revision;
       group->materialSupported = material.supported;
       std::array uvNames{material.textures[0].uvName, material.textures[1].uvName};
-      if (mesh.skin && mesh.geometry) {
-        std::vector<uint32_t> points(list.size());
-        for (size_t k = 0; k < list.size(); ++k) points[k] = mesh.geometry->indices[list[k]];
-        newSkins.emplace_back(group.get(), &mesh, std::move(points));
-      }
+      if (mesh.skin && mesh.geometry) newSkins.emplace_back(group.get(), &mesh);
       auto geometryKey = Impl::CacheKey(mesh.geometry.get(), uvNames, list);
       if (auto hit = r.geometries.find(geometryKey); hit != r.geometries.end())
         group->geometry = hit->second.lock();
@@ -1748,17 +1760,18 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
     std::vector<Impl::GeometryRequest*> jobs;
     jobs.reserve(misses.size());
     for (auto& [key, request] : misses) jobs.push_back(&request);
+    const auto partLimits = r.PartLimits();
     r.workers.Run(jobs.size(), missingCorners, [&](size_t i) {
       auto& job = *jobs[i];
-      job.result = detail::BuildGeometry(job.source, job.uvNames, job.corners);
+      job.result = detail::BuildGeometry(job.source, job.uvNames, job.corners, partLimits);
       std::vector<uint32_t>().swap(job.corners);
     });
     r.stats["geometryPrepareMs"] += Ms(prepareStart);
     for (auto& [key, request] : misses)
       for (auto* group : request.consumers) group->geometry = request.result;
   }
-  for (auto& [group, mesh, points] : newSkins)
-    if (group->geometry) r.CreateSkin(*group, *mesh, points);
+  for (auto& [group, mesh] : newSkins)
+    if (group->geometry) r.CreateSkin(*group, *mesh);
   for (const auto& group : groups)
     if (group->skin) Impl::PoseGroup(*group, input.meshes.at(group->object));
   std::stable_sort(groups.begin(), groups.end(), [](const auto& a, const auto& b) {

@@ -24,6 +24,7 @@
 #include "engine/MeshData.h"
 #include "engine/Renderer.h"
 #include "engine/SSAOPass.h"
+#include "engine/SurfaceVertex.h"
 
 // Numerical fixtures use the original examples' equations and explicitly chosen
 // inputs, so resource/matrix adapters cannot hide behind a successful compile.
@@ -189,7 +190,7 @@ int main(int argc, char**) {
           {1, {{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, static_cast<uint32_t>(texels.size()),
                fragmentStage}}},
           {2, {{0, VK_DESCRIPTOR_TYPE_SAMPLER, 2, fragmentStage}}},
-          {3, {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4, vertexStage | fragmentStage},
+          {3, {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5, vertexStage | fragmentStage},
                {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, fragmentStage},
                {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, vertexStage}}},
       },
@@ -214,14 +215,16 @@ int main(int argc, char**) {
     views.push_back(outputs.back()->vkImageView());
   }
   auto depth = image(VK_FORMAT_D32_SFLOAT, 4, 4, nullptr, 0);
-  std::array<whzengine::Vertex, 4> vertices{};
-  static_assert(sizeof(whzengine::Vertex) == 64);
+  // Batch vertices: a position stream and packed attributes (SurfaceVertex.h).
+  std::array<glm::vec3, 4> positions{};
+  std::array<whzengine::SurfaceAttributes, 4> attributes{};
   for (int i = 0; i < 4; ++i) {
-    vertices[i].position = {i & 1 ? 1.f : -1.f, i & 2 ? 1.f : -1.f, .5f};
-    vertices[i].normal = {0, 0, 1};
-    vertices[i].tangent = {1, 0, 0, 1};
+    positions[i] = {i & 1 ? 1.f : -1.f, i & 2 ? 1.f : -1.f, .5f};
+    attributes[i] = {whzengine::PackNormal({0, 0, 1}), whzengine::PackTangent({1, 0, 0, 1}),
+                     glm::vec2(0)};
   }
-  auto vertex = buffer(vertices.data(), sizeof(vertices), storage);
+  auto vertex = buffer(positions.data(), sizeof(positions), storage);
+  auto attribute = buffer(attributes.data(), sizeof(attributes), storage);
   const std::array<uint32_t, 6> indices{0, 1, 2, 2, 1, 3};
   auto index = buffer(indices.data(), sizeof(indices), storage | VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
   const whzengine::IndirectDrawAndMeshData draw{{indices.size(), 1, 0, 0, 0}, 1, 0};
@@ -229,11 +232,12 @@ int main(int argc, char**) {
   auto drawBuffer = buffer(&draw, sizeof(draw), storage | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
   const std::array<glm::ivec2, 2> pickingIds{{{-1, -1}, {17, 42}}};
   auto ids = buffer(pickingIds.data(), sizeof(pickingIds), storage);
-  const std::array<VkDescriptorBufferInfo, 4> geometryBuffers{{
+  const std::array<VkDescriptorBufferInfo, 5> geometryBuffers{{
       {vertex->vkBuffer(), 0, vertex->size()},
       {index->vkBuffer(), 0, index->size()},
       {drawBuffer->vkBuffer(), 0, drawBuffer->size()},
       {material->vkBuffer(), 0, material->size()},
+      {attribute->vkBuffer(), 0, attribute->size()},
   }};
   const VkDescriptorBufferInfo idBuffer{ids->vkBuffer(), 0, ids->size()};
   // The draw's meshIndex (1) selects an identity object-to-world transform.
@@ -864,9 +868,11 @@ int main(int argc, char**) {
                "indirect light and scene/camera transform invariance\n";
   scan->freeDescriptorSet(scanSet);
 
-  for (auto& v : vertices) v.material = -1;
-  vertex->copyDataToBuffer(vertices.data(), sizeof(vertices));
-  vertex->upload();
+  // Draws select their material; -1 is the untextured fallback.
+  auto fallbackDraw = draw;
+  fallbackDraw.materialIndex = -1;
+  drawBuffer->copyDataToBuffer(&fallbackDraw, sizeof(fallbackDraw));
+  drawBuffer->upload();
   drawGeometry();
   std::array<glm::vec4, 4> fallback{
       {{.5f, .5f, .5f, 1}, {0, 0, 1, 1}, {0, 0, 0, 1}, {1, 1, 0, 0}}};

@@ -2,18 +2,15 @@
 
 #include <pxr/imaging/garch/glApi.h>
 
-#include "GLContext.h"
-#if defined(__linux__)
-#include <pxr/imaging/garch/glPlatformContext.h>
-#endif
-
-#if defined(__linux__)
-#include <unistd.h>
-#endif
-
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
+#include <vector>
+
+#include "GLContext.h"
+#include "VulkanInterop.h"
 
 PXR_NAMESPACE_OPEN_SCOPE
 namespace {
@@ -23,41 +20,13 @@ bool HasInterop() {
          GARCH_GLAPI_HAS(EXT_memory_object_fd) && GARCH_GLAPI_HAS(EXT_semaphore) &&
          GARCH_GLAPI_HAS(EXT_semaphore_fd);
 }
-
-class ExportedFd {
- public:
-  ExportedFd() = default;
-  ~ExportedFd() {
-    if (value >= 0) close(value);
-  }
-  ExportedFd(const ExportedFd&) = delete;
-  ExportedFd& operator=(const ExportedFd&) = delete;
-  void Transferred() { value = -1; }
-  int value = -1;
-};
 #endif
 }  // namespace
-
-const void* HdWolfiSharedImage::CurrentGLContext() {
-#if defined(__linux__)
-  return GarchGLPlatformContextState().context;
-#else
-  return nullptr;
-#endif
-}
-
-bool HdWolfiSharedImage::HasCurrentGL() {
-#if defined(__linux__)
-  if (!CurrentGLContext()) return false;
-#endif
-  if (!glGetString) GarchGLApiLoad();
-  return glGetString && glGetString(GL_VERSION);
-}
 
 bool HdWolfiSharedImage::MatchesCurrentGL(VkPhysicalDevice device,
                                           const VolkInstanceTable& vk) {
 #if defined(__linux__)
-  if (!HasCurrentGL() || !HasInterop()) return false;
+  if (!HdWolfiGLContext::HasCurrent() || !HasInterop()) return false;
   VkPhysicalDeviceIDProperties ids{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
   VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
                                          &ids};
@@ -258,7 +227,7 @@ std::shared_ptr<HdWolfiSharedImage> HdWolfiSharedImage::Import(
       vk.vkBindImageMemory(device, shared->_image, shared->_memory, 0) != VK_SUCCESS)
     return reject("Vulkan dedicated external allocation failed");
 
-  ExportedFd fd;
+  hdWolfiInterop::OwnedFd fd;
   VkMemoryGetFdInfoKHR memoryFd{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR, nullptr,
                                 shared->_memory, memoryHandle};
   if (vk.vkGetMemoryFdKHR(device, &memoryFd, &fd.value) != VK_SUCCESS)
@@ -292,7 +261,7 @@ std::shared_ptr<HdWolfiSharedImage> HdWolfiSharedImage::Import(
       return false;
     VkSemaphoreGetFdInfoKHR handle{VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR, nullptr,
                                    semaphore, semaphoreHandle};
-    ExportedFd semaphoreFd;
+    hdWolfiInterop::OwnedFd semaphoreFd;
     if (vk.vkGetSemaphoreFdKHR(device, &handle, &semaphoreFd.value) != VK_SUCCESS)
       return false;
     glGenSemaphoresEXT(1, &glSemaphore);

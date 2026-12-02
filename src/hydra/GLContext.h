@@ -9,6 +9,7 @@ PXR_NAMESPACE_OPEN_SCOPE
 
 class HdWolfiGLContext {
  public:
+  static bool HasCurrent();
   static std::shared_ptr<HdWolfiGLContext> Capture();
   ~HdWolfiGLContext();
 

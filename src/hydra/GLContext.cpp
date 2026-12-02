@@ -25,6 +25,14 @@ struct HdWolfiGLContext::State {
 HdWolfiGLContext::HdWolfiGLContext(std::unique_ptr<State> state)
     : _state(std::move(state)) {}
 
+bool HdWolfiGLContext::HasCurrent() {
+#if defined(__linux__)
+  if (!GarchGLPlatformContextState().context) return false;
+#endif
+  if (!glGetString) GarchGLApiLoad();
+  return glGetString && glGetString(GL_VERSION);
+}
+
 std::shared_ptr<HdWolfiGLContext> HdWolfiGLContext::Capture() {
   auto state = std::make_unique<State>();
 #if defined(__linux__)

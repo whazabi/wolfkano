@@ -154,7 +154,9 @@ def check(compiler, directory):
     shaders = Path(directory)
     examples = shaders.parents[1] / 'examples'
     example = examples / 'mesh' / 'resources' / 'shaders'
-    for name in ('common.slang', 'culling.slang'):
+    # The engine's common.slang uses packed batch vertices; the examples keep
+    # their 64-byte Vertex.
+    for name in ('culling.slang',):
         assert (shaders / name).read_bytes() == (example / name).read_bytes(), name
     entries = {
         'gbuffer': ('vertexMain', 'fragmentMain', 'fragmentWithPicking'),
@@ -195,7 +197,8 @@ def check(compiler, directory):
                                                    'BindlessSampler', 'bindlessBuffers')):
                         binding = parameters[param]['binding']
                         assert (binding.get('space', 0), binding['index']) == (index, 0)
-                    assert parameters['bindlessBuffers']['type']['elementCount'] == 4
+                    # Positions, indices, draws, materials, attributes.
+                    assert parameters['bindlessBuffers']['type']['elementCount'] == 5
                     if name == 'vertexMain':
                         # Per-draw object-to-world transforms (DrawTransform, 144 bytes).
                         binding = parameters['drawTransforms']['binding']

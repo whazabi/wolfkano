@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "EngineAdapter.h"
+#include "VulkanHost.h"
 
 namespace whzcore {
 class Texture;
@@ -23,7 +24,8 @@ class Hgi;
 class HdWolfiGLContext;
 class HdWolfiSharedImage;
 
-// WOLFI owns the render image. Hgi textures are populated on demand.
+// The render image is a host texture when WOLFI shares an HgiVulkan host's
+// GPU. Otherwise WOLFI owns it, and Hgi textures are populated on demand.
 class HdWolfiRenderBuffer final : public HdRenderBuffer {
  public:
   HdWolfiRenderBuffer(HdWolfiEngineAdapter& engine, Hgi* hgi, const SdfPath& id,
@@ -47,6 +49,7 @@ class HdWolfiRenderBuffer final : public HdRenderBuffer {
 
   const auto& GetImage() const { return _slots[_activeSlot].image; }
   const auto& GetSharedImage() const { return _slots[_activeSlot].shared; }
+  const auto& GetHostImage() const { return _slots[_activeSlot].host; }
   const auto& GetPresentationReason() const { return _slots[_activeSlot].reason; }
   HgiTextureHandle GetTexture(Hgi* hgi, const HdWolfiGLContext* glContext,
                               bool* uploaded = nullptr) const;
@@ -60,6 +63,8 @@ class HdWolfiRenderBuffer final : public HdRenderBuffer {
   void _Deallocate() override;
 
  private:
+  // Readbacks of a host image wait for the host, which may have written it.
+  void _PrepareReadback() const;
   HdWolfiEngineAdapter& _engine;
   Hgi* const _hgi;
   TfToken _aovName;
@@ -68,6 +73,7 @@ class HdWolfiRenderBuffer final : public HdRenderBuffer {
   struct Allocation {
     std::shared_ptr<whzcore::Texture> image;
     std::shared_ptr<HdWolfiSharedImage> shared;
+    std::shared_ptr<HdWolfiVulkanHost::Image> host;
     std::string reason;
   };
   std::array<Allocation, HdWolfiEngineAdapter::FrameSlotCount> _slots;
@@ -79,6 +85,7 @@ class HdWolfiRenderBuffer final : public HdRenderBuffer {
   mutable std::map<Hgi*, HostTexture> _textures;
   std::shared_ptr<HdWolfiGLContext> _allocationGLContext;
   bool _sharingFailed = false;
+  bool _hostSharingFailed = false;
   bool _converged = false;
   std::atomic<uint32_t> _mapCount{0};
   std::vector<uint8_t> _readback;

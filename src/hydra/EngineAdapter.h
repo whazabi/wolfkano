@@ -6,21 +6,21 @@
 #include "engine/Renderer.h"
 
 PXR_NAMESPACE_OPEN_SCOPE
+class Hgi;
 class HdWolfiRenderBuffer;
-class HdWolfiSharedImage;
+class HdWolfiVulkanHost;
 class HdWolfiEngineAdapter {
  public:
   static constexpr size_t FrameSlotCount = 2;
-  HdWolfiEngineAdapter();
+  // With an HgiVulkan host and no current OpenGL context, WOLFI uses the
+  // host's GPU and renders into host textures. OpenGL hosts keep the shared
+  // image and presentation path.
+  explicit HdWolfiEngineAdapter(Hgi* hgi = nullptr);
   const auto& Context() const { return _context; }
+  // Null unless output images can be shared with an HgiVulkan host.
+  HdWolfiVulkanHost* VulkanHost() const;
   size_t NextFrameSlot() const { return _nextSlot; }
   void NoteSharedImageImport() { ++_sharedImageImports; }
-  struct PresentationImage {
-    std::shared_ptr<HdWolfiSharedImage> shared;
-    std::shared_ptr<whzcore::Texture> source;
-  };
-  bool PresentShared(std::span<const PresentationImage> images,
-                     const std::function<void()>& composite);
   void Readback(whzcore::Texture& texture, std::span<uint8_t> bytes);
   ~HdWolfiEngineAdapter();
   void Sync(const HdWolfiSceneSnapshot& snapshot);
@@ -35,6 +35,9 @@ class HdWolfiEngineAdapter {
  private:
   void SubmitImmediate(const std::function<void(VkCommandBuffer)>& record, bool bufferCopy = false);
   double _bufferSlotWaitMs = 0, _bufferFenceWaitMs = 0;
+  std::unique_ptr<HdWolfiVulkanHost> _host;
+  std::string _hostSharing = "no HgiVulkan host";
+  int64_t _hostFrames = 0;
   std::shared_ptr<whzcore::Context> _context;
   std::unique_ptr<whzengine::Renderer> _engine;
   whzengine::RenderScene _scene;
@@ -48,10 +51,6 @@ class HdWolfiEngineAdapter {
            _transformVersion = ~uint64_t(0), _poseVersion = ~uint64_t(0);
   std::unique_ptr<whzcore::CommandQueueManager> _commands;
   std::array<std::shared_ptr<void>, FrameSlotCount> _inFlight;
-  std::unique_ptr<whzcore::CommandQueueManager> _presentationCommands;
-  std::array<std::vector<PresentationImage>, 4> _presentationImages;
-  size_t _presentationSlot = 0;
-  int64_t _presentationWaits = 0;
   int64_t _renderWaits = 0;
   int64_t _sharedImageImports = 0;
   uint32_t _nextSlot = 0;

@@ -4,7 +4,6 @@
 #include <pxr/imaging/hd/legacyRenderControlInterface.h>
 #include <pxr/imaging/hd/renderDelegate.h>
 #include <pxr/imaging/hd/renderer.h>
-#include <pxr/imaging/hgiInterop/hgiInterop.h>
 
 #include <map>
 #include <memory>
@@ -19,7 +18,7 @@ PXR_NAMESPACE_OPEN_SCOPE
 class Hgi;
 class HdWolfiRenderBuffer;
 class HdWolfiEngineAdapter;
-class HdWolfiGLContext;
+class HdWolfiGLHost;
 struct HdxRenderTaskParams;
 class HdRprimCollection;
 
@@ -88,13 +87,7 @@ class HD_WOLFI_API HdWolfiRenderer final : public HdRenderer {
   // Scene index notice processing and queued prim syncs of the last Execute.
   double _sceneUpdateMs = 0, _snapshotMs = 0, _resourceSyncMs = 0, _drawMs = 0;
   std::unique_ptr<HdWolfiEngineAdapter> _engine;
-  std::shared_ptr<HdWolfiGLContext> _glContext;
-  std::unique_ptr<Hgi> _ownedPresentationHgi;
-  std::unique_ptr<HgiInterop> _interop;
-  std::string _presentationMode = "none";
-  VtDictionary _presentationOutputs;
-  int64_t _presentationCopies = 0, _presentationStaging = 0;
-  int64_t _presentationFailures = 0;
+  std::unique_ptr<HdWolfiGLHost> _glHost;
   bool _renderConverged = true;
   std::map<std::string, SdfPath> _outputPaths;
   std::set<std::string> _unsupportedTasks;

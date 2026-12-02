@@ -105,6 +105,34 @@ rejected wait or signal retires the affected allocations and selects staging for
 that output on the next render. A shared GLX cleanup context lets WOLFI delete
 interop objects after the viewport context has been replaced or destroyed.
 
+## HgiVulkan hosts
+
+A host that runs HgiVulkan without a current OpenGL context, such as the
+Wolfi editor, receives its AOVs without a copy. WOLFI creates its device on
+the host's GPU, matched by device and driver UUID. Each render buffer slot is
+an exportable host texture (`HgiVulkan::CreateTextureForInterop`) whose memory
+WOLFI imports, so `GetResource` returns the texture WOLFI rendered into.
+
+Each frame hands the images over on the GPU. The host releases them to an
+external queue family and signals a binary semaphore. WOLFI waits on it,
+renders, releases the images back in the layout the host tracks, and signals a
+second semaphore. The host queue waits on that before its later work and
+acquires the images. Neither side waits on the CPU. `Map` and copies to another
+Hgi first wait for the host queue to go idle.
+
+`HgiVulkanBridge.cpp` is the only translation unit that includes HgiVulkan
+headers. It extracts handles and makes no Vulkan calls, because HgiVulkan
+declares the loader prototypes under the same names as volk's pointers.
+`VulkanHost.cpp` loads the host device functions it needs through
+`vkGetDeviceProcAddr`.
+
+When a GL context is current (usdview with HgiGL or HgiVulkan), WOLFI keeps the
+OpenGL presentation path above. `WOLFI_FORCE_STAGING=1` disables host sharing,
+as does a host without native interop or on another GPU. Those cases read back
+and upload each AOV. `wolfiVulkanHostSharing` reports `shared` or the reason it
+is unavailable, and `wolfiVulkanHostFrames` counts the frames handed over.
+Sharing is implemented for Linux (opaque file descriptors) only.
+
 A color-correction task in `sRGB` mode (usdview's default) makes the engine's
 final display pass sRGB-encode its linear output, so the viewport matches Storm and dome
 images look like their source files; `disabled` keeps linear output and
@@ -199,7 +227,8 @@ representable inputs to the reference mesh shaders:
 - Direct `UsdUVTexture` connections, source color space, wrapping and missing-file fallback.
 - `UsdPrimvarReader_float2` UV sources, including indexed and face-varying primvars.
   Normals honor interpolation; missing normals use flat triangle normals. Normal
-  textures use authored or generated tangents. UV seams are preserved per triangle corner.
+  textures use authored or generated tangents. UV seams and tangent handedness
+  seams keep separate vertices; other shared corners are welded.
 - Hio texture loading through the host's installed image plugins. Integer images
   upload as RGBA8; floating-point images retain floating-point storage. Textures
   and samplers are cached by asset path/color-space/wrap configuration.

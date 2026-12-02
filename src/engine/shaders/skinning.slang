@@ -3,30 +3,37 @@
 // joint matrices, which already include geomBind and skel-to-object transforms.
 // Engine/Skinning.h holds the CPU reference.
 
+#define MESH_TYPES_ONLY
+#include "common.slang"
+
 struct SkinningConstants {
-  uint count;               // Corners in this dispatch
-  uint source;              // First corner within the group
-  uint destination;         // First batch vertex
-  uint stride;              // Influences per point; 0 = rest pose plus blend shapes
-  uint flags;               // 1: one influence set shared by all points
-  uint poseOffset;          // Bytes into pose: JointBytes per joint
-  uint weightOffset;        // Bytes into pose: one float per blend shape
+  uint count;                 // Vertices in this dispatch
+  uint source;                // First vertex within the group's geometry
+  uint destination;           // First batch vertex
+  uint stride;                // Influences per point; 0 = rest pose plus blend shapes
+  uint flags;                 // 1: one influence set shared by all points
+  uint poseOffset;            // Bytes into pose: JointBytes per joint
+  uint weightOffset;          // Bytes into pose: one float per blend shape
   uint weightCount;
-  uint cornerPointsOffset;  // Bytes into skin: uint per corner
-  uint influencesOffset;    // Bytes into skin: float2 (joint, weight)
-  uint rangesOffset;        // Bytes into skin: int2 per point
+  uint vertexPointsOffset;    // Bytes into skin: uint point per vertex
+  uint influencesOffset;      // Bytes into skin: float2 (joint, weight)
+  uint rangesOffset;          // Bytes into skin: int2 per point
   uint rangeCount;
-  uint offsetsOffset;       // Bytes into skin: float4 (xyz, shape index)
+  uint offsetsOffset;         // Bytes into skin: float4 (xyz, shape index)
   uint jointCount;
+  uint restAttributesOffset;  // Bytes into skin: SurfaceAttributes per vertex
+  uint attributesOffset;      // Bytes into vertices: the batch attribute stream
 };
 
 // Per joint: object matrix columns 0..3, then normal matrix columns 0..2.
 static const uint JointBytes = 112;
-static const uint VertexBytes = 64;  // MeshData.h Vertex
+static const uint PositionBytes = 12;
+static const uint AttributeBytes = 16;  // SurfaceAttributes
 
 [[vk::binding(0, 0)]] ByteAddressBuffer pose;
-// Rest corners (Vertex) first, then the sections addressed by the offsets.
+// Rest positions first, then the sections addressed by the offsets.
 [[vk::binding(0, 1)]] ByteAddressBuffer skin;
+// The batch vertex buffer: positions, then attributes at attributesOffset.
 [[vk::binding(0, 2)]] RWByteAddressBuffer vertices;
 
 [[vk::push_constant]] ConstantBuffer<SkinningConstants> constants;
@@ -40,12 +47,12 @@ float4 PoseColumn(uint joint, uint column) {
 void main(uint3 globalID : SV_DispatchThreadID) {
   const uint index = globalID.x;
   if (index >= constants.count) return;
-  const uint corner = constants.source + index;
-  const uint rest = corner * VertexBytes;
-  float3 position = asfloat(skin.Load3(rest));
-  float3 normal = asfloat(skin.Load3(rest + 12));
-  float4 tangent = asfloat(skin.Load4(rest + 24));
-  const uint point = skin.Load(constants.cornerPointsOffset + corner * 4);
+  const uint vertex = constants.source + index;
+  float3 position = asfloat(skin.Load3(vertex * PositionBytes));
+  const uint2 packed = skin.Load2(constants.restAttributesOffset + vertex * AttributeBytes);
+  float3 normal = UnpackNormal(packed.x);
+  float4 tangent = UnpackTangent(packed.y);
+  const uint point = skin.Load(constants.vertexPointsOffset + vertex * 4);
 
   if (point < constants.rangeCount) {
     const int2 range = asint(skin.Load2(constants.rangesOffset + point * 8));
@@ -80,8 +87,9 @@ void main(uint3 globalID : SV_DispatchThreadID) {
     tangent.xyz = dot(t, t) > 1e-20 ? normalize(t) : tangent.xyz;
   }
 
-  const uint destination = (constants.destination + index) * VertexBytes;
-  vertices.Store3(destination, asuint(position));
-  vertices.Store3(destination + 12, asuint(normal));
-  vertices.Store4(destination + 24, asuint(tangent));
+  // The UV half of the attributes keeps its rest value.
+  const uint destination = constants.destination + index;
+  vertices.Store3(destination * PositionBytes, asuint(position));
+  vertices.Store2(constants.attributesOffset + destination * AttributeBytes,
+                  uint2(PackNormal(normal), PackTangent(tangent)));
 }

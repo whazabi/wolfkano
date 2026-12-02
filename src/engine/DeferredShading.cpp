@@ -25,7 +25,8 @@ void DeferredShading::initPipeline(whzcore::Context& context,
           {0, {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, vertex}}},
           {1, {{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, textureCapacity, fragment}}},
           {2, {{0, VK_DESCRIPTOR_TYPE_SAMPLER, 1, fragment}}},
-          {3, {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4, vertex | fragment},
+          // Positions, indices, draws, materials, attributes (common.slang).
+          {3, {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5, vertex | fragment},
                {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, fragment},
                // Per-draw object-to-world transforms.
                {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, vertex}}},

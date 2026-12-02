@@ -17,7 +17,22 @@ and SPIR-V optimizer library.
 
 The bindless path uses `common.slang`, `gbuffer.slang` and `shadowPass.slang`.
 The renderer packs object-space vertices and builds texture, material and draw
-tables. Each batch records one multi-draw indirect command per pass. A
+tables. Each batch records one multi-draw indirect command per pass.
+
+Batch geometry is indexed. `BuildGeometry` merges triangle corners that share a
+point and have bit-identical normal, UV and authored tangent into one vertex.
+Generated tangents are averaged over the merged corners and stay separate where
+their handedness differs, so UV mirror seams keep distinct vertices. Each vertex
+is a float3 position (12 bytes) plus `SurfaceAttributes` (16 bytes): an
+octahedral snorm16 normal, an octahedral 15-bit tangent with its handedness bit,
+and a float2 UV (`SurfaceVertex.h`, decoded in `common.slang`). A batch's vertex
+buffer holds the position stream, then the attribute stream at an offset aligned
+for storage descriptors. Shadow passes read positions only. Draws take their
+material from the draw record. The index buffer stores batch-absolute vertex
+indices, so every draw has a zero vertex offset. A geometry splits into parts
+when it would exceed a batch's vertex or index limit, and a part is never split
+across batches. The `batchVertices` and `batchIndices` stats report the totals.
+A
 `DrawTransform` record (model matrix, normal matrix and handedness, set 3
 binding 2, indexed by the draw's mesh ID) places each draw in the world, so
 transform edits rewrite 144 bytes per draw instead of re-uploading batches.
@@ -171,8 +186,8 @@ pool of reusable 64 MB staging pages. Up to `RendererCreateInfo.deferredCopyByte
 (128 MB by default) of copies are recorded into the next `Record` command buffer
 instead of a blocking submission; larger uploads flush from `Sync` in 64 MB
 chunks. Subsets are indexed by mesh path once per sync. When only geometry
-changed and every group keeps its material, textures, IDs and corner count
-(deformation), the renderer patches those groups' vertex ranges in place
+changed and every group keeps its material, textures, IDs, parts and triangle
+indices (deformation), the renderer patches those groups' vertex streams in place
 instead of rebuilding batches; patch copies are preceded by a barrier against
 earlier reads of the same buffers.
 

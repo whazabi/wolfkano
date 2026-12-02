@@ -10,8 +10,6 @@ class HdWolfiGLContext;
 
 class HdWolfiSharedImage : public HgiTexture {
  public:
-  static bool HasCurrentGL();
-  static const void* CurrentGLContext();
   static bool MatchesCurrentGL(VkPhysicalDevice device, const VolkInstanceTable& vk);
   static std::shared_ptr<HdWolfiSharedImage> Create(
       const std::shared_ptr<whzcore::Context>& context,

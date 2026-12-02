@@ -3,7 +3,6 @@
 #include <pxr/base/gf/vec4d.h>
 #include <pxr/base/gf/vec4f.h>
 #include <pxr/base/tf/diagnostic.h>
-#include <pxr/imaging/garch/glApi.h>
 #include <pxr/imaging/hd/cameraSchema.h>
 #include <pxr/imaging/hd/legacyTaskSchema.h>
 #include <pxr/imaging/hd/renderBufferSchema.h>
@@ -12,7 +11,6 @@
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/imaging/hdx/aovInputTask.h>
 #include <pxr/imaging/hdx/colorCorrectionTask.h>
-#include <pxr/imaging/hdx/hgiConversions.h>
 #include <pxr/imaging/hdx/pickFromRenderBufferTask.h>
 #include <pxr/imaging/hdx/pickTask.h>
 #include <pxr/imaging/hdx/presentTask.h>
@@ -21,9 +19,9 @@
 #include <pxr/imaging/hgi/tokens.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
-#include <cstdlib>
 #include <glm/gtc/matrix_inverse.hpp>
 #include <limits>
 #include <optional>
@@ -32,8 +30,8 @@
 
 #include "EngineAdapter.h"
 #include "GLContext.h"
+#include "GLHost.h"
 #include "RenderBuffer.h"
-#include "SharedImage.h"
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -49,48 +47,6 @@ namespace {
 constexpr int kDefaultWidth = 256;
 constexpr int kDefaultHeight = 256;
 const SdfPath kInternalAovScope("/wolfiInternalAov");
-
-// OpenUSD's compositor restores its depth, blend and viewport state. Keep its
-// texture bindings and vertex attributes isolated from the caller as well.
-class CompositeGLState {
- public:
-  CompositeGLState() {
-    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &_framebuffer);
-    glGetIntegerv(GL_CURRENT_PROGRAM, &_program);
-    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &_vertexArray);
-    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &_arrayBuffer);
-    glGetIntegerv(GL_ACTIVE_TEXTURE, &_activeTexture);
-    for (size_t unit = 0; unit < _textures.size(); ++unit) {
-      glActiveTexture(GL_TEXTURE0 + unit);
-      glGetIntegerv(GL_TEXTURE_BINDING_2D, &_textures[unit]);
-      glGetIntegerv(GL_SAMPLER_BINDING, &_samplers[unit]);
-      glBindSampler(unit, 0);
-    }
-    glActiveTexture(_activeTexture);
-    glCreateVertexArrays(1, &_compositeVertexArray);
-    glBindVertexArray(_compositeVertexArray);
-  }
-
-  ~CompositeGLState() {
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, _framebuffer);
-    glUseProgram(_program);
-    glBindVertexArray(_vertexArray);
-    glBindBuffer(GL_ARRAY_BUFFER, _arrayBuffer);
-    glDeleteVertexArrays(1, &_compositeVertexArray);
-    for (size_t unit = 0; unit < _textures.size(); ++unit) {
-      glActiveTexture(GL_TEXTURE0 + unit);
-      glBindTexture(GL_TEXTURE_2D, _textures[unit]);
-      glBindSampler(unit, _samplers[unit]);
-    }
-    glActiveTexture(_activeTexture);
-  }
-
- private:
-  GLint _framebuffer = 0, _program = 0, _vertexArray = 0, _arrayBuffer = 0,
-        _activeTexture = 0;
-  std::array<GLint, 2> _textures{}, _samplers{};
-  GLuint _compositeVertexArray = 0;
-};
 
 glm::mat4 _ToGlm(const GfMatrix4d& matrix) {
   glm::mat4 result(1.0f);
@@ -194,23 +150,21 @@ HdWolfiRenderer::HdWolfiRenderer(const HdSceneIndexBaseRefPtr& sceneIndex,
   const auto hgiSource = HdTypedSampledDataSource<Hgi*>::Cast(
       args.GetDrivers().Get(HdRendererCreateArgsSchemaTokens->hgi));
   _hgi = hgiSource ? hgiSource->GetTypedValue(0.0f) : nullptr;
+  _glHost = std::make_unique<HdWolfiGLHost>(_hgi);
 }
 
 HdWolfiRenderer::~HdWolfiRenderer() {
   _ResetGLResources();
   _renderBuffers.clear();
+  // The engine drains the Vulkan queue before the GL host releases in-flight images.
   _engine.reset();
+  _glHost.reset();
 }
 
 void HdWolfiRenderer::_ResetGLResources() {
-  if (!_glContext) return;
-  _glContext->WithCurrent([&] {
+  _glHost->ResetContext([&] {
     for (auto& [path, buffer] : _renderBuffers) buffer->ClearGLTextures();
-    if (_hgi && _hgi->GetAPIName() == HgiTokens->OpenGL) _hgi->GarbageCollect();
-    _ownedPresentationHgi.reset();
-    _interop.reset();
   });
-  _glContext.reset();
 }
 
 HdLegacyRenderControlInterface* HdWolfiRenderer::GetLegacyRenderControl() {
@@ -243,10 +197,11 @@ void HdWolfiRenderer::_Execute(const SdfPathVector& taskPaths) {
   _sceneUpdateMs = std::chrono::duration<double, std::milli>(
                        std::chrono::steady_clock::now() - sceneUpdateStart)
                        .count();
-  const bool hasGL = HdWolfiSharedImage::HasCurrentGL();
-  if (hasGL && (!_glContext || !_glContext->IsCurrent())) {
+  const bool hasGL = HdWolfiGLContext::HasCurrent();
+  const auto& glContext = _glHost->Context();
+  if (hasGL && (!glContext || !glContext->IsCurrent())) {
     _ResetGLResources();
-    _glContext = HdWolfiGLContext::Capture();
+    _glHost->CaptureContext();
   }
   // Every execution owns one frame, including offscreen and picking calls.
   // Do not depend on an AOV-input/present pair being supplied by the host.
@@ -305,76 +260,15 @@ void HdWolfiRenderer::_Execute(const SdfPathVector& taskPaths) {
     } else if (value.IsHolding<HdxPresentTaskParams>()) {
       const auto& params = value.UncheckedGet<HdxPresentTaskParams>();
       if (!params.enabled) continue;
-      if (params.dstApi != HgiTokens->OpenGL || !hasGL || !_glContext) continue;
-      auto* presentHgi = _hgi;
-      if (!presentHgi || presentHgi->GetAPIName() != HgiTokens->OpenGL) {
-        if (!_ownedPresentationHgi)
-          _ownedPresentationHgi = Hgi::CreateNamedHgi(HgiTokens->OpenGL);
-        presentHgi = _ownedPresentationHgi.get();
-      }
-      if (!presentHgi) continue;
+      if (params.dstApi != HgiTokens->OpenGL || !hasGL || !glContext || !_engine) continue;
       auto bufferFor = [&](const TfToken& name) {
         const auto it = _outputPaths.find(name.GetString());
         return it == _outputPaths.end() ? nullptr : _GetRenderBuffer(it->second);
       };
-      auto* color = bufferFor(HdAovTokens->color);
-      auto* depth = bufferFor(HdAovTokens->depth);
-      if (depth == color || (depth && !depth->IsConverged())) depth = nullptr;
-      if (!color || !color->IsConverged() ||
-          !HdxPresentTask::IsFormatSupported(
-              HdxHgiConversions::GetHgiFormat(color->GetFormat())))
-        continue;
       try {
-        std::array<HdWolfiEngineAdapter::PresentationImage, 2> sharedImages;
-        size_t sharedCount = 0, copies = 0, staging = 0;
-        _presentationOutputs.clear();
-        auto texture = [&](const TfToken& name, HdWolfiRenderBuffer* buffer) {
-          if (!buffer) return HgiTextureHandle{};
-          VtDictionary info;
-          info["reason"] = VtValue(buffer->GetPresentationReason());
-          HgiTextureHandle handle;
-          if (const auto& shared = buffer->GetSharedImage();
-              shared && shared->CanPresent()) {
-            sharedImages[sharedCount++] = {shared, buffer->GetImage()};
-            const bool copy = &shared->Image() != buffer->GetImage().get();
-            if (copy) ++copies;
-            info["mode"] = VtValue(std::string(copy ? "gpu-copy" : "direct"));
-            handle = HgiTextureHandle(shared.get(), shared->GetRawResource());
-          } else {
-            info["mode"] = VtValue(std::string("staging"));
-            if (buffer->GetSharedImage())
-              info["reason"] =
-                  VtValue(std::string("shared image belongs to another OpenGL context"));
-            bool uploaded = false;
-            handle = buffer->GetTexture(presentHgi, _glContext.get(), &uploaded);
-            staging += uploaded;
-          }
-          _presentationOutputs[name.GetString()] = VtValue(info);
-          return handle;
-        };
-        const auto colorTexture = texture(HdAovTokens->color, color);
-        const auto depthTexture = texture(HdAovTokens->depth, depth);
-        if (!colorTexture) continue;
-        const size_t targetCount = depth ? 2 : 1;
-        _presentationMode = sharedCount == targetCount ? (copies ? "gpu-copy" : "direct")
-                            : sharedCount == 0         ? "staging"
-                                                       : "mixed";
-        _presentationCopies += copies;
-        _presentationStaging += staging;
-        if (!_engine->PresentShared(std::span(sharedImages.data(), sharedCount), [&] {
-              const CompositeGLState state;
-              if (!_interop) _interop = std::make_unique<HgiInterop>();
-              _interop->TransferToApp(presentHgi, colorTexture, depthTexture,
-                                      params.dstApi, params.dstFramebuffer,
-                                      params.dstRegion);
-            })) {
-          color->RetireFailedPresentation();
-          if (depth) depth->RetireFailedPresentation();
+        if (!_glHost->Present(params, bufferFor(HdAovTokens->color),
+                              bufferFor(HdAovTokens->depth), _engine->Context()))
           _renderConverged = false;
-          _presentationMode = "semaphore-failure";
-          ++_presentationFailures;
-          TF_WARN("WOLFI retired a shared image after OpenGL rejected its semaphore");
-        }
       } catch (const std::exception& error) {
         TF_RUNTIME_ERROR("WOLFI presentation failed: %s", error.what());
       }
@@ -410,7 +304,8 @@ void HdWolfiRenderer::_ConfigureRenderBuffers(
              return binding.renderBufferId == path;
            });
   });
-  const auto glContext = _glContext && _glContext->IsCurrent() ? _glContext : nullptr;
+  const auto& context = _glHost->Context();
+  const auto glContext = context && context->IsCurrent() ? context : nullptr;
 
   for (const HdRenderPassAovBinding& binding : bindings) {
     const HdAovDescriptor descriptor = _GetDefaultAovDescriptor(binding.aovName);
@@ -471,7 +366,7 @@ void HdWolfiRenderer::_Render(const HdxRenderTaskParams& params,
                     std::chrono::steady_clock::now() - snapshotStart)
                     .count();
   try {
-    if (!_engine) _engine = std::make_unique<HdWolfiEngineAdapter>();
+    if (!_engine) _engine = std::make_unique<HdWolfiEngineAdapter>(_hgi);
     _ConfigureRenderBuffers(params.aovBindings, params, snapshot.activeRenderSettings);
     auto findAov = [&](const TfToken& name) {
       for (const auto& b : params.aovBindings)
@@ -634,7 +529,7 @@ void HdWolfiRenderer::_Pick() {
   };
   std::vector<Candidate> candidates;
   const HdWolfiSceneSnapshot snapshot = _session->GetSceneSnapshot();
-  if (!_engine) _engine = std::make_unique<HdWolfiEngineAdapter>();
+  if (!_engine) _engine = std::make_unique<HdWolfiEngineAdapter>(_hgi);
   _engine->Sync(snapshot);
   std::set<std::string> visible;
   for (const auto& [path, m] : snapshot.meshes)
@@ -789,12 +684,11 @@ bool HdWolfiRenderer::LegacyRenderControl::RequiresStormTasks() const { return f
 VtDictionary HdWolfiRenderer::LegacyRenderControl::GetRenderStats() {
   VtDictionary result;
   _renderer->_session->UpdateRenderStats(&result);
-  if (_renderer->_engine) _renderer->_engine->GetStats(&result);
-  result["wolfiPresentationCopies"] = VtValue(_renderer->_presentationCopies);
-  result["wolfiPresentationStaging"] = VtValue(_renderer->_presentationStaging);
-  result["wolfiPresentationMode"] = VtValue(_renderer->_presentationMode);
-  result["wolfiPresentationOutputs"] = VtValue(_renderer->_presentationOutputs);
-  result["wolfiPresentationFailures"] = VtValue(_renderer->_presentationFailures);
+  if (_renderer->_engine) {
+    _renderer->_engine->GetStats(&result);
+    result["wolfiPresentationWaits"] = VtValue(_renderer->_glHost->PresentationWaits());
+  }
+  _renderer->_glHost->GetStats(result);
   result["wolfiSceneUpdateMs"] = VtValue(_renderer->_sceneUpdateMs);
   result["wolfiSnapshotMs"] = VtValue(_renderer->_snapshotMs);
   result["wolfiResourceSyncMs"] = VtValue(_renderer->_resourceSyncMs);

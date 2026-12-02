@@ -14,9 +14,10 @@ struct VSOutput
 VSOutput vertexMain(uint vertexId: SV_VertexID, uint baseVertex: SV_StartVertexLocation,
                     uint drawId: SV_DrawIndex)
 {
-    Vertex vertex = LoadVertexFromBuffer(vertexId+baseVertex);
+    // Shadows read only the position stream.
+    float3 position = LoadPosition(vertexId + baseVertex);
     DrawTransform xf = LoadDrawTransform(LoadIndirectData(drawId).meshId);
-    float4 worldPos = mul(xf.model, float4(vertex.posX, vertex.posY, vertex.posZ, 1.0));
+    float4 worldPos = mul(xf.model, float4(position, 1.0));
 
     VSOutput output;
     output.position = mul(shadowDraw.vp, worldPos);

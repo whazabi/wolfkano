@@ -120,6 +120,18 @@ bool HdWolfiRenderBuffer::Allocate(const GfVec3i& dimensions, HdFormat format,
   desc.usage = HgiTextureUsageBitsShaderRead |
                (HdAovHasDepthSemantic(_aovName) ? HgiTextureUsageBitsDepthTarget
                                                 : HgiTextureUsageBitsColorTarget);
+  if (auto* host = glContext ? nullptr : _engine.VulkanHost(); host && !_hostSharingFailed) {
+    slot.host = HdWolfiVulkanHost::Image::Create(*host, desc, vkFormat, slot.reason);
+    if (slot.host) {
+      slot.image = std::shared_ptr<whzcore::Texture>(slot.host, &slot.host->Texture());
+      slot.reason = "HgiVulkan host texture";
+      return true;
+    }
+    // Later allocations of this buffer use WOLFI images and CPU copies.
+    TF_WARN("WOLFI copies AOV %s through the CPU: %s", _aovName.GetText(),
+            slot.reason.c_str());
+    _hostSharingFailed = true;
+  }
   const bool trySharing = glContext && format != HdFormatInt32 && !_sharingFailed;
   if (trySharing)
     slot.shared = HdWolfiSharedImage::Create(_engine.Context(), glContext, vkFormat,
@@ -162,6 +174,7 @@ void* HdWolfiRenderBuffer::Map() {
   if (!_mapCount.load()) {
     _readback.resize(
         HgiGetDataSize(HdxHgiConversions::GetHgiFormat(_format), _dimensions));
+    _PrepareReadback();
     _engine.Readback(*GetImage(), _readback);
   }
   _mapCount.fetch_add(1);
@@ -180,6 +193,8 @@ HgiTextureHandle HdWolfiRenderBuffer::GetTexture(
     Hgi* hgi, const HdWolfiGLContext* glContext, bool* uploaded) const {
   if (uploaded) *uploaded = false;
   if (!hgi || !GetImage() || !_converged) return {};
+  // The host samples the texture WOLFI rendered into; there is nothing to copy.
+  if (const auto& host = GetHostImage(); host && hgi == _hgi) return host->HostTexture();
   const bool openGL = hgi->GetAPIName() == HgiTokens->OpenGL;
   if (openGL && (!glContext || !glContext->IsCurrent())) return {};
   auto& output = _textures[hgi];
@@ -195,6 +210,7 @@ HgiTextureHandle HdWolfiRenderBuffer::GetTexture(
   if (!output.texture) output.texture = hgi->CreateTexture(desc);
   if (!output.texture) return {};
   std::vector<uint8_t> bytes(HgiGetDataSize(desc.format, desc.dimensions));
+  _PrepareReadback();
   _engine.Readback(*GetImage(), bytes);
   auto cmds = hgi->CreateBlitCmds();
   HgiTextureCpuToGpuOp upload;
@@ -206,6 +222,15 @@ HgiTextureHandle HdWolfiRenderBuffer::GetTexture(
   output.current = true;
   if (uploaded) *uploaded = true;
   return output.texture;
+}
+
+void HdWolfiRenderBuffer::_PrepareReadback() const {
+  const auto& host = GetHostImage();
+  auto* vulkanHost = _engine.VulkanHost();
+  if (!host || !vulkanHost) return;
+  // WOLFI's queue orders the copy after its render; the host's work must finish too.
+  vulkanHost->WaitHostIdle();
+  host->Texture().setImageLayout(host->HostLayout());
 }
 
 VtValue HdWolfiRenderBuffer::GetResource(bool) const {

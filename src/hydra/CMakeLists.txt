@@ -15,7 +15,10 @@ set(HYDRA_SOURCES
     SurfacePrims.cpp
     EngineAdapter.cpp
     GLContext.cpp
+    GLHost.cpp
     SharedImage.cpp
+    HgiVulkanBridge.cpp
+    VulkanHost.cpp
 )
 
 set(HYDRA_HEADERS
@@ -32,7 +35,11 @@ set(HYDRA_HEADERS
     SurfacePrims.h
     EngineAdapter.h
     GLContext.h
+    GLHost.h
     SharedImage.h
+    HgiVulkanBridge.h
+    VulkanHost.h
+    VulkanInterop.h
 )
 
 add_library(${PROJECT_NAME} SHARED ${HYDRA_SOURCES} ${HYDRA_HEADERS})
@@ -51,6 +58,7 @@ target_link_libraries(${PROJECT_NAME}
         hdsi
         hgi
         hgiInterop
+        hgiVulkan
         garch
         whazabi_engine
         hio

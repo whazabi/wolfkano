@@ -1,25 +1,60 @@
 #ifndef SHADER_INDIRECT_COMMON_SLANG
 #define SHADER_INDIRECT_COMMON_SLANG
 
-struct Vertex {
-  float posX;
-  float posY;
-  float posZ;
-  float normalX;
-  float normalY;
-  float normalZ;
-  float tangentX;
-  float tangentY;
-  float tangentZ;
-  float tangentW;
-  float uvX;
-  float uvY;
-  float uvX1;
-  float uvY1;
-  int material;
-
-  uint _padding;  // for 16 byte alignment
+// Batch vertices: a float3 position stream and this attribute stream
+// (SurfaceAttributes in SurfaceVertex.h).
+struct SurfaceAttributes {
+  uint normal;   // Octahedral, two snorm16
+  uint tangent;  // Octahedral, two 15-bit; bit 30: negative handedness
+  float2 uv;
 };
+
+struct Vertex {
+  float3 position;
+  float3 normal;
+  float4 tangent;
+  float2 uv;
+};
+
+float3 OctDecode(float2 e) {
+  float3 v = float3(e, 1.0 - abs(e.x) - abs(e.y));
+  const float t = max(-v.z, 0.0);
+  v.x += v.x >= 0.0 ? -t : t;
+  v.y += v.y >= 0.0 ? -t : t;
+  return normalize(v);
+}
+
+float2 OctEncode(float3 v) {
+  const float sum = abs(v.x) + abs(v.y) + abs(v.z);
+  if (!(sum > 0.0)) return float2(0.0);
+  v /= sum;
+  float2 p = v.xy;
+  if (v.z < 0.0)
+    p = (1.0 - abs(p.yx)) * float2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
+  return p;
+}
+
+float3 UnpackNormal(uint packed) {
+  const int2 bits = int2(int(packed << 16) >> 16, int(packed) >> 16);
+  return OctDecode(max(float2(bits) / 32767.0, -1.0));
+}
+
+uint PackNormal(float3 normal) {
+  const int2 bits = int2(round(clamp(OctEncode(normal), -1.0, 1.0) * 32767.0));
+  return (uint(bits.x) & 0xffffu) | (uint(bits.y) << 16);
+}
+
+// Each 15-bit component stores round(x * 16383) + 16383.
+float4 UnpackTangent(uint packed) {
+  const float2 bits = float2(packed & 0x7fffu, (packed >> 15) & 0x7fffu);
+  const float2 e = clamp((bits - 16383.0) / 16383.0, -1.0, 1.0);
+  return float4(OctDecode(e), (packed & (1u << 30)) != 0 ? -1.0 : 1.0);
+}
+
+uint PackTangent(float4 tangent) {
+  const uint2 bits = uint2(int2(round(clamp(OctEncode(tangent.xyz), -1.0, 1.0) * 16383.0)) + 16383);
+  return bits.x | (bits.y << 15) | (tangent.w < 0.0 ? 1u << 30 : 0u);
+}
 
 struct IndirectDrawDataAndMeshData {
   uint indexCount;
@@ -81,20 +116,32 @@ Texture2D BindlessImage2D[];
 SamplerState BindlessSampler[];
 
 [[vk::binding(0, 3)]]
-ByteAddressBuffer bindlessBuffers[4];
+ByteAddressBuffer bindlessBuffers[5];
 
 [[vk::binding(2, 3)]]
 StructuredBuffer<DrawTransform> drawTransforms;
 
-static const int VERTEX_INDEX = 0;
+static const int POSITION_INDEX = 0;
 static const int INDICES_INDEX = 1;
 static const int INDIRECT_DRAW_INDEX = 2;
 static const int MATERIAL_DATA_INDEX = 3;
+static const int ATTRIBUTE_INDEX = 4;
 
 // --- HELPER FUNCTIONS ---
 
+float3 LoadPosition(uint vertexId) {
+  return asfloat(bindlessBuffers[POSITION_INDEX].Load3(vertexId * 12));
+}
+
 Vertex LoadVertexFromBuffer(uint vertexId) {
-  return bindlessBuffers[VERTEX_INDEX].Load<Vertex>(vertexId * sizeof(Vertex));
+  const SurfaceAttributes attributes =
+      bindlessBuffers[ATTRIBUTE_INDEX].Load<SurfaceAttributes>(vertexId * 16);
+  Vertex vertex;
+  vertex.position = LoadPosition(vertexId);
+  vertex.normal = UnpackNormal(attributes.normal);
+  vertex.tangent = UnpackTangent(attributes.tangent);
+  vertex.uv = attributes.uv;
+  return vertex;
 }
 
 uint LoadIndexFromBuffer(uint indexId) {
