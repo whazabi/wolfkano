@@ -26,9 +26,15 @@ namespace whzengine {
 // its compile fails or the cache is full.
 class MaterialShaderCache {
  public:
-  // Creates the pipeline from fragmentWithPicking SPIR-V. Called on workers.
-  using PipelineFactory = std::function<std::shared_ptr<whzcore::Pipeline>(
-      std::span<const uint32_t> fragment, const std::string& name)>;
+  // A material shader's pipelines: G-buffer and masked shadow.
+  struct Pipelines {
+    std::shared_ptr<whzcore::Pipeline> gbuffer, shadow;
+  };
+  // Creates the pipelines from the module's fragmentWithPicking and
+  // fragmentShadow SPIR-V. Called on workers.
+  using PipelineFactory =
+      std::function<Pipelines(std::span<const uint32_t> gbuffer,
+                              std::span<const uint32_t> shadow, const std::string& name)>;
   struct Options {
     std::string shaderDirectory;
     size_t threads = 1;
@@ -59,9 +65,11 @@ class MaterialShaderCache {
   size_t Collect();
   // Blocks until every queued compile has finished, then collects.
   size_t Wait();
-  // The published pipeline for key; null while pending, after a failure,
-  // and for unknown keys.
+  // The published G-buffer pipeline for key; null while pending, after a
+  // failure, and for unknown keys.
   std::shared_ptr<whzcore::Pipeline> Find(uint64_t key) const;
+  // Its masked shadow pipeline (fragmentShadow), published with it.
+  std::shared_ptr<whzcore::Pipeline> FindShadow(uint64_t key) const;
   // Compile diagnostics of a failed key.
   std::string Error(uint64_t key) const;
   Stats GetStats() const;
@@ -70,12 +78,12 @@ class MaterialShaderCache {
   enum class State { Pending, Ready, Failed };
   struct Entry {
     State state = State::Pending;
-    std::shared_ptr<whzcore::Pipeline> pipeline;
+    Pipelines pipelines;
     std::string error;
   };
   struct Result {
     uint64_t key = 0;
-    std::shared_ptr<whzcore::Pipeline> pipeline;
+    Pipelines pipelines;
     std::string error;
     double compileMs = 0, pipelineMs = 0;
   };

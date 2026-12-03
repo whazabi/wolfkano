@@ -58,6 +58,11 @@ void Pipeline::updatePushConstants(VkCommandBuffer cmdBuffer, VkShaderStageFlags
   _context->vk().vkCmdPushConstants(cmdBuffer, _vkPipelineLayout, flags, 0, size, data);
 }
 
+void Pipeline::updatePushConstants(VkCommandBuffer cmdBuffer, VkShaderStageFlags flags,
+                                   uint32_t offset, uint32_t size, const void* data) {
+  _context->vk().vkCmdPushConstants(cmdBuffer, _vkPipelineLayout, flags, offset, size, data);
+}
+
 void Pipeline::bind(VkCommandBuffer cmdBuffer) {
   _context->vk().vkCmdBindPipeline(cmdBuffer, _bindPoint, _vkPipeline);
 

@@ -314,6 +314,8 @@ struct BindlessBatch {
   std::vector<SurfaceDrawCommand> commands;
   std::vector<uint64_t> binKeys;
   std::vector<uint32_t> binFirst;
+  // Bins whose shadows evaluate opacity (SurfaceBatchPlan::binMasked).
+  std::vector<uint8_t> binMasked;
   std::vector<size_t> groups;
   // Where each group part's vertices and indices live, for in-place patches.
   std::vector<detail::SurfaceBatchPlan::Range> ranges;
@@ -1029,8 +1031,11 @@ struct Renderer::Impl {
           MaterialShaderCache::Options{info.shaderDirectory,
                                        std::max<size_t>(1, info.materialShaderThreads), 256,
                                        info.materialDumpDirectory},
-          [this](std::span<const uint32_t> fragment, const std::string& name) {
-            return deferred.materialPipeline(fragment, name);
+          [this](std::span<const uint32_t> gbuffer, std::span<const uint32_t> shadow,
+                 const std::string& name) {
+            return MaterialShaderCache::Pipelines{
+                deferred.materialPipeline(gbuffer, name),
+                deferredShadow.materialPipeline(shadow, name + "_shadow")};
           });
     }
     return *materialShaders;
@@ -1122,6 +1127,7 @@ struct Renderer::Impl {
     record.header.emission = glm::vec4(material.emissive, material.metallic);
     record.header.roughness = material.roughness;
     record.header.flags = kMaterialFlagGeneratedParams;
+    if (instance.masked) record.header.flags |= kMaterialFlagShadowMasked;
     record.shaderKey = instance.shader->key;
     record.params = instance.params;
     for (const auto& texture : instance.textures) {
@@ -1484,6 +1490,7 @@ struct Renderer::Impl {
           batch.commands = std::move(plan.commands);
           batch.binKeys = std::move(plan.binKeys);
           batch.binFirst = std::move(plan.binFirst);
+          batch.binMasked = std::move(plan.binMasked);
           batch.groups = std::move(plan.groups);
           batch.ranges = std::move(plan.ranges);
           batch.layout = data.layout;
@@ -2303,9 +2310,47 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
       pass->bindIndexBuffer(cmd, batch.buffers[1]->vkBuffer());
       constexpr auto stride = sizeof(SurfaceDrawCommand);
       if (shadows) {
-        // Shadows ignore materials: one draw over every bin.
-        v.vkCmdDrawIndexedIndirect(cmd, gpu.commands->vkBuffer(), 0,
-                                   uint32_t(batch.commands.size()), stride);
+        // Opaque depth from positions in one draw over every bin, unless a
+        // bin has masked materials and its shader's shadow pipeline is ready.
+        auto maskedShadow = [&](size_t b) {
+          return b < batch.binMasked.size() && batch.binMasked[b] && batch.binKeys[b] &&
+                         r.materialShaders
+                     ? r.materialShaders->FindShadow(batch.binKeys[b])
+                     : nullptr;
+        };
+        bool masked = false;
+        for (size_t b = 0; b < batch.binKeys.size() && !masked; ++b)
+          masked = maskedShadow(b) != nullptr;
+        if (!masked) {
+          if (bound != pass.get()) {
+            pass->bind(cmd);
+            bound = pass.get();
+          }
+          const uint32_t first = 0;
+          pass->updatePushConstants(cmd, VK_SHADER_STAGE_VERTEX_BIT, sizeof(glm::mat4),
+                                    sizeof(first), &first);
+          v.vkCmdDrawIndexedIndirect(cmd, gpu.commands->vkBuffer(), 0,
+                                     uint32_t(batch.commands.size()), stride);
+          continue;
+        }
+        for (size_t b = 0; b < batch.binKeys.size(); ++b) {
+          const uint32_t first = batch.binFirst[b], count = batch.binFirst[b + 1] - first;
+          if (!count) continue;
+          std::shared_ptr<whzcore::Pipeline> pipeline = maskedShadow(b);
+          const whzcore::Pipeline* use = pipeline ? pipeline.get() : pass.get();
+          if (use != bound) {
+            (pipeline ? pipeline : pass)->bind(cmd);
+            bound = use;
+          }
+          if (pipeline &&
+              std::find(materialPipelines.begin(), materialPipelines.end(), pipeline) ==
+                  materialPipelines.end())
+            materialPipelines.push_back(std::move(pipeline));
+          pass->updatePushConstants(cmd, VK_SHADER_STAGE_VERTEX_BIT, sizeof(glm::mat4),
+                                    sizeof(first), &first);
+          v.vkCmdDrawIndexedIndirect(cmd, gpu.commands->vkBuffer(), first * stride, count,
+                                     stride);
+        }
         continue;
       }
       // Each bin draws its own range; drawBase locates its records (gbuffer.slang).

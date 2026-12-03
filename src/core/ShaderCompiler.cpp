@@ -72,6 +72,12 @@ ShaderCompiler::ShaderCompiler(std::vector<std::string> searchPaths)
 std::vector<uint32_t> ShaderCompiler::compile(const std::string& moduleName,
                                               const std::string& source,
                                               const std::string& entryPoint) {
+  return std::move(compile(moduleName, source, std::vector<std::string>{entryPoint}).front());
+}
+
+std::vector<std::vector<uint32_t>> ShaderCompiler::compile(
+    const std::string& moduleName, const std::string& source,
+    const std::vector<std::string>& entryPoints) {
   auto session = createSlangSession(*_global, _searchPaths);
   // Place the virtual file beside the first search path so relative
   // #include directives resolve as they would for a file there.
@@ -86,7 +92,10 @@ std::vector<uint32_t> ShaderCompiler::compile(const std::string& moduleName,
         "Slang load failed: " + moduleName + "\n" +
         (diagnostic ? static_cast<const char*>(diagnostic->getBufferPointer()) : ""));
   if (diagnostic) std::cerr << static_cast<const char*>(diagnostic->getBufferPointer());
-  return linkSlangEntryPoint(*session, *module, entryPoint, moduleName);
+  std::vector<std::vector<uint32_t>> spirv;
+  for (const auto& entryPoint : entryPoints)
+    spirv.push_back(linkSlangEntryPoint(*session, *module, entryPoint, moduleName));
+  return spirv;
 }
 
 }  // namespace whzcore

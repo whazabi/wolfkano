@@ -159,7 +159,7 @@ def check(compiler, directory):
     # draws with one bin.
     entries = {
         'gbuffer': ('vertexMain', 'fragmentMain', 'fragmentWithPicking'),
-        'shadowPass': ('vertexMain', 'fragmentMain'),
+        'shadowPass': ('vertexMain', 'vertexMasked', 'fragmentMain'),
         'fullscreen': ('vertexMain', 'fragmentMain'),
         'lines': ('vertexMain', 'fragmentMain'),
         'lighting': ('fragmentMain', 'fragmentDirect'), 'selection': ('fragmentMain',),
@@ -211,8 +211,11 @@ def check(compiler, directory):
                 if module == 'gbuffer' and name == 'vertexMain':
                     # The bin's first command slot.
                     assert parameters['gbufferDraw']['type']['elementVarLayout']['binding']['size'] == 4
-                if module == 'shadowPass' and name == 'vertexMain':
-                    assert parameters['shadowDraw']['type']['elementVarLayout']['binding']['size'] == 64
+                if module == 'shadowPass' and name in ('vertexMain', 'vertexMasked'):
+                    # The light's view-projection, then the range's first command slot
+                    # (kShadowPushConstantBytes in DeferredShading.h).
+                    size = parameters['shadowDraw']['type']['elementVarLayout']['binding']['size']
+                    assert size == 80, size
                 if module == 'gbuffer' and name.startswith('fragment'):
                     outputs = 8 if name == 'fragmentWithPicking' else 6
                     assert [f['binding']['index'] for f in entry['result']['type']['fields']] == list(range(outputs))

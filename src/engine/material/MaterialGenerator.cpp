@@ -313,6 +313,35 @@ void StoreValue(std::vector<std::byte>& bytes, const ParameterField& field,
   }
 }
 
+// An input that leaves the surface opaque: absent (the definitions default to
+// opaque), or an unconnected value whose components are all at least 1.
+bool OpaqueInput(const mx::NodePtr& node, const char* name) {
+  const mx::InputPtr input = node->getInput(name);
+  if (!input) return true;
+  if (input->hasNodeName() || input->hasOutputString() || input->hasInterfaceName())
+    return false;
+  if (!input->hasValueString()) return true;
+  for (const std::string& part : mx::splitString(input->getValueString(), ", "))
+    if (!part.empty() && std::stof(part) < 1.0f) return false;
+  return true;
+}
+
+// MaterialInstance::masked for a surface shader node of a normalized document.
+bool MayBeTransparent(const mx::NodePtr& surface, int depth = 0) {
+  if (!surface || depth > 16) return false;
+  if (surface->getCategory() == "mix") {
+    for (const char* layer : {"fg", "bg"})
+      if (const mx::InputPtr input = surface->getInput(layer))
+        if (MayBeTransparent(input->getConnectedNode(), depth + 1)) return true;
+    return false;
+  }
+  if (surface->getCategory() == "gltf_pbr") {
+    const mx::InputPtr mode = surface->getInput("alpha_mode");
+    return mode && (mode->hasNodeName() ||
+                    (mode->hasValueString() && mode->getValueString() != "0"));
+  }
+  return !OpaqueInput(surface, "opacity") || !OpaqueInput(surface, "geometry_opacity");
+}
 }  // namespace
 
 mx::DocumentPtr NormalizeMaterial(const mx::ElementPtr& element, const MaterialLibrary& library) {
@@ -386,6 +415,7 @@ MaterialInstance MaterialGenerator::Generate(const mx::ElementPtr& element) {
   }
   instance.primvars = std::move(data->primvars);
   instance.warnings = std::move(data->warnings);
+  instance.masked = MayBeTransparent(terminal);
   instance.shader = std::move(shader);
   return instance;
 }

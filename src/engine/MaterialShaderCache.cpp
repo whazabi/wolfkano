@@ -63,10 +63,14 @@ void MaterialShaderCache::Compile(const std::shared_ptr<const material::Material
           << source;
     }
     auto start = Clock::now();
-    const auto spirv = compiler->compile(name, source, "fragmentWithPicking");
+    const auto spirv =
+        compiler->compile(
+        name, source, std::vector<std::string>{"fragmentWithPicking", "fragmentShadow"});
     result.compileMs = Ms(start);
     start = Clock::now();
-    result.pipeline = _factory(spirv, name);
+    result.pipelines = _factory(spirv[0], spirv[1], name);
+    if (!result.pipelines.gbuffer || !result.pipelines.shadow)
+      throw std::runtime_error("pipeline creation failed");
     result.pipelineMs = Ms(start);
   } catch (const std::exception& e) {
     result.error = e.what();
@@ -93,9 +97,9 @@ size_t MaterialShaderCache::Collect() {
     // again since, with its own compile).
     if (it == _entries.end() || it->second.state != State::Pending) continue;
     Entry& entry = it->second;
-    if (result.pipeline) {
+    if (result.error.empty()) {
       entry.state = State::Ready;
-      entry.pipeline = std::move(result.pipeline);
+      entry.pipelines = std::move(result.pipelines);
       ++_stats.ready;
       ++published;
     } else {
@@ -125,7 +129,12 @@ void MaterialShaderCache::Retain(const std::set<uint64_t>& live) {
 
 std::shared_ptr<whzcore::Pipeline> MaterialShaderCache::Find(uint64_t key) const {
   const auto it = _entries.find(key);
-  return it == _entries.end() ? nullptr : it->second.pipeline;
+  return it == _entries.end() ? nullptr : it->second.pipelines.gbuffer;
+}
+
+std::shared_ptr<whzcore::Pipeline> MaterialShaderCache::FindShadow(uint64_t key) const {
+  const auto it = _entries.find(key);
+  return it == _entries.end() ? nullptr : it->second.pipelines.shadow;
 }
 
 std::string MaterialShaderCache::Error(uint64_t key) const {

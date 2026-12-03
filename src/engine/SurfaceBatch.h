@@ -83,6 +83,8 @@ struct SurfaceBatchPlan {
   std::vector<SurfaceDrawCommand> commands;
   std::vector<uint64_t> binKeys;
   std::vector<uint32_t> binFirst;
+  // Per bin: some record in it has kMaterialFlagShadowMasked.
+  std::vector<uint8_t> binMasked;
   // Material records, each kMaterialRecordAlignment aligned; one per group.
   std::vector<std::byte> materials;
   // Indexed by meshIndex.
@@ -170,7 +172,11 @@ void PlanSurfaceBatches(std::span<const BatchSource> sources, const BatchLimits&
                      .first;
       }
       auto [bin, newBin] = bins.try_emplace(material.shaderKey, uint32_t(bins.size()));
-      if (newBin) plan.binKeys.push_back(material.shaderKey);
+      if (newBin) {
+        plan.binKeys.push_back(material.shaderKey);
+        plan.binMasked.push_back(0);
+      }
+      if (material.header.flags & kMaterialFlagShadowMasked) plan.binMasked[bin->second] = 1;
       // Indices are batch-absolute, so every draw has a zero vertex offset.
       VkDrawIndexedIndirectCommand cmd{part.indexCount, 1,
                                        static_cast<uint32_t>(plan.indexCount), 0, 0};

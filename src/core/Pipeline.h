@@ -132,6 +132,9 @@ class Pipeline final {
 
   void updatePushConstants(VkCommandBuffer cmdBuffer, VkShaderStageFlags stageFlags,
                            uint32_t size, const void* data);
+  // size bytes at offset of the push constant block.
+  void updatePushConstants(VkCommandBuffer cmdBuffer, VkShaderStageFlags stageFlags,
+                           uint32_t offset, uint32_t size, const void* data);
 
   void bind(VkCommandBuffer cmdBuffer);
 

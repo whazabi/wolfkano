@@ -32,7 +32,8 @@ is a float3 position (12 bytes) plus `SurfaceAttributes` (16 bytes): an
 octahedral snorm16 normal, an octahedral 15-bit tangent with its handedness bit,
 and a float2 UV (`SurfaceVertex.h`, decoded in `common.slang`). A batch's vertex
 buffer holds the position stream, then the attribute stream at an offset aligned
-for storage descriptors. Shadow passes read positions only. Draws take their
+for storage descriptors. Opaque shadow passes read positions only (masked
+materials below). Draws take their
 material from the draw record (`SurfaceDrawCommand`, 32 bytes): its
 `materialIndex` is the byte offset / 16 of a material record, a 64-byte
 `MaterialHeader` (base color, opacity, emission, metallic, roughness) followed
@@ -107,6 +108,19 @@ its shader's pipeline once ready; until then, or if generation or compilation
 fails, the default shader draws the material's `SurfaceMaterial` constants
 (the record header). `WaitForMaterialShaders` blocks until queued compiles
 finish. The glTF loader converts its materials to `gltf_pbr` documents.
+
+Shadow maps honor opacity. A generated material is masked
+(`MaterialInstance::masked`, header flag `kMaterialFlagShadowMasked`) when an
+opacity input of its surface (`opacity`, `geometry_opacity`, glTF's
+`alpha_mode`, also through `mix`) is connected or not at its opaque default.
+Each shader compiles a second entry point, `fragmentShadow`
+(`gbuffer_material.slang`), paired with `shadowPass.slang`'s `vertexMasked`.
+Shadow passes draw a batch in one opaque draw unless a bin holds a masked
+record and its shadow pipeline is ready; then each bin draws separately, the
+masked ones with their shader's shadow pipeline, which evaluates opacity
+for flagged records and discards with the G-buffer's dither (PCF filters it).
+Other records in such a bin stay opaque. The default shader's shadows stay
+opaque.
 
 Other algorithms follow the original `examples/mesh/resources/shaders` sources:
 tangent-space normal reconstruction, metallic/roughness

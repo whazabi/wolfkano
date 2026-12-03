@@ -8,8 +8,11 @@
 //   WaitForMaterialShaders the generated shaders draw; the failed material
 //   stays gray.
 // - Stats: three pipelines for four MaterialX materials, one failure.
+// - Shadows: a masked material (opacity 0) casts none; an opaque one of the
+//   same shader still does.
 #include <MaterialXFormat/XmlIo.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <glm/gtc/matrix_transform.hpp>
 #include <iostream>
@@ -274,6 +277,89 @@ int main(int argc, char** argv) {
       if (stat("materialPipelines") != 1 || stat("materialGenerateFailures") != 0)
         Fail("the glTF material should compile one shader");
     }
+  }
+
+  // Shadows of masked materials (M6). A spot light above a white ground, and
+  // two occluders of one graph shape, so one shader and one bin: opacity 1 on
+  // the left, 0 on the right. The masked bin draws its shadows with the
+  // material's fragmentShadow, and the record flags keep the opaque occluder
+  // (and the ground) opaque in it. Seen from above, the cutout is invisible,
+  // and the ground below it must stay lit.
+  {
+    renderer = std::make_unique<Renderer>(info);
+    RenderScene shadows;
+    shadows.sceneVersion = shadows.meshVersion = shadows.materialVersion =
+        shadows.lightingVersion = 1;
+    auto quad = [&](const std::string& name, glm::vec2 low, glm::vec2 high, float z,
+                    const std::string& material) {
+      std::vector<Vertex> vertices;
+      for (const glm::vec2 corner :
+           std::array<glm::vec2, 4>{{{low.x, low.y}, {high.x, low.y}, {high.x, high.y},
+                                     {low.x, high.y}}}) {
+        Vertex vertex{};
+        vertex.position = glm::vec3(corner, z);
+        vertex.normal = glm::vec3(0, 0, 1);
+        vertex.texCoord = (corner - low) / (high - low);
+        vertices.push_back(vertex);
+      }
+      RenderMesh mesh;
+      mesh.geometry = MakeRenderGeometry(std::move(vertices), {0, 1, 2, 0, 2, 3});
+      mesh.revision = 1;
+      mesh.material = material;
+      shadows.meshes.emplace(name, std::move(mesh));
+    };
+    auto surface = [&](const std::string& name, const char* opacity) {
+      SurfaceMaterial material;
+      material.supported = true;
+      material.revision = 1;
+      material.mtlx = Source(MaterialDocument(std::string(R"(
+        <standard_surface name="S" type="surfaceshader">
+          <input name="base" type="float" value="1" />
+          <input name="specular" type="float" value="0" />
+          <input name="base_color" type="color3" value="1, 1, 1" />
+          <input name="opacity" type="color3" value=")") +
+                                              opacity + R"(" /></standard_surface>)"));
+      shadows.materials[name] = material;
+    };
+    surface("ground", "1, 1, 1");
+    surface("opaque", "1, 1, 1");
+    surface("cutout", "0, 0, 0");
+    quad("ground", {-1, -1}, {1, 1}, 0, "ground");
+    quad("opaque", {-.6f, -.3f}, {-.2f, .3f}, .5f, "opaque");
+    quad("cutout", {.2f, -.3f}, {.6f, .3f}, .5f, "cutout");
+    RenderLight spot;
+    spot.type = RenderLight::Spot;
+    spot.transform = glm::translate(glm::mat4(1), glm::vec3(0, 0, 2));
+    spot.color = glm::vec3(4);
+    spot.ambientColor = glm::vec3(0);
+    shadows.lights["spot"] = spot;
+    renderer->Sync(shadows, images);
+    renderer->WaitForMaterialShaders();
+    frame.visibleMeshes = {"ground", "opaque", "cutout"};
+    frame.enableShadows = true;
+    frame.enableCameraLight = false;
+    frame.lightDistanceScale = 1;  // Scene units are meters
+    frame.camera = {0, 0, 3};
+    frame.view = glm::lookAtRH(frame.camera, glm::vec3(0), glm::vec3(0, 1, 0));
+    render();
+    // Ground pixel at x (the camera sees [-1, 1] across kWidth), mid-height.
+    auto green = [&](float x) {
+      const int column = std::clamp(int((x + 1) / 2 * kWidth), 0, kWidth - 1);
+      const auto* p = static_cast<const unsigned char*>(pixels->map()) +
+                      ((kHeight / 2) * kWidth + column) * 4;
+      return int(p[1]);
+    };
+    // The occluders' shadows reach x = ±(0.27 .. 0.8) on the ground; the
+    // opaque occluder itself hides x up to -0.2.
+    const int lit = green(0), shadowed = green(-.75f), cutout = green(.75f),
+              below = green(.4f);
+    std::cout << "shadows: lit " << lit << ", under the opaque occluder " << shadowed
+              << ", under the cutout " << cutout << " and " << below << "\n";
+    if (stat("materialPipelines") != 1) Fail("the three surfaces should share one shader");
+    if (lit < 60 || shadowed > lit / 4)
+      Fail("the opaque occluder of a masked bin should cast its shadow");
+    if (cutout < lit * 6 / 10 || below < lit * 6 / 10)
+      Fail("a cutout (opacity 0) should cast no shadow");
   }
 
   std::cout << "material shaders: " << stat("materialShaderCompileMs") << " ms Slang, "

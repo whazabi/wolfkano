@@ -28,7 +28,7 @@ Branch: `materialX`. Updated 2026-12-03.
 | M3 – Code-generation library | Done on Linux: `genwolfi` (a GenSlang subclass) generates a pattern-graph module per graph shape with every value in the material record; the 10 MaterialX examples and Wolfi's fixtures compile as G-buffer modules; key stability, parameter values, texture bindings and a GPU layout round trip tested. All 21 tests pass |
 | M4 – Runtime integration | Done on Linux: scene materials carry MaterialX documents; the renderer generates them in Sync, compiles shaders on worker threads, and draws each bin with its own pipeline once ready (the default shader draws the header constants until then); glTF materials become `gltf_pbr` documents. All 22 tests pass |
 | M5 – Hydra | Done on Linux: hdWolfi asks for `mtlx` networks, converts them (and UsdPreviewSurface networks) with hdMtlx, and the engine draws them with generated shaders; renders stay unconverged while shaders compile. All 23 tests pass, and in a rebuilt MaterialX-enabled usdview (`tools/build-usdview-host.sh`) so do `UsdviewSurfaceTest` and `UsdviewBistroMaterialTest`; Bistro's 132 materials generate into 2 shaders, without hdMtlx warnings |
-| M6 – Extras | Not started |
+| M6 – Extras | In progress: masked shadows done |
 
 ### M0 log
 - **Verified:** MaterialX 1.39.5 contains `source/MaterialXGenSlang`, and `MATERIALX_BUILD_GEN_SLANG` defaults to ON. The genslang target is defined in `libraries/targets/genslangl.mtlx` (that is the real file name) as `<targetdef name="genslang" inherit="genglsl"/>`. Most genslang implementations reuse the genglsl sources (`file="../genglsl/..."`). The vcpkg port's SHA512 matches the upstream v1.39.5 tarball.
@@ -237,6 +237,16 @@ Branch: `materialX`. Updated 2026-12-03.
   Bistro then prints none. The normalizer's loose matching from M5 remains as a fallback for documents from other sources.
 - **Pre-existing, not fixed:** when a `testusdview` script fails, the process segfaults at exit. Python finalization destroys the renderer after Qt closed the X display, and `HdWolfiGLContext::WithCurrent` (`GLContext.cpp:96`, unchanged on this branch) calls GLX on it. Storm exits cleanly in the same case. Passing runs exit normally.
 - **M5 open items:** the Windows check (M0). Installing the rebuilt host into `/opt` is the user's step (root).
+
+### M6 log
+- **Opacity in shadow maps, done and tested** (`EngineMaterialXTest`, also clean with `--validate`; `SlangShaderInterfaceTest`):
+  - `MaterialInstance::masked`: the surface's `opacity` or `geometry_opacity` is connected or below 1, or glTF's `alpha_mode` is connected or not 0; `mix` surfaces check both layers. It sets the header flag `kMaterialFlagShadowMasked`, and batches record per bin whether any record has it (`binMasked`).
+  - Each material shader compiles `fragmentWithPicking` and the new `fragmentShadow` from one module load (`ShaderCompiler::compile` with several entry points). `MaterialShaderCache` keeps both pipelines (`FindShadow`). The shadow pipeline pairs `shadowPass.slang`'s new `vertexMasked`, which outputs `FragmentInput`, with `layoutFrom` the shadow pipeline.
+  - `fragmentShadow` returns early for records without the flag, so opaque materials sharing the shader stay opaque; flagged records evaluate the material and discard with the G-buffer's dither (`wolfiDitherDiscards`), which PCF filters into partial shadow.
+  - Shadow draws: one draw per batch as before, unless a bin is masked and its shadow pipeline is ready; then one draw per bin. The shadow push constants gain the range's first command slot (`ShadowDraw.first`, 80 bytes with Slang's padding), so `vertexMain` indexes draws like the G-buffer pass.
+  - Set 0 binding 0 (the camera) is now visible to fragment stages, since material fragment stages read `MVP.view` for the view position.
+  - Test: a spot light over a white ground with two occluders of one shader, opacity 1 and 0. The opaque one shadows (0), the cutout does not (66 and 76 against 81 lit). With masked shadows disabled the test fails (0 under the cutout).
+  - The default shader's shadows stay opaque.
 
 ## Architecture in one paragraph
 

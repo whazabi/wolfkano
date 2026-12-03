@@ -50,6 +50,11 @@ struct MaterialInstance {
   std::vector<TextureBinding> textures;
   std::vector<PrimvarBinding> primvars;
   std::vector<std::string> warnings;
+  // The surface may be partly transparent: an opacity input (opacity,
+  // geometry_opacity, glTF's alpha_mode) of it or of a mixed surface is
+  // connected or not at its opaque default. Shadow maps evaluate the
+  // opacity of masked materials and draw the others opaque.
+  bool masked = false;
 };
 
 // Primvar names read from the vertex slots: common UV set and color names.

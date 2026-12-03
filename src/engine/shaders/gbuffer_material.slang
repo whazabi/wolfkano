@@ -61,6 +61,14 @@ WolfiVertexData wolfiVertexData(FragmentInput input, float3 n) {
   return v;
 }
 
+// Partial opacity is a screen-space dither that TAA resolves (in shadow maps,
+// PCF filtering): fragments with opacity at or below the noise are dropped.
+bool wolfiDitherDiscards(float opacity, float2 fragCoord) {
+  if (opacity >= 1.0) return false;
+  const float noise = frac(52.9829189 * frac(dot(fragCoord, float2(0.06711056, 0.00583715))));
+  return opacity <= noise;
+}
+
 FragmentOutput shadeGBuffer(FragmentInput input) {
   // Differentiate the interpolant while all fragment invocations agree on
   // control flow. The plane is independent of normal maps and smooth shading.
@@ -79,12 +87,7 @@ FragmentOutput shadeGBuffer(FragmentInput input) {
   s.coatNormal = wolfiNormalize(s.coatNormal, s.shadingNormal);
   s.geometricNormal = geometricNormal;
 
-  // Partial opacity: a screen-space dither that TAA resolves.
-  if (s.opacity < 1.0) {
-    const float noise =
-        frac(52.9829189 * frac(dot(input.fragCoord.xy, float2(0.06711056, 0.00583715))));
-    if (s.opacity <= noise) discard;
-  }
+  if (wolfiDitherDiscards(s.opacity, input.fragCoord.xy)) discard;
 
   const GBufferTargets packed = packGBuffer(s);
   FragmentOutput output;
@@ -112,6 +115,21 @@ FragmentOutput shadeGBuffer(FragmentInput input) {
 [shader("fragment")]
 FragmentOutput fragmentMain(FragmentInput input) {
   return shadeGBuffer(input);
+}
+
+// Shadow maps of masked materials (shadowPass.slang's vertexMasked): only the
+// opacity matters, and only records flagged MATERIAL_FLAG_SHADOW_MASKED
+// evaluate it; the others in the bin stay opaque.
+[shader("fragment")]
+void fragmentShadow(FragmentInput input) {
+  if (input.materialId == -1) return;
+  const MaterialHeader header = LoadMaterialHeader(input.materialId);
+  if ((header.flags & MATERIAL_FLAG_SHADOW_MASKED) == 0u) return;
+  wolfiLoadParams(header);
+  const float3 n = wolfiNormalize(input.normal, float3(0.0, 0.0, 1.0));
+  wolfiSetVertexData(wolfiVertexData(input, n));
+  const GBufferSurface s = wolfiEvaluate();
+  if (wolfiDitherDiscards(s.opacity, input.fragCoord.xy)) discard;
 }
 
 [[vk::binding(1, 3)]] StructuredBuffer<int2> pickingIds;

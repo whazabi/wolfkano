@@ -74,6 +74,7 @@ struct IndirectDrawDataAndMeshData {
 // the material shader's parameter block starts at paramOffset.
 // flags: kMaterialFlag* in MeshData.h.
 static const uint MATERIAL_FLAG_GENERATED_PARAMS = 1u << 0;
+static const uint MATERIAL_FLAG_SHADOW_MASKED = 1u << 1;
 struct MaterialHeader {
   float4 baseColor;  // rgb; a: opacity
   float4 emission;   // rgb; a: metallic

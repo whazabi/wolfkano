@@ -85,6 +85,9 @@ inline constexpr uint32_t kMaterialRecordAlignment = 16;
 // MaterialHeader::flags. GeneratedParams: the parameter block belongs to a
 // generated shader, so the default shader draws the header constants only.
 inline constexpr uint32_t kMaterialFlagGeneratedParams = 1u << 0;
+// ShadowMasked: the material may be partly transparent (MaterialInstance::
+// masked), so shadow maps evaluate its opacity instead of drawing it opaque.
+inline constexpr uint32_t kMaterialFlagShadowMasked = 1u << 1;
 struct MaterialHeader {
   glm::vec4 baseColor{1};  // rgb; a: opacity
   glm::vec4 emission{0};   // rgb; a: metallic

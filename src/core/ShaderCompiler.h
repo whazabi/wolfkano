@@ -39,6 +39,11 @@ class ShaderCompiler final {
   // only labels diagnostics and the virtual file path.
   std::vector<uint32_t> compile(const std::string& moduleName, const std::string& source,
                                 const std::string& entryPoint);
+  // Several entry points of one module, parsed and checked once; the SPIR-V
+  // of each, in entryPoints order.
+  std::vector<std::vector<uint32_t>> compile(const std::string& moduleName,
+                                             const std::string& source,
+                                             const std::vector<std::string>& entryPoints);
 
  private:
   Slang::ComPtr<slang::IGlobalSession> _global;
