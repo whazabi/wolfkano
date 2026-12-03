@@ -1,8 +1,10 @@
 #include "CullingComputePass.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 
 namespace whzengine {
@@ -30,8 +32,9 @@ void CullingComputePass::init(whzcore::Context* context, Camera* camera,
       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
           VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
       VMA_MEMORY_USAGE_GPU_ONLY, "outputIndirectDrawBuffer");
+  // One bin: its count, then its first slot (record()).
   _outputIndirectDrawCountBuffer = _context->createBuffer(
-      sizeof(uint32_t),
+      2 * sizeof(uint32_t),
       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
           VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
       VMA_MEMORY_USAGE_GPU_ONLY, "outputIndirectDrawCountBuffer");
@@ -84,8 +87,9 @@ void CullingComputePass::cull(VkCommandBuffer cmd, int frameId) {
                                           VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
                                       writes, 0, 1, &reuse, 0, nullptr, 0, nullptr);
 
-  record(cmd, _windowSets[frameId], *_outputIndirectDrawCountBuffer,
-         static_cast<uint32_t>(_meshesBBoxData.size()));
+  const auto count = static_cast<uint32_t>(_meshesBBoxData.size());
+  const std::array<uint32_t, 2> oneBin{0, count};
+  record(cmd, _windowSets[frameId], *_outputIndirectDrawCountBuffer, count, oneBin);
 }
 
 void CullingComputePass::initPipeline(whzcore::Context& context,
@@ -104,18 +108,26 @@ void CullingComputePass::initPipeline(whzcore::Context& context,
           {CAMERA_FRUSTUM_SET, {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, compute}}},
       },
       .computeShader = shader,
-      .pushConstants = {{compute, 0, sizeof(uint32_t)}},
+      .pushConstants = {{compute, 0, 2 * sizeof(uint32_t)}},
       .descriptorSetMode = whzcore::Pipeline::DescriptorSetMode::Recyclable,
   });
 }
 
 void CullingComputePass::record(VkCommandBuffer cmd, const DescriptorSets& sets,
                                 const whzcore::Buffer& drawCount,
-                                uint32_t candidateCount) {
+                                uint32_t candidateCount,
+                                std::span<const uint32_t> binFirst) {
   const auto& vk = _context->vk();
   constexpr auto compute = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
   constexpr auto transfer = VK_PIPELINE_STAGE_TRANSFER_BIT;
-  vk.vkCmdFillBuffer(cmd, drawCount.vkBuffer(), 0, sizeof(uint32_t), 0);
+  if (binFirst.size() < 2)
+    throw std::invalid_argument("Culling needs at least one bin");
+  const auto bins = static_cast<uint32_t>(binFirst.size() - 1);
+  // Zero counts, then each bin's first slot.
+  std::vector<uint32_t> counters(2 * bins, 0);
+  std::copy(binFirst.begin(), binFirst.end() - 1, counters.begin() + bins);
+  vk.vkCmdUpdateBuffer(cmd, drawCount.vkBuffer(), 0, counters.size() * sizeof(uint32_t),
+                       counters.data());
 
   if (candidateCount) {
     VkMemoryBarrier reset{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -125,8 +137,9 @@ void CullingComputePass::record(VkCommandBuffer cmd, const DescriptorSets& sets,
 
     _pipeline->bind(cmd);
     _pipeline->bindDescriptorSets(cmd, sets);
-    _pipeline->updatePushConstants(cmd, VK_SHADER_STAGE_COMPUTE_BIT,
-                                   sizeof(candidateCount), &candidateCount);
+    const std::array<uint32_t, 2> constants{candidateCount, bins};
+    _pipeline->updatePushConstants(cmd, VK_SHADER_STAGE_COMPUTE_BIT, sizeof(constants),
+                                   constants.data());
     vk.vkCmdDispatch(cmd, (candidateCount - 1) / 256 + 1, 1, 1);
   }
 

@@ -34,8 +34,10 @@ void DeferredShading::initPipeline(whzcore::Context& context,
       },
       .vertexShader = vertexShader,
       .fragmentShader = fragmentShader,
+      // Shadows: the light's view-projection. G-buffer: the bin's first
+      // command slot (GBufferDraw in gbuffer.slang).
       .pushConstants = shadow ? std::vector<VkPushConstantRange>{{vertex, 0, sizeof(glm::mat4)}}
-                              : std::vector<VkPushConstantRange>{},
+                              : std::vector<VkPushConstantRange>{{vertex, 0, sizeof(uint32_t)}},
       .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR},
       .colorTextureFormats = shadow ? std::vector<VkFormat>{} : formats,
       .depthTextureFormat = depth,

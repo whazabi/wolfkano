@@ -231,8 +231,9 @@ representable inputs to the reference mesh shaders:
   textures use authored or generated tangents. UV seams and tangent handedness
   seams keep separate vertices; other shared corners are welded.
 - Hio texture loading through the host's installed image plugins. Integer images
-  upload as RGBA8; floating-point images retain floating-point storage. Textures
-  and samplers are cached by asset path/color-space/wrap configuration.
+  upload as RGBA8; floating-point images retain floating-point storage, both with
+  a full mip chain. Textures are cached by asset path and color space; wrap
+  modes select one of the renderer's 32 shared samplers.
 - Up to 16 visible scene lights with color, intensity, exposure, transform,
   color temperature and independent shadows. Sphere, rect and disk lights use
   point-light shading unless they have a shaping cone; rect and disk lights emit

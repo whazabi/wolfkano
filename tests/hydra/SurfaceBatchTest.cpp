@@ -1,4 +1,5 @@
 #include <cmath>
+#include <cstring>
 #include <glm/gtc/matrix_transform.hpp>
 #include <numeric>
 #include <random>
@@ -23,6 +24,21 @@ glm::vec4 Normal(const Geometry& g, size_t v) {
 }
 glm::vec4 Tangent(const Geometry& g, size_t v) {
   return UnpackTangent(g.attributes.at(v).tangent);
+}
+// The header at materialIndex * 16 and the default parameter block it points to.
+std::pair<MaterialHeader, DefaultMaterialParams> ReadRecord(
+    const std::vector<std::byte>& records, int32_t materialIndex) {
+  MaterialHeader header;
+  DefaultMaterialParams params;
+  Check(materialIndex >= 0 &&
+            size_t(materialIndex) * 16 + sizeof(header) <= records.size(),
+        "material index outside the records");
+  std::memcpy(&header, records.data() + materialIndex * 16, sizeof(header));
+  Check(header.paramOffset % kMaterialRecordAlignment == 0 &&
+            header.paramOffset + sizeof(params) <= records.size(),
+        "parameter block outside the records");
+  std::memcpy(&params, records.data() + header.paramOffset, sizeof(params));
+  return {header, params};
 }
 
 void CheckPacking() {
@@ -214,7 +230,17 @@ void CheckBatching(size_t concurrency) {
   sources[0].indices = indices;
   sources[0].parts = bigParts;
   sources[0].ids = {17, 3};
-  sources[0].baseColor = {.25f, .5f, .75f};
+  const auto view1 = (VkImageView)(uintptr_t)1;
+  const auto view2 = (VkImageView)(uintptr_t)2;
+  // Wrap modes become sampler-table indices in the parameter block.
+  const auto material0 = DefaultMaterialRecord({.25f, .5f, .75f}, .3f, .6f,
+                                               {view1, view1, {}, {}}, {1, 2, 3, 4});
+  // displayColor of a mesh without material.
+  const auto material1 = DefaultMaterialRecord({.2f, .65f, .9f}, 0, .5f);
+  const auto material2 = DefaultMaterialRecord(
+      glm::vec3(1), 0, .5f, std::array<VkImageView, 4>{nullptr, nullptr, view2, nullptr});
+  const std::array materials{&material0, &material1, &material2};
+  sources[0].material = &material0;
   for (size_t s = 1; s < 3; ++s) {
     sources[s].positions = std::span(positions).subspan(5, small);
     sources[s].attributes = std::span(attributes).subspan(5, small);
@@ -222,12 +248,9 @@ void CheckBatching(size_t concurrency) {
     sources[s].parts = smallParts;
   }
   sources[1].ids = {22, -1};
-  sources[1].baseColor = {.2f, .65f, .9f};  // displayColor of a mesh without material
+  sources[1].material = &material1;
   sources[2].ids = {31, 8};
-  const auto view1 = (VkImageView)(uintptr_t)1;
-  const auto view2 = (VkImageView)(uintptr_t)2;
-  sources[0].views = {view1, view1, {}, {}};
-  sources[2].views[2] = view2;
+  sources[2].material = &material2;
   // Vertex limit: one big part per batch; the small part fits beside the second.
   const BatchLimits limits{big + small, 1 << 20, 4, 1};
   size_t batch = 0;
@@ -237,14 +260,17 @@ void CheckBatching(size_t concurrency) {
                               : batch == 1 ? Expected{{0, 1}, {1, 0}}
                                            : Expected{{2, 0}};
     Check(plan.ranges.size() == expected.size(), "incorrect vertex or texture split");
-    // One material record per draw, including draws without a material.
-    Check(plan.textures.size() == 1 && plan.materials.size() == expected.size(),
+    // One default record (64-byte header, 32-byte parameters) per group.
+    Check(plan.textures.size() == 1 && plan.materials.size() == expected.size() * 96,
           "incorrect material table");
-    const auto& m = plan.materials[0];
-    Check(m.baseColorTextureId == (batch == 2 ? -1 : 0) &&
-              m.metallicRoughnessTextureId == m.baseColorTextureId &&
-              m.normalTextureId == (batch == 2 ? 0 : -1) && m.emissiveTextureId == -1,
+    Check(plan.binKeys == std::vector<uint64_t>{0} &&
+              plan.binFirst == std::vector<uint32_t>{0, uint32_t(expected.size())},
+          "default materials must share one bin");
+    const auto [h0, p0] = ReadRecord(plan.materials, 0);
+    Check(p0.textures == (batch == 2 ? glm::ivec4(-1, -1, 0, -1) : glm::ivec4(0, 0, -1, -1)),
           "incorrect texture indices");
+    if (batch == 0)
+      Check(p0.samplers == glm::uvec4(1, 2, 3, 4), "sampler indices lost");
     const size_t alignment = 256;
     const auto data = FillSurfaceBatch(sources, plan, workers, alignment);
     Check(data.layout.attributesOffset % alignment == 0 &&
@@ -259,15 +285,15 @@ void CheckBatching(size_t concurrency) {
       const auto& range = plan.ranges[i];
       const GeometryPart& source = sources[group].parts[part];
       const auto& draw = plan.commands.at(i);
-      const int material = int(i);
-      const auto& record = plan.materials.at(i);
-      Check(record.baseColor == glm::vec4(sources[group].baseColor, 1) &&
-                record.metallicFactor == sources[group].metallic &&
-                record.roughnessFactor == sources[group].roughness,
+      const int material = int(i) * 96 / 16;
+      const auto [record, params] = ReadRecord(plan.materials, material);
+      const auto& expect = materials[group]->header;
+      Check(record.baseColor == expect.baseColor && record.emission == expect.emission &&
+                record.roughness == expect.roughness &&
+                record.paramOffset == uint32_t(material * 16 + 64),
             "material record lost the base color or factors");
       if (group == 1)
-        Check(record.baseColorTextureId == -1 && record.normalTextureId == -1,
-              "a draw without material got textures");
+        Check(params.textures == glm::ivec4(-1), "a draw without material got textures");
       Check(range.group == group && range.part == part &&
                 range.vertexDestination == vertexBase && range.indexDestination == indexBase,
             "incorrect range");
@@ -313,6 +339,89 @@ void CheckBatching(size_t concurrency) {
                      });
   Check(indexSplits == 3, "incorrect index limit split");
 }
+
+// Draws are sorted into one bin per shader key; a group's parts share one
+// record; textures are patched at the offsets the material names.
+void CheckBins() {
+  std::vector<glm::vec3> positions(12, glm::vec3(0));
+  std::vector<SurfaceAttributes> attributes(12);
+  const std::array<uint32_t, 6> indices{0, 1, 2, 0, 1, 2};
+  const std::array<GeometryPart, 2> twoParts{{{0, 3, 0, 3}, {3, 3, 0, 3}}};
+  const std::array<GeometryPart, 1> onePart{{{0, 3, 0, 3}}};
+  const auto view = (VkImageView)(uintptr_t)7;
+
+  MaterialRecord custom;  // A generated shader's record: 48 bytes of parameters.
+  custom.shaderKey = 0xabcdef0123ull;
+  custom.header.baseColor = glm::vec4(.1f, .2f, .3f, 1);
+  custom.params.resize(40);
+  for (size_t b = 0; b < custom.params.size(); ++b) custom.params[b] = std::byte(b);
+  custom.textures = {{view, 20}, {{}, 36}};
+  const auto plain = DefaultMaterialRecord(glm::vec3(.5f), 0, .5f, {view, {}, {}, {}});
+
+  std::array<BatchSource, 4> sources;
+  for (size_t s = 0; s < sources.size(); ++s) {
+    sources[s].positions = positions;
+    sources[s].attributes = attributes;
+    sources[s].indices = indices;
+    sources[s].parts = s == 1 ? std::span<const GeometryPart>(twoParts) : onePart;
+    sources[s].ids = {int(s), 0};
+  }
+  sources[0].material = &plain;
+  sources[1].material = &custom;  // Two parts, one record.
+  sources[2].material = nullptr;  // Default constants, default bin.
+  sources[3].material = &custom;
+
+  size_t batches = 0;
+  PlanSurfaceBatches(sources, {1 << 10, 1 << 10, 16, 4}, [&](const SurfaceBatchPlan& plan) {
+    ++batches;
+    Check(plan.binKeys == std::vector<uint64_t>{0, custom.shaderKey} &&
+              plan.binFirst == std::vector<uint32_t>{0, 2, 5},
+          "incorrect bins");
+    // meshIndex order is plan order: 0, 1a, 1b, 2, 3.
+    const std::vector<uint32_t> meshes{0, 3, 1, 2, 4};
+    for (size_t i = 0; i < plan.commands.size(); ++i) {
+      const auto& c = plan.commands[i];
+      Check(c.meshIndex == meshes[i] && c.bin == (i < 2 ? 0u : 1u),
+            "commands not sorted by bin with their mesh indices");
+      Check(plan.ids.at(c.meshIndex) == sources[plan.groups.at(c.meshIndex)].ids,
+            "picking IDs do not follow meshIndex");
+    }
+    // Records: plain (96 B), custom (64 + 48 B), default (96 B); group 3 reuses
+    // nothing across groups, so it gets its own custom record.
+    Check(plan.materials.size() == 96 + 112 + 96 + 112, "incorrect record sizes");
+    const auto& c1a = plan.commands[2];
+    const auto& c1b = plan.commands[3];
+    Check(c1a.materialIndex == c1b.materialIndex && c1a.materialIndex == 96 / 16,
+          "a group's parts do not share one record");
+    MaterialHeader header;
+    std::memcpy(&header, plan.materials.data() + c1a.materialIndex * 16, sizeof(header));
+    Check(header.baseColor == custom.header.baseColor &&
+              header.shaderKey == uint32_t(custom.shaderKey) &&
+              header.paramOffset == 96 + 64,
+          "incorrect custom header");
+    const std::byte* block = plan.materials.data() + header.paramOffset;
+    int32_t texture = 0, missing = 0;
+    std::memcpy(&texture, block + 20, 4);
+    std::memcpy(&missing, block + 36, 4);
+    Check(texture == 0 && missing == -1, "texture indices not patched");
+    Check(block[0] == std::byte(0) && block[19] == std::byte(19) && block[35] == std::byte(35) &&
+              block[40] == std::byte(0) && block[47] == std::byte(0),
+          "parameters not copied or padded");
+    // Both materials use the same view: one batch texture.
+    Check(plan.textures.size() == 1, "shared view not deduplicated");
+  });
+  Check(batches == 1, "bins split the batch");
+
+  // A material byte limit flushes before a record would not fit.
+  size_t limited = 0;
+  BatchLimits limits{1 << 10, 1 << 10, 16, 4};
+  limits.materialBytes = 96 + 112;
+  PlanSurfaceBatches(sources, limits, [&](const SurfaceBatchPlan& plan) {
+    Check(plan.materials.size() <= limits.materialBytes, "material byte limit exceeded");
+    ++limited;
+  });
+  Check(limited == 2, "incorrect material byte split");
+}
 }  // namespace
 
 int main() {
@@ -322,4 +431,5 @@ int main() {
   CheckParts();
   CheckImportedGeometry();
   for (size_t workers : {1, 4, 8}) CheckBatching(workers);
+  CheckBins();
 }

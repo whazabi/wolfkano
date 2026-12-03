@@ -56,6 +56,9 @@ uint PackTangent(float4 tangent) {
   return bits.x | (bits.y << 15) | (tangent.w < 0.0 ? 1u << 30 : 0u);
 }
 
+// SurfaceDrawCommand in MeshData.h. Commands are sorted by bin (one bin per
+// G-buffer shader); meshId indexes the per-draw arrays and materialIndex is
+// the material record's byte offset / 16 (-1: none).
 struct IndirectDrawDataAndMeshData {
   uint indexCount;
   uint instanceCount;
@@ -64,21 +67,27 @@ struct IndirectDrawDataAndMeshData {
   uint firstInstance;
   uint meshId;
   int materialIndex;
+  uint bin;
 };
 
-struct MaterialData {
-  int basecolorIndex;
-  int basecolorSamplerIndex;
-  int metallicRoughnessIndex;
-  int metallicRoughnessSamplerIndex;
-  int normalIndex;
-  int normalSamplerIndex;
-  int emissiveIndex;
-  int emissiveSamplerIndex;
-  float metallicFactor;
-  float roughnessFactor;
-  float2 padding;
-  float4 basecolor;
+// The first 64 bytes of every material record (MaterialHeader in MeshData.h);
+// the material shader's parameter block starts at paramOffset.
+struct MaterialHeader {
+  float4 baseColor;  // rgb; a: opacity
+  float4 emission;   // rgb; a: metallic
+  float roughness;
+  uint flags;
+  uint shaderKey;
+  uint paramOffset;
+  uint4 reserved;
+};
+
+// Parameter block of the default G-buffer shader (DefaultMaterialParams):
+// batch-local texture indices (-1: none) and sampler-table indices, in the
+// order base color, metallic-roughness, normal, emissive.
+struct DefaultMaterialParams {
+  int4 textures;
+  uint4 samplers;
 };
 
 struct TransformsData {
@@ -170,9 +179,13 @@ DrawTransform LoadDrawTransform(uint meshId) {
   return drawTransforms[meshId];
 }
 
-MaterialData LoadMaterialData(int materialIndex) {
-  return bindlessBuffers[MATERIAL_DATA_INDEX].Load<MaterialData>(materialIndex *
-                                                                 sizeof(MaterialData));
+MaterialHeader LoadMaterialHeader(int materialIndex) {
+  return bindlessBuffers[MATERIAL_DATA_INDEX].Load<MaterialHeader>(uint(materialIndex) *
+                                                                   16);
+}
+
+DefaultMaterialParams LoadDefaultMaterialParams(uint paramOffset) {
+  return bindlessBuffers[MATERIAL_DATA_INDEX].Load<DefaultMaterialParams>(paramOffset);
 }
 
 #endif  // MESH_TYPES_ONLY

@@ -38,7 +38,9 @@ stage_example_shaders(MeshIndirect
     "${example_shader_dir}/indirect.slang" "${example_shader_dir}/common.slang")
 stage_example_shaders(MeshGPUCull
     "${example_shader_dir}/indirect.slang" "${example_shader_dir}/common.slang"
-    "${engine_shader_dir}/culling.slang")
+    # The examples keep 28-byte draw records and one bin; the engine's
+    # culling.slang reads 32-byte SurfaceDrawCommands.
+    "${example_shader_dir}/culling.slang")
 
 set(deferred_shader_dir "$<TARGET_FILE_DIR:Deferred>/resources/engine-shaders")
 add_custom_target(DeferredShaderResources

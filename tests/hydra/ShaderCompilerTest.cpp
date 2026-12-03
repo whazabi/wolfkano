@@ -27,8 +27,8 @@ const char* kSource = R"(
 #include "common.slang"
 [shader("fragment")]
 float4 fragmentMain(nointerpolation int materialIndex : MATERIAL) : SV_Target {
-  MaterialData m = LoadMaterialData(materialIndex);
-  return m.basecolor * MATERIAL_SCALE;
+  MaterialHeader m = LoadMaterialHeader(materialIndex);
+  return m.baseColor * MATERIAL_SCALE;
 }
 )";
 

@@ -23,7 +23,7 @@ Branch: `materialX`. Updated 2026-12-03.
 | Milestone | Status |
 |---|---|
 | M0 – Toolchain | Done on Linux (Windows not checked). All 19 tests pass |
-| M1 – Engine infrastructure | In progress: source compilation, `layoutFrom`, pipeline cache, sampler table, mips and the `file\|format` texture key done and tested; material records and bins open |
+| M1 – Engine infrastructure | Done on Linux: source compilation, `layoutFrom`, pipeline cache, sampler table, mips, `file\|format` texture key, `MaterialHeader` records and binned draws/culling, all tested. Prefetch over material textures moves to M4/M5 |
 | M2 – G-buffer repack and BSDF | Not started |
 | M3 – Code-generation library | Not started |
 | M4 – Runtime integration | Not started |
@@ -92,8 +92,16 @@ Branch: `materialX`. Updated 2026-12-03.
   - Uploads generate a full mip chain by blits (`Texture::generateMips`) when the format supports blit src/dst and linear filtering, otherwise one level. `ImageBarrier` now covers all mip levels. Stat `textureMipLevels`.
   - The texture cache key is `file|srgb` or `file|linear` (plus slot and fallback for constant images); wrap modes no longer cause a reload.
   - Tests: a wrap-only change does not reload, and a 16×8 upload has 5 levels.
-- **Related:** every draw now has a material record with a constant base color (see the M0 log). M1's `MaterialHeader` builds on this.
-- **Next:** `MaterialHeader` + variable-size records (with per-texture sampler indices), the 32-byte command with bins and binned culling, and `BatchSource` with a texture span.
+- **Material records and bins, done and tested** (`SurfaceBatchTest`, `EngineCullingTest`, `EngineShaderReferenceTest`, `SlangShaderInterfaceTest`, `EngineRendererTest` also under `--validate`; golden images unchanged):
+  - `MeshData.h`/`common.slang`: `MaterialHeader` (64 B: baseColor+opacity, emission+metallic, roughness, flags, shaderKey low bits, paramOffset, 16 B reserved) and `DefaultMaterialParams` (4 texture indices, 4 sampler-table indices). `materialIndex = recordOffset / 16`.
+  - New 32-byte `SurfaceDrawCommand` (`meshIndex`, `materialIndex`, `bin`). Deviation: the old 28-byte `IndirectDrawAndMeshData` and `Material` stay for the mesh examples, and MeshGPUCull now stages the examples' own copy of the old `culling.slang`.
+  - `SurfaceBatch.h`: `MaterialRecord` {header, 64-bit `shaderKey`, params bytes, textures as (view, byte offset)}; `BatchSource::material` points to one (null: default constants). The planner writes one record per group per batch (a group's parts share it), patches batch-local texture indices at the given offsets (-1 for a null view), dedups views across materials, respects a new `BatchLimits::materialBytes`, and stable-sorts commands by bin at flush (`binKeys`, `binFirst`). `meshIndex` keeps plan order, so ids, transforms and bounds stay indexed by it.
+  - Deviation from "a span of textures and a `MaterialInstance*`": `MaterialRecord` is the engine-side form; M3's `MaterialInstance` will produce one. `DefaultMaterialRecord()` builds the current UsdPreviewSurface/glTF subset; the renderer keeps one per `Group`.
+  - Culling: `isVisible(draw.meshId)`; `record(..., binFirst)` writes per-bin counts and first slots with `vkCmdUpdateBuffer` (count buffer = 2 × bins uints) and pushes `{count, binCount}`.
+  - Drawing: per bin, `vkCmdDrawIndexedIndirect[Count]` over the bin's range (count at `bin * 4`). The draw index restarts per call, so `gbuffer.slang` gets a 4-byte vertex push constant `GBufferDraw.first` (the G-buffer layout now has a push-constant range; M4 pipelines share it via `layoutFrom`). Shadows still draw every bin in one call.
+  - Behavior change: textures now use their wrap modes (sampler index from `wrapS`/`wrapT`), and texture/sampler indexing uses `NonUniformResourceIndex`. Emission without a texture comes from the header (zero today).
+  - Bug found and fixed: commit 4aef84e dropped the descriptors' reference to the sampler, so a command buffer recorded by a renderer destroyed before submit referenced destroyed samplers (validation error only with `WhazabiEngineRendererTest --validate`). `BindlessDescriptors` now holds the sampler table.
+- **Left for later milestones:** Prefetch still walks `SurfaceMaterial` slots (M4/M5 switch it to the material instance's textures); every material uses bin 0 until M4 compiles material shaders.
 
 ## Architecture in one paragraph
 

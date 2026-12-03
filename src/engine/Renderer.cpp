@@ -91,6 +91,12 @@ SurfaceMaterial ReferenceMaterial(SurfaceMaterial m) {
     for (auto& t : m.textures) t = {};
   return m;
 }
+SamplerAddress AddressMode(const std::string& wrap) {
+  return wrap == "clamp"    ? SamplerAddress::Clamp
+         : wrap == "mirror" ? SamplerAddress::Mirror
+         : wrap == "black"  ? SamplerAddress::Border
+                            : SamplerAddress::Repeat;
+}
 // Images are cached by file and upload format; address modes and filtering
 // come from the shared sampler table (SamplerTable.h), not from the image.
 std::string Key(const TextureBinding& t, int slot) {
@@ -111,9 +117,11 @@ struct Group {
   uint64_t materialRevision = 0;
   bool materialSupported = false;
   std::shared_ptr<Geometry> geometry;
-  glm::vec3 baseColor{1};
-  float metallic = 0, roughness = .5f;
   std::array<Image, 6> textures;
+  // The batched material: the default shader's record over textures 0, 1, 3
+  // and 4, and the images of record.textures in order.
+  detail::MaterialRecord record;
+  std::vector<Image> recordImages;
   glm::mat4 transform{1};
   bool selected = false, visible = true;
   int primId = 0, instanceId = -1;
@@ -296,7 +304,11 @@ struct BindlessBatch {
   std::array<std::shared_ptr<whzcore::Buffer>, 4> buffers;
   std::shared_ptr<whzcore::Buffer> pickingIds;
   std::vector<Image> textures;
-  std::vector<IndirectDrawAndMeshData> commands;
+  // Sorted by bin; bin b holds commands [binFirst[b], binFirst[b + 1]) and
+  // draws with the pipeline for binKeys[b]. groups is indexed by meshIndex.
+  std::vector<SurfaceDrawCommand> commands;
+  std::vector<uint64_t> binKeys;
+  std::vector<uint32_t> binFirst;
   std::vector<size_t> groups;
   // Where each group part's vertices and indices live, for in-place patches.
   std::vector<detail::SurfaceBatchPlan::Range> ranges;
@@ -319,8 +331,10 @@ struct BindlessDescriptors {
 
   std::shared_ptr<whzcore::Pipeline> pass, cullingPass;
   std::shared_ptr<const BindlessBatches> batches;
-  // Set 2: the sampler table, shared by every batch.
+  // Set 2: the sampler table, shared by every batch. The samplers are held
+  // so pending command buffers outlive the renderer (frame lifetime tokens).
   VkDescriptorSet samplers = VK_NULL_HANDLE;
+  std::vector<std::shared_ptr<whzcore::Sampler>> samplerTable;
   std::vector<Batch> draws;
   VkDescriptorSet viewTransforms = VK_NULL_HANDLE;
   VkDescriptorSet cullingFrustum = VK_NULL_HANDLE;
@@ -649,9 +663,10 @@ struct Renderer::Impl {
       const Group &a = *groups[i], &b = *next[i];
       if (a.object != b.object || a.material != b.material ||
           a.materialRevision != b.materialRevision ||
-          a.materialSupported != b.materialSupported || a.baseColor != b.baseColor ||
-          a.metallic != b.metallic ||
-          a.roughness != b.roughness || a.primId != b.primId ||
+          a.materialSupported != b.materialSupported ||
+          std::memcmp(&a.record.header, &b.record.header, sizeof(MaterialHeader)) ||
+          a.record.shaderKey != b.record.shaderKey || a.record.params != b.record.params ||
+          a.primId != b.primId ||
           a.instanceId != b.instanceId)
         return false;
       if (!a.geometry || !b.geometry ||
@@ -1270,9 +1285,8 @@ struct Renderer::Impl {
         partLimits.vertices, partLimits.indices,
         std::min({size_t(limits.maxDrawIndirectCount),
                   size_t(limits.maxComputeWorkGroupCount[0]) * 256,
-                  limits.maxStorageBufferRange / sizeof(Material)}),
-        textureCapacity};
-    constexpr std::array<int, 4> slots{0, 1, 3, 4};
+                  limits.maxStorageBufferRange / sizeof(SurfaceDrawCommand)}),
+        textureCapacity, limits.maxStorageBufferRange};
     std::vector<detail::BatchSource> sources;
     sources.reserve(nextGroups.size());
     for (const auto& group : nextGroups) {
@@ -1283,12 +1297,7 @@ struct Renderer::Impl {
       source.indices = geometry.indices;
       source.parts = geometry.parts;
       source.ids = {group->primId, group->instanceId};
-      source.baseColor = group->baseColor;
-      source.metallic = group->metallic;
-      source.roughness = group->roughness;
-      for (size_t i = 0; i < slots.size(); ++i)
-        if (const auto& texture = group->textures[slots[i]].texture)
-          source.views[i] = texture->vkImageView();
+      source.material = &group->record;
     }
     double vertexCount = 0, indexCount = 0;
     detail::PlanSurfaceBatches(
@@ -1302,10 +1311,12 @@ struct Renderer::Impl {
           indexCount += plan.indexCount;
           constexpr auto storage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
           BindlessBatch batch;
-          for (auto [group, slot] : plan.textures)
-            batch.textures.push_back(nextGroups[group]->textures[slots[slot]]);
+          for (auto [group, texture] : plan.textures)
+            batch.textures.push_back(nextGroups[group]->recordImages[texture]);
           if (batch.textures.empty()) batch.textures.push_back(defaultImage);
           batch.commands = std::move(plan.commands);
+          batch.binKeys = std::move(plan.binKeys);
+          batch.binFirst = std::move(plan.binFirst);
           batch.groups = std::move(plan.groups);
           batch.ranges = std::move(plan.ranges);
           batch.layout = data.layout;
@@ -1315,10 +1326,8 @@ struct Renderer::Impl {
                            std::max<size_t>(plan.indexCount, 1) * sizeof(uint32_t),
                            storage | VK_BUFFER_USAGE_INDEX_BUFFER_BIT),
               UploadBuffer(batch.commands.data(),
-                           batch.commands.size() * sizeof(IndirectDrawAndMeshData),
-                           storage),
-              UploadBuffer(plan.materials.data(),
-                           plan.materials.size() * sizeof(Material), storage),
+                           batch.commands.size() * sizeof(SurfaceDrawCommand), storage),
+              UploadBuffer(plan.materials.data(), plan.materials.size(), storage),
           };
           batch.pickingIds = UploadBuffer(plan.ids.data(),
                                           plan.ids.size() * sizeof(glm::ivec2), storage);
@@ -1350,6 +1359,7 @@ struct Renderer::Impl {
     auto& pass = *descriptors->pass;
     descriptors->samplers = pass.allocateDescriptorSet(2);
     {
+      descriptors->samplerTable = samplerTable;
       std::vector<VkDescriptorImageInfo> table;
       for (const auto& sampler : samplerTable) table.push_back({sampler->vkSampler()});
       const std::array writes{Pipeline::imageDescriptorWrite(
@@ -1408,14 +1418,15 @@ struct Renderer::Impl {
                                           std::span(&transforms, 1))};
       pass.updateDescriptorSets(writes);
 
-      const size_t commandBytes = batch.commands.size() * sizeof(IndirectDrawAndMeshData);
+      const size_t commandBytes = batch.commands.size() * sizeof(SurfaceDrawCommand);
       draw.commands = context->createPersistentBuffer(commandBytes, storage | indirect);
       draw.bounds = context->createPersistentBuffer(
           batch.commands.size() * sizeof(Bounds), storage);
       draw.culled = context->createBuffer(commandBytes, storage | indirect,
                                           VMA_MEMORY_USAGE_GPU_ONLY);
+      // Per bin: the visible count, then the first slot (CullingComputePass).
       draw.drawCount = context->createBuffer(
-          sizeof(uint32_t), storage | indirect | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+          2 * sizeof(uint32_t) * batch.binKeys.size(), storage | indirect | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
           VMA_MEMORY_USAGE_GPU_ONLY);
       std::array cullingBuffers{draw.bounds, draw.commands, draw.culled, draw.drawCount};
       for (uint32_t i = 0; i < cullingBuffers.size(); ++i) {
@@ -1782,12 +1793,23 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
       group->instanceId = mesh.instanceId;
       // Without a usable material, UsdPreviewSurface's fallbacks apply
       // (SurfaceMaterial's defaults) with displayColor as the diffuse color.
-      group->baseColor = material.supported ? material.diffuse : mesh.displayColor;
-      group->metallic = material.metallic;
-      group->roughness = material.roughness;
       for (int s = 0; s < 6; ++s)
         if (const auto& texture = material.textures[s]; !texture.file.empty())
           group->textures[s] = r.Texture(texture, s, images);
+      constexpr std::array<int, 4> slots{0, 1, 3, 4};  // DefaultMaterialParams order
+      std::array<VkImageView, 4> views{};
+      std::array<uint32_t, 4> samplers{};
+      for (size_t i = 0; i < slots.size(); ++i) {
+        const auto& binding = material.textures[slots[i]];
+        samplers[i] = SamplerIndex(AddressMode(binding.wrapS), AddressMode(binding.wrapT));
+        if (const auto& image = group->textures[slots[i]]; image.texture) {
+          views[i] = image.texture->vkImageView();
+          group->recordImages.push_back(image);
+        }
+      }
+      group->record = detail::DefaultMaterialRecord(
+          material.supported ? material.diffuse : mesh.displayColor, material.metallic,
+          material.roughness, views, samplers);
       next.push_back(group);
       ++changedGroups;
     }
@@ -2018,7 +2040,7 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
       bindless->frustum->copyDataToBuffer(&frustum, sizeof(frustum));
       bindless->frustum->upload();
     }
-    std::vector<IndirectDrawAndMeshData> commands;
+    std::vector<SurfaceDrawCommand> commands;
     std::vector<Bounds> boxes;
     std::vector<DrawTransform> drawTransforms;
     // Transforms and bounds only change with Sync; static frames skip them.
@@ -2029,18 +2051,18 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
       const auto& batch = (*r.batches)[i];
       const auto& gpu = bindless->draws[i];
       commands = batch.commands;
-      for (size_t j = 0; j < commands.size(); ++j) {
-        const auto& group = *r.groups[batch.groups[j]];
-        commands[j].command.instanceCount =
+      for (auto& command : commands) {
+        const auto& group = *r.groups[batch.groups[command.meshIndex]];
+        command.command.instanceCount =
             group.visible && request.visibleMeshes.contains(group.object) ? 1 : 0;
       }
       gpu.commands->copyDataToBuffer(commands.data(),
-                                     commands.size() * sizeof(IndirectDrawAndMeshData));
+                                     commands.size() * sizeof(SurfaceDrawCommand));
       gpu.commands->upload();
       if (uploadTransforms) {
-        // Command j's meshIndex is j.
-        drawTransforms.resize(commands.size());
-        for (size_t j = 0; j < commands.size(); ++j)
+        // Indexed by meshIndex, like batch.groups.
+        drawTransforms.resize(batch.groups.size());
+        for (size_t j = 0; j < batch.groups.size(); ++j)
           drawTransforms[j] = MakeDrawTransform(r.groups[batch.groups[j]]->transform);
         gpu.transforms->copyDataToBuffer(drawTransforms.data(),
                                          drawTransforms.size() * sizeof(DrawTransform));
@@ -2057,7 +2079,7 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
         gpu.bounds->upload();
       }
       r.culling.record(cmd, gpu.cullingSets, *gpu.drawCount,
-                       static_cast<uint32_t>(commands.size()));
+                       static_cast<uint32_t>(commands.size()), batch.binFirst);
     }
     bindless->transformGeneration = r.drawDataGeneration;
     if (request.enableCulling) bindless->boundsGeneration = r.drawDataGeneration;
@@ -2073,14 +2095,26 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
       if (useCulled) sets[3] = gpu.culledStorageSet;
       pass->bindDescriptorSets(cmd, sets);
       pass->bindIndexBuffer(cmd, batch.buffers[1]->vkBuffer());
-      const auto drawCount = static_cast<uint32_t>(batch.commands.size());
-      if (useCulled)
-        v.vkCmdDrawIndexedIndirectCount(cmd, gpu.culled->vkBuffer(), 0,
-                                        gpu.drawCount->vkBuffer(), 0, drawCount,
-                                        sizeof(IndirectDrawAndMeshData));
-      else
-        v.vkCmdDrawIndexedIndirect(cmd, gpu.commands->vkBuffer(), 0, drawCount,
-                                   sizeof(IndirectDrawAndMeshData));
+      constexpr auto stride = sizeof(SurfaceDrawCommand);
+      if (shadows) {
+        // Shadows ignore materials: one draw over every bin.
+        v.vkCmdDrawIndexedIndirect(cmd, gpu.commands->vkBuffer(), 0,
+                                   uint32_t(batch.commands.size()), stride);
+        continue;
+      }
+      // Each bin draws its own range; drawBase locates its records (gbuffer.slang).
+      for (size_t b = 0; b < batch.binKeys.size(); ++b) {
+        const uint32_t first = batch.binFirst[b], count = batch.binFirst[b + 1] - first;
+        if (!count) continue;
+        pass->updatePushConstants(cmd, VK_SHADER_STAGE_VERTEX_BIT, sizeof(first), &first);
+        if (useCulled)
+          v.vkCmdDrawIndexedIndirectCount(cmd, gpu.culled->vkBuffer(), first * stride,
+                                          gpu.drawCount->vkBuffer(), b * sizeof(uint32_t),
+                                          count, stride);
+        else
+          v.vkCmdDrawIndexedIndirect(cmd, gpu.commands->vkBuffer(), first * stride, count,
+                                     stride);
+      }
     }
   };
   stamp(2);

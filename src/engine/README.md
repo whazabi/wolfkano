@@ -28,7 +28,17 @@ octahedral snorm16 normal, an octahedral 15-bit tangent with its handedness bit,
 and a float2 UV (`SurfaceVertex.h`, decoded in `common.slang`). A batch's vertex
 buffer holds the position stream, then the attribute stream at an offset aligned
 for storage descriptors. Shadow passes read positions only. Draws take their
-material from the draw record. The index buffer stores batch-absolute vertex
+material from the draw record (`SurfaceDrawCommand`, 32 bytes): its
+`materialIndex` is the byte offset / 16 of a material record, a 64-byte
+`MaterialHeader` (base color, opacity, emission, metallic, roughness) followed
+by the material shader's parameter block (`MeshData.h`, `common.slang`). The
+default shader's block holds four batch-local texture indices and their
+sampler-table indices. A batch's draws are sorted into bins, one per material
+shader; each bin is its own indirect draw, and a push constant gives the
+vertex shader the bin's first command slot. GPU culling compacts every bin into
+its own range with its own count. Textures upload with a full mip chain, and set
+2 is a fixed table of 32 samplers (address mode u × v × linear/nearest,
+`SamplerTable.h`). The index buffer stores batch-absolute vertex
 indices, so every draw has a zero vertex offset. A geometry splits into parts
 when it would exceed a batch's vertex or index limit, and a part is never split
 across batches. The `batchVertices` and `batchIndices` stats report the totals.
@@ -54,7 +64,7 @@ six G-buffer outputs, tangent-space normal reconstruction, metallic/roughness
 blue/green channels, emissive textures, velocity, spotlight BRDF/cone/distance
 calculations and 16-tap PCF. SSAO is a horizon scan (below).
 Primitive/instance IDs occupy color attachments seven/eight. Devices must support
-eight fragment color outputs and twelve fragment samplers. Selection is drawn as a separate Slang overlay.
+eight fragment color outputs and 32 samplers per stage and set. Selection is drawn as a separate Slang overlay.
 
 Supply `FrameRequest.view`, `projection`, `camera`, and a stable `cameraId`.
 Previous-view history follows recorded frames rather than frame-slot reuse;

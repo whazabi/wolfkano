@@ -154,10 +154,9 @@ def check(compiler, directory):
     shaders = Path(directory)
     examples = shaders.parents[1] / 'examples'
     example = examples / 'mesh' / 'resources' / 'shaders'
-    # The engine's common.slang uses packed batch vertices; the examples keep
-    # their 64-byte Vertex.
-    for name in ('culling.slang',):
-        assert (shaders / name).read_bytes() == (example / name).read_bytes(), name
+    # The engine's common.slang uses packed batch vertices and its culling.slang
+    # 32-byte binned draws; the examples keep their 64-byte Vertex and 28-byte
+    # draws with one bin.
     entries = {
         'gbuffer': ('vertexMain', 'fragmentMain', 'fragmentWithPicking'),
         'shadowPass': ('vertexMain', 'fragmentMain'),
@@ -205,6 +204,12 @@ def check(compiler, directory):
                         assert (binding['space'], binding['index']) == (3, 2)
                         stride = parameters['drawTransforms']['type']['resultType']
                         assert stride['fields'][2]['name'] == 'handedness', stride
+                if module == 'gbuffer':
+                    # The fixed sampler table (SamplerTable.h).
+                    assert parameters['BindlessSampler']['type']['elementCount'] == 32
+                if module == 'gbuffer' and name == 'vertexMain':
+                    # The bin's first command slot.
+                    assert parameters['gbufferDraw']['type']['elementVarLayout']['binding']['size'] == 4
                 if module == 'shadowPass' and name == 'vertexMain':
                     assert parameters['shadowDraw']['type']['elementVarLayout']['binding']['size'] == 64
                 if module == 'gbuffer' and name.startswith('fragment'):
@@ -254,6 +259,12 @@ def check(compiler, directory):
                     for index, param in enumerate(buffers):
                         binding = parameters[param]['binding']
                         assert (binding.get('space', 0), binding['index']) == (index, 0)
+                    # SurfaceDrawCommand (MeshData.h) and {count, binCount}.
+                    draw = parameters['inputIndirectDraws']['type']['resultType']
+                    assert {f['name']: f['binding']['offset'] for f in draw['fields']} == dict(zip((
+                        'indexCount', 'instanceCount', 'firstIndex', 'vertexOffset',
+                        'firstInstance', 'meshId', 'materialIndex', 'bin'), range(0, 32, 4)))
+                    assert parameters['cullData']['type']['elementVarLayout']['binding']['size'] == 8
                 if module == 'hierarchicaldepthgen':
                     # Tail alignment rounds the block to 24; the last scalar ends
                     # at byte 20, matching the Vulkan push-constant range.

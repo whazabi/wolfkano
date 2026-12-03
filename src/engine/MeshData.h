@@ -61,6 +61,48 @@ static_assert(sizeof(IndirectDrawAndMeshData) == 28 &&
               offsetof(IndirectDrawAndMeshData, meshIndex) == 20 &&
               offsetof(IndirectDrawAndMeshData, materialIndex) == 24);
 
+// Draw record of the deferred renderer (SurfaceDrawCommand in common.slang).
+// A batch's commands are sorted by bin, one bin per G-buffer shader, and each
+// bin is drawn with its own pipeline. meshIndex is the draw's slot in the
+// per-draw arrays (transforms, bounds, picking IDs) and survives sorting and
+// culling; materialIndex is the material record's byte offset / 16, or -1.
+struct SurfaceDrawCommand {
+  VkDrawIndexedIndirectCommand command;
+  uint32_t meshIndex;
+  int32_t materialIndex;
+  uint32_t bin;
+};
+static_assert(sizeof(SurfaceDrawCommand) == 32 &&
+              offsetof(SurfaceDrawCommand, meshIndex) == 20 &&
+              offsetof(SurfaceDrawCommand, materialIndex) == 24 &&
+              offsetof(SurfaceDrawCommand, bin) == 28);
+
+// A material record is this header followed by its shader's parameter block,
+// both 16-byte aligned (MaterialHeader in common.slang). The header holds the
+// constants every shader understands, so a material still draws plausibly
+// with the default shader while its own shader compiles.
+inline constexpr uint32_t kMaterialRecordAlignment = 16;
+struct MaterialHeader {
+  glm::vec4 baseColor{1};  // rgb; a: opacity
+  glm::vec4 emission{0};   // rgb; a: metallic
+  float roughness = .5f;
+  uint32_t flags = 0;
+  uint32_t shaderKey = 0;    // Low bits of the shader key, for debugging
+  uint32_t paramOffset = 0;  // Byte offset of the parameter block in the buffer
+  glm::uvec4 reserved{0};
+};
+static_assert(sizeof(MaterialHeader) == 64 && offsetof(MaterialHeader, roughness) == 32 &&
+              offsetof(MaterialHeader, paramOffset) == 44);
+
+// Parameter block of the default G-buffer shader (gbuffer.slang): batch-local
+// texture indices (-1: none) and sampler-table indices (SamplerTable.h).
+struct DefaultMaterialParams {
+  enum Slot { BaseColor, MetallicRoughness, Normal, Emissive, SlotCount };
+  glm::ivec4 textures{-1};
+  glm::uvec4 samplers{0};
+};
+static_assert(sizeof(DefaultMaterialParams) == 32);
+
 // Object-to-world transform of one draw, indexed by its meshIndex. Batches keep
 // object-space vertices, so moving an object rewrites only this record.
 struct DrawTransform {

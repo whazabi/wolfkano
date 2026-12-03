@@ -24,6 +24,7 @@
 #include "engine/MeshData.h"
 #include "engine/Renderer.h"
 #include "engine/SSAOPass.h"
+#include "engine/SamplerTable.h"
 #include "engine/SurfaceVertex.h"
 
 // Numerical fixtures use the original examples' equations and explicitly chosen
@@ -162,15 +163,17 @@ int main(int argc, char**) {
     maps[i] = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &texels[i], sizeof(texels[i]));
     images[i] = {VK_NULL_HANDLE, maps[i]->vkImageView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
   }
-  const whzengine::Material surface{.baseColorTextureId = 0,
-                                   .metallicRoughnessTextureId = 1,
-                                   .normalTextureId = 2,
-                                   .emissiveTextureId = 3,
-                                   .metallicFactor = .3f,
-                                   .roughnessFactor = .7f,
-                                   .padding = {},
-                                   .baseColor = glm::vec4(1)};
-  static_assert(sizeof(whzengine::Material) == 64);
+  // One default-shader record: header, then its parameter block.
+  struct {
+    whzengine::MaterialHeader header;
+    whzengine::DefaultMaterialParams params;
+  } surface;
+  surface.header.baseColor = glm::vec4(1);
+  surface.header.emission = glm::vec4(0, 0, 0, .3f);  // a: metallic
+  surface.header.roughness = .7f;
+  surface.header.paramOffset = sizeof(whzengine::MaterialHeader);
+  surface.params.textures = {0, 1, 2, 3};  // base color, metal-rough, normal, emissive
+  static_assert(sizeof(surface) == 96);
   constexpr auto storage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
   auto material = buffer(&surface, sizeof(surface), storage);
   constexpr auto vertexStage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -189,13 +192,15 @@ int main(int argc, char**) {
           {0, {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, vertexStage}}},
           {1, {{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, static_cast<uint32_t>(texels.size()),
                fragmentStage}}},
-          {2, {{0, VK_DESCRIPTOR_TYPE_SAMPLER, 2, fragmentStage}}},
+          {2, {{0, VK_DESCRIPTOR_TYPE_SAMPLER, whzengine::kSamplerTableSize,
+                fragmentStage}}},
           {3, {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5, vertexStage | fragmentStage},
                {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, fragmentStage},
                {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, vertexStage}}},
       },
       .vertexShader = geometryVertex,
       .fragmentShader = geometryFragment,
+      .pushConstants = {{vertexStage, 0, sizeof(uint32_t)}},  // GBufferDraw
       .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR},
       .colorTextureFormats = formats,
       .depthTextureFormat = VK_FORMAT_D32_SFLOAT,
@@ -207,7 +212,9 @@ int main(int argc, char**) {
   for (uint32_t i = 0; i < geometrySets.size(); ++i)
     geometrySets[i] = geometry->allocateDescriptorSet(i);
   const VkDescriptorBufferInfo transformInfo{viewTransforms->vkBuffer(), 0, viewTransforms->size()};
-  const VkDescriptorImageInfo sampler{nearest->vkSampler()};
+  // Every sampler-table entry: the 1x1 textures sample alike with any of them.
+  const std::vector<VkDescriptorImageInfo> samplerTable(whzengine::kSamplerTableSize,
+                                                        {nearest->vkSampler()});
   std::vector<std::shared_ptr<whzcore::Texture>> outputs;
   std::vector<VkImageView> views;
   for (auto format : formats) {
@@ -227,8 +234,7 @@ int main(int argc, char**) {
   auto attribute = buffer(attributes.data(), sizeof(attributes), storage);
   const std::array<uint32_t, 6> indices{0, 1, 2, 2, 1, 3};
   auto index = buffer(indices.data(), sizeof(indices), storage | VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
-  const whzengine::IndirectDrawAndMeshData draw{{indices.size(), 1, 0, 0, 0}, 1, 0};
-  static_assert(sizeof(whzengine::IndirectDrawAndMeshData) == 28);
+  const whzengine::SurfaceDrawCommand draw{{indices.size(), 1, 0, 0, 0}, 1, 0, 0};
   auto drawBuffer = buffer(&draw, sizeof(draw), storage | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
   const std::array<glm::ivec2, 2> pickingIds{{{-1, -1}, {17, 42}}};
   auto ids = buffer(pickingIds.data(), sizeof(pickingIds), storage);
@@ -251,7 +257,7 @@ int main(int argc, char**) {
                                       std::span(&transformInfo, 1)),
       Pipeline::imageDescriptorWrite(geometrySets[1], 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, images),
       Pipeline::imageDescriptorWrite(geometrySets[2], 0, VK_DESCRIPTOR_TYPE_SAMPLER,
-                                     std::span(&sampler, 1)),
+                                     samplerTable),
       Pipeline::bufferDescriptorWrite(geometrySets[3], 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                       geometryBuffers),
       Pipeline::bufferDescriptorWrite(geometrySets[3], 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -270,6 +276,8 @@ int main(int argc, char**) {
       geometry->bind(cmd);
       geometry->bindDescriptorSets(cmd, geometrySets);
       geometry->bindIndexBuffer(cmd, index->vkBuffer());
+      const uint32_t first = 0;
+      geometry->updatePushConstants(cmd, vertexStage, sizeof(first), &first);
       ctx->vk().vkCmdDrawIndexedIndirect(cmd, drawBuffer->vkBuffer(), 0, 1, sizeof(draw));
       ctx->vk().vkCmdEndRendering(cmd);
     });

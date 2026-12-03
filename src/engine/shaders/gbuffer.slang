@@ -21,11 +21,18 @@ struct VSOutput {
   float4 sv_position : SV_Position;
 };
 
+// Each bin of a batch is its own indirect draw, whose draw index restarts at
+// zero; first is the bin's first command slot.
+struct GBufferDraw {
+  uint first;
+};
+[[vk::push_constant]] ConstantBuffer<GBufferDraw> gbufferDraw;
+
 [shader("vertex")]
 VSOutput vertexMain(uint vertexId: SV_VertexID, uint instanceId: SV_InstanceID,
                     uint drawId: SV_DrawIndex, uint baseVertex: SV_StartVertexLocation) {
   // Load indirect draw data to get mesh information
-  IndirectDrawDataAndMeshData meshData = LoadIndirectData(drawId);
+  IndirectDrawDataAndMeshData meshData = LoadIndirectData(gbufferDraw.first + drawId);
 
   Vertex vertex = LoadVertexFromBuffer(vertexId + baseVertex);
   DrawTransform xf = LoadDrawTransform(meshData.meshId);
@@ -98,9 +105,9 @@ FragmentOutput shadeGBuffer(FragmentInput input) {
   int metallicRoughnessIndex = -1;
   int emissiveIndex = -1;
 
-  // Per-texture address modes arrive with the MaterialX material records.
-  SamplerState defaultSampler = BindlessSampler[samplerIndex(
-      SAMPLER_ADDRESS_REPEAT, SAMPLER_ADDRESS_REPEAT, SAMPLER_FILTER_LINEAR)];
+  // Sampler-table indices per texture (SamplerTable.h).
+  uint4 samplers = uint4(samplerIndex(SAMPLER_ADDRESS_REPEAT, SAMPLER_ADDRESS_REPEAT,
+                                      SAMPLER_FILTER_LINEAR));
 
   // PlanSurfaceBatches gives every draw a material record, so this fallback
   // only applies to callers that pass materialId -1 directly (the shader
@@ -108,25 +115,30 @@ FragmentOutput shadeGBuffer(FragmentInput input) {
   float metallicFactor = 1.0;
   float roughnessFactor = 1.0;
   float4 baseColorFactor = float4(0.5, 0.5, 0.5, 1.0);
+  float3 emissiveFactor = float3(0.0);
 
   if (input.materialId != -1) {
-    MaterialData mat = LoadMaterialData(input.materialId);
+    MaterialHeader header = LoadMaterialHeader(input.materialId);
+    DefaultMaterialParams params = LoadDefaultMaterialParams(header.paramOffset);
 
-    basecolorIndex = mat.basecolorIndex;
-    normalIndex = mat.normalIndex;
-    metallicRoughnessIndex = mat.metallicRoughnessIndex;
-    emissiveIndex = mat.emissiveIndex;
-    metallicFactor = mat.metallicFactor;
-    roughnessFactor = mat.roughnessFactor;
-    baseColorFactor = mat.basecolor;
+    basecolorIndex = params.textures.x;
+    metallicRoughnessIndex = params.textures.y;
+    normalIndex = params.textures.z;
+    emissiveIndex = params.textures.w;
+    samplers = params.samplers;
+    metallicFactor = header.emission.a;
+    roughnessFactor = header.roughness;
+    baseColorFactor = header.baseColor;
+    emissiveFactor = header.emission.rgb;
   }
 
   FragmentOutput output;
 
   // Base Color
   if (basecolorIndex != -1) {
-    Texture2D tex = BindlessImage2D[basecolorIndex];
-    output.baseColor = tex.Sample(defaultSampler, input.texCoord) * baseColorFactor;
+    Texture2D tex = BindlessImage2D[NonUniformResourceIndex(basecolorIndex)];
+    SamplerState textureSampler = BindlessSampler[NonUniformResourceIndex(samplers.x)];
+    output.baseColor = tex.Sample(textureSampler, input.texCoord) * baseColorFactor;
   } else {
     output.baseColor = baseColorFactor;
   }
@@ -137,8 +149,9 @@ FragmentOutput shadeGBuffer(FragmentInput input) {
   float3 b = normalize(cross(n, t) * input.tangent.w);
 
   if (normalIndex != -1) {
-    Texture2D tex = BindlessImage2D[normalIndex];
-    float4 normalTexSampled = tex.Sample(defaultSampler, input.texCoord);
+    Texture2D tex = BindlessImage2D[NonUniformResourceIndex(normalIndex)];
+    SamplerState textureSampler = BindlessSampler[NonUniformResourceIndex(samplers.z)];
+    float4 normalTexSampled = tex.Sample(textureSampler, input.texCoord);
 
     float3 normalTan = normalTexSampled.xyz;
     normalTan.y = 1.0f - normalTan.y;
@@ -159,8 +172,9 @@ FragmentOutput shadeGBuffer(FragmentInput input) {
 
   // Metallic / Roughness
   if (metallicRoughnessIndex != -1) {
-    Texture2D tex = BindlessImage2D[metallicRoughnessIndex];
-    float4 mrSample = tex.Sample(defaultSampler, input.texCoord);
+    Texture2D tex = BindlessImage2D[NonUniformResourceIndex(metallicRoughnessIndex)];
+    SamplerState textureSampler = BindlessSampler[NonUniformResourceIndex(samplers.y)];
+    float4 mrSample = tex.Sample(textureSampler, input.texCoord);
 
     float specular = mrSample.b;
     float roughness = mrSample.g;
@@ -175,11 +189,12 @@ FragmentOutput shadeGBuffer(FragmentInput input) {
 
   // Emissive
   if (emissiveIndex != -1) {
-    Texture2D tex = BindlessImage2D[emissiveIndex];
-    float4 emissiveSample = tex.Sample(defaultSampler, input.texCoord);
+    Texture2D tex = BindlessImage2D[NonUniformResourceIndex(emissiveIndex)];
+    SamplerState textureSampler = BindlessSampler[NonUniformResourceIndex(samplers.w)];
+    float4 emissiveSample = tex.Sample(textureSampler, input.texCoord);
     output.emissive = float4(emissiveSample.rgb, 1.0);
   } else {
-    output.emissive = float4(0.0, 0.0, 0.0, 1.0);
+    output.emissive = float4(emissiveFactor, 1.0);
   }
 
   // Position
