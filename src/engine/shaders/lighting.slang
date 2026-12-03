@@ -391,8 +391,9 @@ float3 shadeDirect(float4 worldPos, float2 pixel) {
       }
       if (light.cone.z != 0.0) face = cubeFace(-L);
     }
-    // The coat may face the light where the base does not.
-    const bool lit = dot(s.shadingNormal, L) > 0.0 ||
+    // The coat may face the light where the base does not, and transmission
+    // passes light from behind.
+    const bool lit = dot(s.shadingNormal, L) > 0.0 || s.transmission > 0.0 ||
                      (s.coatWeight > 0.0 && dot(s.coatNormal, L) > 0.0);
     if (!lit || attenuation <= 0.0) continue;
     float vis =

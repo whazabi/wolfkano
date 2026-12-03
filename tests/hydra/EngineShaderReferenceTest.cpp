@@ -90,7 +90,7 @@ glm::vec3 SpecularAlbedo(glm::vec3 f0, float f90, glm::vec2 ab) {
 struct CpuBsdf {
   CpuSurface s;
   glm::vec3 V, f0, compensation, diffuse, transmission, specular, sheenAlbedo;
-  float nv, alpha, sheenRoughness, sheenScaling, coatNv, coatAlpha, coatCompensation,
+  float transmissionCompensation, nv, alpha, sheenRoughness, sheenScaling, coatNv, coatAlpha, coatCompensation,
       coatAlbedo, coatScaling;
 
   CpuBsdf(const CpuSurface& surface, glm::vec3 view, const BsdfTable& table)
@@ -107,6 +107,7 @@ struct CpuBsdf {
                             (1.f - SpecularAlbedo(dielectricF0, s.specularWeight, ab));
     diffuse = under * (1 - s.transmission);
     transmission = under * s.transmission;
+    transmissionCompensation = 1 / std::max(ab.x + ab.y, 1e-4f);
     sheenRoughness = std::max(s.sheenRoughness, .07f);
     const float sheenE = table(nv, sheenRoughness).z;
     sheenAlbedo = s.sheenColor * sheenE;
@@ -120,12 +121,20 @@ struct CpuBsdf {
     coatScaling = 1 - coatAlbedo;
   }
 
-  // Reflected radiance per unit incident radiance from L, with the cosine.
+  // Reflected and transmitted radiance per unit incident radiance from L,
+  // with the cosine (evaluateBsdf in bsdf.slang).
   glm::vec3 operator()(glm::vec3 L) const {
     const glm::vec3 H = glm::normalize(V + L);
     const float vh = std::clamp(glm::dot(V, H), 0.f, 1.f);
     glm::vec3 result(0);
     const float nl = std::clamp(glm::dot(s.normal, L), 0.f, 1.f);
+    const float backNl = -glm::dot(s.normal, L);
+    if (backNl > 0 && glm::compMax(transmission) > 0) {
+      const glm::vec3 mirrored = L + 2 * backNl * s.normal;
+      const float nh = std::clamp(glm::dot(s.normal, glm::normalize(V + mirrored)), 0.f, 1.f);
+      result = transmission * (DGgx(nh, alpha) * VSmithCorrelated(nv, backNl, alpha) *
+                               transmissionCompensation * backNl * sheenScaling);
+    }
     if (nl > 0) {
       const float nh = std::clamp(glm::dot(s.normal, H), 0.f, 1.f);
       const glm::vec3 base = DGgx(nh, alpha) * VSmithCorrelated(nv, nl, alpha) *
@@ -133,7 +142,7 @@ struct CpuBsdf {
                              diffuse / kPi;
       const glm::vec3 sheen =
           s.sheenColor * DCharlie(nh, sheenRoughness) * VNeubelt(nv, nl);
-      result = (base * sheenScaling + sheen) * nl;
+      result += (base * sheenScaling + sheen) * nl;
     }
     result *= coatScaling;
     const float coatNl = std::clamp(glm::dot(s.coatNormal, L), 0.f, 1.f);
@@ -927,8 +936,26 @@ int main(int argc, char**) {
            i == 0 ? "Spotlight on coat and sheen" : "Spotlight on transmission",
            halfTolerance(expected));
   }
+  {
+    // Thin-walled transmission of a light behind the surface: the spotlight
+    // mirrored through the shaded point, shadows off. Without transmission
+    // the pixel would get no direct light at all.
+    bindLayered(1);
+    frame.settings.y = 0.f;
+    light.position = glm::vec4(2.f * position - glm::vec3(light.position), light.position.w);
+    light.direction = glm::vec4(-glm::vec3(light.direction), light.direction.w);
+    auto result = drawLighting();
+    const glm::vec4 expected = cpuLight(1.f, &layered[1].s);
+    const glm::vec4 unlit = cpuLight(0.f, &layered[1].s);
+    if (expected.r < unlit.r * 1.5f)
+      throw std::runtime_error("The back-lit fixture should be dominated by transmitted light");
+    expect(static_cast<const glm::vec4*>(result->map())[pixel], expected,
+           "Spotlight behind transmission", halfTolerance(expected));
+    frame = referenceFrame;
+  }
   bindLayered(-1);
-  std::cout << "PASS: coat, sheen, specular color and transmission against the CPU BSDF\n";
+  std::cout << "PASS: coat, sheen, specular color and transmission (front and back lit) "
+               "against the CPU BSDF\n";
   {
     // The table against a dense double-precision integration. The grid
     // resolves GGX lobes from roughness 0.16; smoother ones reflect nearly
@@ -948,15 +975,17 @@ int main(int argc, char**) {
         expect(glm::vec4(texel, 1), glm::vec4(reference, 1), "BRDF lookup table",
                j == 8 ? 1.5e-2f : 5e-3f);
       }
-    // White furnace: white lobes reflect all the energy of a uniform
-    // environment, directly integrated and through the ambient path.
+    // White furnace: white lobes reflect (and transmit) all the energy of a
+    // uniform environment, directly integrated over the sphere and through
+    // the ambient path.
     whzcore::ShaderCompiler compiler({shaders});
     const auto spirv = compiler.compile("furnace_test", R"(
 #include "bsdf.slang"
 [[vk::binding(0, 0)]] Sampler2D brdfLut;
 [[vk::binding(1, 0)]] RWStructuredBuffer<float2> energy;
 // x: roughness, y: NdotV, z: white metal, dielectric, dielectric under
-// sheen, under coat, and under both.
+// sheen, under coat, under both, fully transmissive, and half transmissive
+// under coat.
 [shader("compute")]
 [numthreads(4, 4, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
@@ -970,14 +999,17 @@ void main(uint3 id : SV_DispatchThreadID) {
     s.sheenColor = float3(1.0);
     s.sheenRoughness = roughness;
   }
-  if (id.z >= 3) {
+  if (id.z == 3 || id.z == 4 || id.z == 6) {
     s.coatWeight = 1.0;
     s.coatRoughness = roughness;
   }
+  if (id.z == 5) s.transmission = 1.0;
+  if (id.z == 6) s.transmission = 0.5;
   const float3 V = float3(sqrt(1.0 - NdotV * NdotV), 0.0, NdotV);
   const BsdfSetup b = setupBsdf(s, V, brdfLut);
-  const uint thetaSteps = 256, phiSteps = 512;
-  const float dTheta = 0.5 * bsdfPi / float(thetaSteps), dPhi = 2.0 * bsdfPi / float(phiSteps);
+  // The whole sphere: transmission passes light from behind.
+  const uint thetaSteps = 512, phiSteps = 512;
+  const float dTheta = bsdfPi / float(thetaSteps), dPhi = 2.0 * bsdfPi / float(phiSteps);
   float sum = 0.0;
   for (uint i = 0; i < thetaSteps; ++i) {
     const float theta = (float(i) + 0.5) * dTheta;
@@ -1001,7 +1033,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         .computeShader = ctx->createShaderModule(spirv, computeStage, "main"),
         .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
     });
-    constexpr int cases = 4 * 4 * 5;
+    constexpr int cases = 4 * 4 * 7;
     auto energy = ctx->createReadbackBuffer(cases * sizeof(glm::vec2),
                                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     auto set = furnace->allocateDescriptorSet(0);
@@ -1010,7 +1042,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     submit([&](VkCommandBuffer cmd) {
       furnace->bind(cmd);
       furnace->bindDescriptorSets(cmd, std::span(&set, 1));
-      ctx->vk().vkCmdDispatch(cmd, 1, 1, 5);
+      ctx->vk().vkCmdDispatch(cmd, 1, 1, 7);
       VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
       barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
       barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;

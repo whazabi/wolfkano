@@ -74,6 +74,9 @@ struct BsdfSetup {
   float3 energyCompensation;
   float3 diffuseAlbedo;      // Lambert, after specular, metal and transmission
   float3 transmissionAlbedo;  // Thin-walled transmission straight through
+  // 1 / (A + B): scales the transmission lobe so it passes transmissionAlbedo
+  // of uniform light from behind (the lobe's own Fresnel is 1).
+  float transmissionCompensation;
   float3 specularAlbedo;      // Base specular, compensated
   float3 sheenColor;
   float sheenRoughness;
@@ -112,6 +115,7 @@ BsdfSetup setupBsdf(GBufferSurface s, float3 V, float3 lutBase, float3 lutSheen,
       (1.0 - s.metallic) * s.baseColor * (1.0 - dielectricAlbedo);
   b.diffuseAlbedo = underDielectric * (1.0 - s.transmission);
   b.transmissionAlbedo = underDielectric * s.transmission;
+  b.transmissionCompensation = 1.0 / max(ab.x + ab.y, 1e-4);
 
   b.sheenColor = s.sheenColor;
   b.sheenRoughness = max(s.sheenRoughness, bsdfMinSheenRoughness);
@@ -145,13 +149,24 @@ BsdfSetup setupBsdf(GBufferSurface s, float3 V, Sampler2D lut) {
                    bsdfLookup(lut, coatNdotV, max(s.coatRoughness, bsdfMinRoughness)));
 }
 
-// Reflected radiance per unit incident radiance from direction L, including
-// the cosine.
+// Reflected and transmitted radiance per unit incident radiance from
+// direction L, including the cosine. Light from behind the surface passes
+// through thin-walled transmission: a GGX lobe of the base roughness around
+// the view ray's continuation, evaluated with L mirrored to the front
+// (as glTF's thin-walled KHR_materials_transmission), under the sheen and coat.
 float3 evaluateBsdf(BsdfSetup b, float3 L) {
   const float3 H = normalize(b.V + L);
   const float VdotH = saturate(dot(b.V, H));
   float3 result = float3(0.0);
   const float NdotL = saturate(dot(b.N, L));
+  const float backNdotL = -dot(b.N, L);
+  if (backNdotL > 0.0 && any(b.transmissionAlbedo > 0.0)) {
+    const float3 mirrored = L + 2.0 * backNdotL * b.N;
+    const float NdotH = saturate(dot(b.N, normalize(b.V + mirrored)));
+    const float lobe = D_GGX(NdotH, b.alpha) * V_SmithGGXCorrelated(b.NdotV, backNdotL, b.alpha) *
+                       b.transmissionCompensation;
+    result = b.transmissionAlbedo * (lobe * backNdotL * b.sheenScaling);
+  }
   if (NdotL > 0.0) {
     const float NdotH = saturate(dot(b.N, H));
     const float3 specular = D_GGX(NdotH, b.alpha) *
@@ -160,7 +175,7 @@ float3 evaluateBsdf(BsdfSetup b, float3 L) {
     const float3 base = specular + b.diffuseAlbedo / bsdfPi;
     const float3 sheen = b.sheenColor * D_Charlie(NdotH, b.sheenRoughness) *
                          V_Neubelt(b.NdotV, NdotL);
-    result = (base * b.sheenScaling + sheen) * NdotL;
+    result += (base * b.sheenScaling + sheen) * NdotL;
   }
   result *= b.coatScaling;
   if (b.coatWeight > 0.0) {

@@ -28,7 +28,7 @@ Branch: `materialX`. Updated 2026-12-03.
 | M3 – Code-generation library | Done on Linux: `genwolfi` (a GenSlang subclass) generates a pattern-graph module per graph shape with every value in the material record; the 10 MaterialX examples and Wolfi's fixtures compile as G-buffer modules; key stability, parameter values, texture bindings and a GPU layout round trip tested. All 21 tests pass |
 | M4 – Runtime integration | Done on Linux: scene materials carry MaterialX documents; the renderer generates them in Sync, compiles shaders on worker threads, and draws each bin with its own pipeline once ready (the default shader draws the header constants until then); glTF materials become `gltf_pbr` documents. All 22 tests pass |
 | M5 – Hydra | Done on Linux: hdWolfi asks for `mtlx` networks, converts them (and UsdPreviewSurface networks) with hdMtlx, and the engine draws them with generated shaders; renders stay unconverged while shaders compile. All 23 tests pass, and in a rebuilt MaterialX-enabled usdview (`tools/build-usdview-host.sh`) so do `UsdviewSurfaceTest` and `UsdviewBistroMaterialTest`; Bistro's 132 materials generate into 2 shaders, without hdMtlx warnings |
-| M6 – Extras | In progress: masked shadows done |
+| M6 – Extras | In progress: masked shadows and direct-light transmission done |
 
 ### M0 log
 - **Verified:** MaterialX 1.39.5 contains `source/MaterialXGenSlang`, and `MATERIALX_BUILD_GEN_SLANG` defaults to ON. The genslang target is defined in `libraries/targets/genslangl.mtlx` (that is the real file name) as `<targetdef name="genslang" inherit="genglsl"/>`. Most genslang implementations reuse the genglsl sources (`file="../genglsl/..."`). The vcpkg port's SHA512 matches the upstream v1.39.5 tarball.
@@ -247,6 +247,11 @@ Branch: `materialX`. Updated 2026-12-03.
   - Set 0 binding 0 (the camera) is now visible to fragment stages, since material fragment stages read `MVP.view` for the view position.
   - Test: a spot light over a white ground with two occluders of one shader, opacity 1 and 0. The opaque one shadows (0), the cutout does not (66 and 76 against 81 lit). With masked shadows disabled the test fails (0 under the cutout).
   - The default shader's shadows stay opaque.
+- **Transmission tuned: lights from behind, done and tested** (`EngineShaderReferenceTest`):
+  - Before, thin-walled transmission only saw the dome probe; scene lights behind a surface contributed nothing because `shadeDirect` skipped lights below the shading normal.
+  - `evaluateBsdf` now adds, for light from behind, the transmission albedo times a GGX lobe of the base roughness evaluated with the light mirrored to the front (glTF's thin-walled approach), scaled by 1/(A + B) so uniform light from behind passes exactly the transmission albedo. It sits under the sheen and coat like the base. `shadeDirect` keeps such lights when `transmission > 0`. The shadow lookup has no normal offset, so the surface does not shadow its own back light.
+  - Tests: the white furnace integrates over the whole sphere and adds a fully transmissive white dielectric and a half-transmissive one under a coat: all 112 cases stay within 0.012 of 1 (without the lobe the transmissive case reflects about 0.05). The CPU port gains the lobe, and a spotlight mirrored behind the transmissive fixture matches it (2.75; 0.05 without the lighting change).
+  - Not done: seeing scene geometry through transmissive surfaces (they write depth like opaque ones; that needs a separate transmission pass), refraction for thick transmission, `transmission_extra_roughness`.
 
 ## Architecture in one paragraph
 
