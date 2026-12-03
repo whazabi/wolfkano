@@ -39,6 +39,19 @@ std::filesystem::path HdWolfiDumpDirectory() {
   return std::filesystem::temp_directory_path() / "hdwolfi-shaders";
 }
 
+std::filesystem::path HdWolfiCacheDirectory() {
+  if (const char* value = std::getenv("HD_WOLFI_SHADER_CACHE")) {
+    const std::string path(value);
+    return path.empty() || path == "0" ? std::filesystem::path() : std::filesystem::path(path);
+  }
+  for (const char* base : {"XDG_CACHE_HOME", "LOCALAPPDATA"})
+    if (const char* value = std::getenv(base); value && *value)
+      return std::filesystem::path(value) / "hdwolfi";
+  if (const char* home = std::getenv("HOME"); home && *home)
+    return std::filesystem::path(home) / ".cache" / "hdwolfi";
+  return {};
+}
+
 namespace {
 namespace mx = MaterialX;
 

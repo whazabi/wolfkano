@@ -245,6 +245,12 @@ Until a material's shader has compiled (or when conversion or generation fails),
 the engine draws constants read from the surface node: base or diffuse color,
 emission, metallic and roughness. Frames stay unconverged while shaders
 compile, so usdview keeps drawing and usdrecord waits for the final image.
+Compiled material shaders persist across sessions in `HD_WOLFI_SHADER_CACHE`
+(default `$XDG_CACHE_HOME/hdwolfi`, else `~/.cache/hdwolfi`; on Windows
+`%LOCALAPPDATA%/hdwolfi`; empty or `0` disables it): SPIR-V in `spirv/` and
+the Vulkan pipeline cache in `pipelines.bin`. A warm cache turns a material
+shader's ~100–300 ms of Slang into about a millisecond. The CTest Hydra tests
+use a cache in the build tree.
 `HD_WOLFI_DUMP_SHADERS` writes each converted document (`.mtlx`) and generated
 module (`<key>.slang`) to its value when that is a directory path, else to
 `<temp>/hdwolfi-shaders`.

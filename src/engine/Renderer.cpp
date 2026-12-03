@@ -1030,7 +1030,7 @@ struct Renderer::Impl {
       materialShaders = std::make_unique<MaterialShaderCache>(
           MaterialShaderCache::Options{info.shaderDirectory,
                                        std::max<size_t>(1, info.materialShaderThreads), 256,
-                                       info.materialDumpDirectory},
+                                       info.materialDumpDirectory, info.shaderCacheDirectory},
           [this](std::span<const uint32_t> gbuffer, std::span<const uint32_t> shadow,
                  const std::string& name) {
             return MaterialShaderCache::Pipelines{
@@ -2685,6 +2685,8 @@ std::map<std::string, double> Renderer::GetStats() const {
     stats["materialShadersFailed"] = double(shaders.failed);
     stats["materialShadersRejected"] = double(shaders.rejected);
     stats["materialShaderCompileMs"] = shaders.compileMs;
+    stats["materialSpirvCacheHits"] = double(shaders.spirvHits);
+    stats["materialSpirvCacheWrites"] = double(shaders.spirvWrites);
     stats["materialPipelineMs"] = shaders.pipelineMs;
   }
   return stats;

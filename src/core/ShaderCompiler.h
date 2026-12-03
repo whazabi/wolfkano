@@ -21,6 +21,9 @@ std::vector<uint32_t> linkSlangEntryPoint(slang::ISession& session, slang::IModu
                                           const std::string& entryPoint,
                                           const std::string& label);
 
+// The Slang build's tag (version), for caches of compiled code.
+std::string SlangBuildTag();
+
 // Compiles Slang source text (e.g. generated MaterialX material shaders) to
 // SPIR-V. Needs no Vulkan device; pass the words to
 // Context::createShaderModule. Owns its own global session because Slang

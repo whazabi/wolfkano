@@ -19,6 +19,11 @@ class ShaderCompiler;
 }
 
 namespace whzengine {
+// Hash of what generated material modules compile against besides their own
+// source: the Slang build and every .slang file in shaderDirectory (names and
+// contents). Changes when an engine shader is edited.
+uint64_t ShaderSourceFingerprint(const std::string& shaderDirectory);
+
 // G-buffer pipelines of generated material shaders, by shader key. Compiles
 // (Slang to SPIR-V, then the Vulkan pipeline) run on worker threads; the
 // render thread publishes finished ones with Collect, so a material draws
@@ -42,9 +47,15 @@ class MaterialShaderCache {
     size_t maxShaders = 256;
     // When set, each compiled module's source is written here as <key>.slang.
     std::string dumpDirectory;
+    // When set, compiled SPIR-V is kept here across runs, named by the shader
+    // key and ShaderSourceFingerprint(shaderDirectory), so editing an engine
+    // shader or updating Slang never reuses stale code.
+    std::string spirvCacheDirectory;
   };
   struct Stats {
     size_t pending = 0, ready = 0, failed = 0, rejected = 0, published = 0;
+    // Compiles served from (and written to) the SPIR-V cache.
+    size_t spirvHits = 0, spirvWrites = 0;
     double compileMs = 0, pipelineMs = 0;
   };
 
@@ -86,10 +97,12 @@ class MaterialShaderCache {
     Pipelines pipelines;
     std::string error;
     double compileMs = 0, pipelineMs = 0;
+    bool spirvHit = false, spirvWritten = false;
   };
   void Compile(const std::shared_ptr<const material::MaterialShader>& shader);
 
   Options _options;
+  uint64_t _fingerprint = 0;  // Of the shader directory, for the SPIR-V cache
   PipelineFactory _factory;
   std::map<uint64_t, Entry> _entries;
   Stats _stats;

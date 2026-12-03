@@ -47,6 +47,9 @@ struct RendererCreateInfo {
   std::string pipelineCachePath;
   // Optional: write every generated material module here (<key>.slang).
   std::string materialDumpDirectory;
+  // Optional directory for compiled material SPIR-V, reused across runs
+  // (MaterialShaderCache::Options::spirvCacheDirectory).
+  std::string shaderCacheDirectory;
 };
 
 struct ExternalImageDesc {

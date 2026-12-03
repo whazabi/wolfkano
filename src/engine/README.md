@@ -113,6 +113,15 @@ fails, the default shader draws the material's `SurfaceMaterial` constants
 (the record header). `WaitForMaterialShaders` blocks until queued compiles
 finish. The glTF loader converts its materials to `gltf_pbr` documents.
 
+Set `RendererCreateInfo::shaderCacheDirectory` to keep compiled material
+SPIR-V across runs. A file is named by the shader key and
+`ShaderSourceFingerprint`, a hash of the Slang build tag and every `.slang`
+file in the shader directory, so an edited engine shader or a new Slang never
+reuses stale code. Files are validated (header, key, fingerprint, size) and
+written atomically; unreadable ones are recompiled and rewritten. Stats:
+`materialSpirvCacheHits`, `materialSpirvCacheWrites`. `pipelineCachePath`
+keeps the Vulkan pipeline cache.
+
 Shadow maps honor opacity. A generated material is masked
 (`MaterialInstance::masked`, header flag `kMaterialFlagShadowMasked`) when an
 opacity input of its surface (`opacity`, `geometry_opacity`, glTF's

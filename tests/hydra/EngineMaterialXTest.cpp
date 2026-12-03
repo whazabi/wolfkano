@@ -15,6 +15,8 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <chrono>
+#include <filesystem>
 #include <glm/gtc/matrix_transform.hpp>
 #include <iostream>
 #include <string_view>
@@ -76,6 +78,12 @@ int main(int argc, char** argv) {
   RendererCreateInfo info{context, argv[1], 2, submit};
   info.materialLibrary = argv[2];
   info.materialShaderThreads = 2;
+  // A fresh SPIR-V cache for this run.
+  const auto spirvCache = std::filesystem::temp_directory_path() /
+                          ("wolfi-spirv-test-" +
+                           std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  std::filesystem::remove_all(spirvCache);
+  info.shaderCacheDirectory = spirvCache.string();
   auto renderer = std::make_unique<Renderer>(info);
 
   // Columns of the 40 x 16 output, 8 pixels each.
@@ -255,6 +263,30 @@ int main(int argc, char** argv) {
   render();
   if (stat("materialPipelines") != 2 || stat("materialInstances") != 3)
     Fail("removing the image material should release its pipeline and instance");
+
+  // The SPIR-V cache (M6): the first renderer wrote its three shaders. A new
+  // renderer serves the scene's two shapes from it and draws the same; after
+  // truncating every file, the next one compiles and rewrites them.
+  if (stat("materialSpirvCacheWrites") != 3 || stat("materialSpirvCacheHits") != 0)
+    Fail("the first renderer should write three SPIR-V cache files");
+  for (const bool corrupt : {false, true}) {
+    if (corrupt)
+      for (const auto& entry : std::filesystem::directory_iterator(spirvCache))
+        std::filesystem::resize_file(entry.path(), 10);
+    renderer = std::make_unique<Renderer>(info);
+    renderer->Sync(scene, images);
+    renderer->WaitForMaterialShaders();
+    render();
+    check(corrupt ? "recompiled" : "cached", 0, {255, 0, 0});
+    check(corrupt ? "recompiled" : "cached", 2, {255, 255, 0});
+    const double hits = stat("materialSpirvCacheHits"), writes = stat("materialSpirvCacheWrites");
+    std::cout << (corrupt ? "after truncating the cache: " : "from the cache: ") << hits
+              << " hits, " << writes << " writes, " << stat("materialShaderCompileMs")
+              << " ms\n";
+    if (corrupt ? hits != 0 || writes != 2 : hits != 2 || writes != 0)
+      Fail(corrupt ? "truncated cache files should be recompiled and rewritten"
+                   : "a new renderer should compile nothing it has cached");
+  }
 
   // glTF: the loader's gltf_pbr document. The quad is black with no
   // specular and an sRGB emissive texture (0, 128, 255), which the shader
@@ -442,6 +474,7 @@ int main(int argc, char** argv) {
 
   std::cout << "material shaders: " << stat("materialShaderCompileMs") << " ms Slang, "
             << stat("materialPipelineMs") << " ms pipelines\n";
+  std::filesystem::remove_all(spirvCache);
   if (failures) return 1;
   std::cout << "PASS: generated material shaders, stand-ins, sharing and release\n";
   return 0;

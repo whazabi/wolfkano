@@ -191,6 +191,11 @@ HdWolfiEngineAdapter::HdWolfiEngineAdapter(Hgi* hgi) {
   // HD_WOLFI_DUMP_SHADERS: a directory, or any other value for a temporary one.
   if (std::getenv("HD_WOLFI_DUMP_SHADERS"))
     info.materialDumpDirectory = HdWolfiDumpDirectory().string();
+  // Compiled material shaders and pipelines persist across sessions.
+  if (const auto cache = HdWolfiCacheDirectory(); !cache.empty()) {
+    info.shaderCacheDirectory = (cache / "spirv").string();
+    info.pipelineCachePath = (cache / "pipelines.bin").string();
+  }
   info.submitImmediate = [this](const auto& record) { SubmitImmediate(record); };
   info.submitBufferCopies = [this](const auto& record) { SubmitImmediate(record, true); };
   _engine = std::make_unique<whzengine::Renderer>(std::move(info));

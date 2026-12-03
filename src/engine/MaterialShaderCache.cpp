@@ -1,9 +1,14 @@
 #include "MaterialShaderCache.h"
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
+#include <thread>
 
 #include "core/ShaderCompiler.h"
 
@@ -18,10 +23,96 @@ std::string KeyName(uint64_t key) {
   std::snprintf(name, sizeof(name), "%016llx", static_cast<unsigned long long>(key));
   return name;
 }
+
+// SPIR-V cache files: this header, then the G-buffer and shadow words.
+struct SpirvFileHeader {
+  uint32_t magic = 0x56505357;  // "WSPV"
+  uint32_t version = 1;
+  uint64_t key = 0, fingerprint = 0;
+  uint32_t gbufferWords = 0, shadowWords = 0;
+};
+static_assert(sizeof(SpirvFileHeader) == 32);
+
+std::filesystem::path SpirvFile(const std::string& directory, uint64_t key,
+                                uint64_t fingerprint) {
+  return std::filesystem::path(directory) /
+         (KeyName(material::ShaderKey(KeyName(key) + KeyName(fingerprint))) + ".spv");
+}
+
+bool ReadSpirv(const std::filesystem::path& file, uint64_t key, uint64_t fingerprint,
+               std::vector<uint32_t>& gbuffer, std::vector<uint32_t>& shadow) {
+  std::ifstream in(file, std::ios::binary);
+  if (!in) return false;
+  const std::string data{std::istreambuf_iterator<char>(in), {}};
+  SpirvFileHeader header, expected;
+  if (data.size() < sizeof(header)) return false;
+  std::memcpy(&header, data.data(), sizeof(header));
+  if (header.magic != expected.magic || header.version != expected.version ||
+      header.key != key || header.fingerprint != fingerprint || !header.gbufferWords ||
+      !header.shadowWords ||
+      data.size() != sizeof(header) +
+                         4ull * (uint64_t(header.gbufferWords) + header.shadowWords))
+    return false;
+  gbuffer.resize(header.gbufferWords);
+  shadow.resize(header.shadowWords);
+  std::memcpy(gbuffer.data(), data.data() + sizeof(header), gbuffer.size() * 4);
+  std::memcpy(shadow.data(), data.data() + sizeof(header) + gbuffer.size() * 4,
+              shadow.size() * 4);
+  return true;
+}
+
+// Written to a temporary file and renamed, so concurrent writers and crashes
+// never leave a torn file under the final name.
+bool WriteSpirv(const std::filesystem::path& file, uint64_t key, uint64_t fingerprint,
+                const std::vector<uint32_t>& gbuffer, const std::vector<uint32_t>& shadow) {
+  static std::atomic<uint64_t> counter{0};
+  std::error_code error;
+  std::filesystem::create_directories(file.parent_path(), error);
+  const auto temporary =
+      std::filesystem::path(file).concat(".tmp" + std::to_string(counter++) + "-" +
+                                         KeyName(uint64_t(std::hash<std::thread::id>{}(
+                                             std::this_thread::get_id()))));
+  SpirvFileHeader header;
+  header.key = key;
+  header.fingerprint = fingerprint;
+  header.gbufferWords = uint32_t(gbuffer.size());
+  header.shadowWords = uint32_t(shadow.size());
+  {
+    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(&header), sizeof(header));
+    out.write(reinterpret_cast<const char*>(gbuffer.data()), std::streamsize(gbuffer.size() * 4));
+    out.write(reinterpret_cast<const char*>(shadow.data()), std::streamsize(shadow.size() * 4));
+    if (!out) {
+      std::filesystem::remove(temporary, error);
+      return false;
+    }
+  }
+  std::filesystem::rename(temporary, file, error);
+  if (error) std::filesystem::remove(temporary, error);
+  return !error;
+}
 }  // namespace
 
+uint64_t ShaderSourceFingerprint(const std::string& shaderDirectory) {
+  std::vector<std::filesystem::path> files;
+  std::error_code error;
+  for (const auto& entry : std::filesystem::directory_iterator(shaderDirectory, error))
+    if (entry.path().extension() == ".slang") files.push_back(entry.path());
+  std::sort(files.begin(), files.end());
+  std::ostringstream all;
+  all << "wolfi-material-spirv 1\n" << whzcore::SlangBuildTag() << "\n";
+  for (const auto& file : files) {
+    std::ifstream in(file, std::ios::binary);
+    all << file.filename().string() << "\n" << in.rdbuf() << "\n";
+  }
+  return material::ShaderKey(all.str());
+}
+
 MaterialShaderCache::MaterialShaderCache(Options options, PipelineFactory factory)
-    : _options(std::move(options)), _factory(std::move(factory)) {}
+    : _options(std::move(options)), _factory(std::move(factory)) {
+  if (!_options.spirvCacheDirectory.empty())
+    _fingerprint = ShaderSourceFingerprint(_options.shaderDirectory);
+}
 
 MaterialShaderCache::~MaterialShaderCache() {
   if (_pool) _pool->wait();
@@ -63,9 +154,18 @@ void MaterialShaderCache::Compile(const std::shared_ptr<const material::Material
           << source;
     }
     auto start = Clock::now();
-    const auto spirv =
-        compiler->compile(
-        name, source, std::vector<std::string>{"fragmentWithPicking", "fragmentShadow"});
+    std::vector<std::vector<uint32_t>> spirv(2);
+    const bool cached = !_options.spirvCacheDirectory.empty();
+    const auto file =
+        cached ? SpirvFile(_options.spirvCacheDirectory, shader->key, _fingerprint)
+               : std::filesystem::path();
+    result.spirvHit = cached && ReadSpirv(file, shader->key, _fingerprint, spirv[0], spirv[1]);
+    if (!result.spirvHit) {
+      spirv = compiler->compile(
+          name, source, std::vector<std::string>{"fragmentWithPicking", "fragmentShadow"});
+      if (cached)
+        result.spirvWritten = WriteSpirv(file, shader->key, _fingerprint, spirv[0], spirv[1]);
+    }
     result.compileMs = Ms(start);
     start = Clock::now();
     result.pipelines = _factory(spirv[0], spirv[1], name);
@@ -91,6 +191,8 @@ size_t MaterialShaderCache::Collect() {
   for (auto& result : done) {
     _stats.compileMs += result.compileMs;
     _stats.pipelineMs += result.pipelineMs;
+    _stats.spirvHits += result.spirvHit;
+    _stats.spirvWrites += result.spirvWritten;
     --_stats.pending;
     auto it = _entries.find(result.key);
     // Retain dropped it while it compiled (and it may have been requested

@@ -217,3 +217,13 @@ target_link_libraries(HdWolfiSkinningSceneIndexTest PRIVATE
     ${HD_WOLFI_HOST_VULKAN} hdWolfi whazabi_engine usdImaging hdsi hd usd Threads::Threads)
 add_test(NAME HdWolfiSkinningSceneIndexTest COMMAND HdWolfiSkinningSceneIndexTest)
 set_tests_properties(HdWolfiSkinningSceneIndexTest PROPERTIES LABELS "hydra;cpu" TIMEOUT 60)
+
+# Hydra renderers cache compiled shaders in the user's cache directory by
+# default (HdWolfiCacheDirectory); tests use one in the build tree.
+get_property(_wolfi_tests DIRECTORY PROPERTY TESTS)
+foreach(_wolfi_test IN LISTS _wolfi_tests)
+  if(_wolfi_test MATCHES "^HdWolfi")
+    set_property(TEST ${_wolfi_test} APPEND PROPERTY ENVIRONMENT
+                 "HD_WOLFI_SHADER_CACHE=${CMAKE_CURRENT_BINARY_DIR}/hdwolfi-cache")
+  endif()
+endforeach()

@@ -34,6 +34,11 @@ Slang::ComPtr<slang::ISession> createSlangSession(
   return session;
 }
 
+std::string SlangBuildTag() {
+  const char* tag = spGetBuildTagString();
+  return tag ? tag : "";
+}
+
 std::vector<uint32_t> linkSlangEntryPoint(slang::ISession& session, slang::IModule& module,
                                           const std::string& entryPointName,
                                           const std::string& label) {

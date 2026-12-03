@@ -17,6 +17,12 @@ std::filesystem::path HdWolfiMaterialLibraryRoot();
 // that is a directory path, otherwise <temp>/hdwolfi-shaders.
 std::filesystem::path HdWolfiDumpDirectory();
 
+// Where compiled material SPIR-V and the Vulkan pipeline cache persist:
+// HD_WOLFI_SHADER_CACHE when set (empty or "0" disables caching: returns an
+// empty path), else $XDG_CACHE_HOME/hdwolfi, ~/.cache/hdwolfi, or on Windows
+// %LOCALAPPDATA%/hdwolfi.
+std::filesystem::path HdWolfiCacheDirectory();
+
 // Converts a material prim's network to HdWolfiMaterialData. The network is
 // the mtlx render context's, else the universal one; its surface terminal
 // becomes a MaterialX document (UsdPreviewSurface nodes are renamed to their
