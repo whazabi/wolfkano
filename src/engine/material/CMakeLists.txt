@@ -3,8 +3,12 @@
 # USD: Hydra converts its networks to MaterialX documents before handing them
 # over.
 add_library(whazabi_material STATIC
+    MaterialGenerator.cpp
+    MaterialGenerator.h
     MaterialLibrary.cpp
     MaterialLibrary.h
+    WolfiShaderGenerator.cpp
+    WolfiShaderGenerator.h
 )
 target_include_directories(whazabi_material PUBLIC ${CMAKE_CURRENT_LIST_DIR}/../../)
 target_compile_features(whazabi_material PUBLIC cxx_std_20)

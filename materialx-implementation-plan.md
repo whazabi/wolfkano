@@ -25,7 +25,7 @@ Branch: `materialX`. Updated 2026-12-03.
 | M0 – Toolchain | Done on Linux (Windows not checked). All 19 tests pass |
 | M1 – Engine infrastructure | Done on Linux: source compilation, `layoutFrom`, pipeline cache, sampler table, mips, `file\|format` texture key, `MaterialHeader` records and binned draws/culling, all tested. Prefetch over material textures moves to M4/M5 |
 | M2 – G-buffer repack and BSDF | Done on Linux: positions reconstructed from depth, G-buffer repacked, `bsdf.slang` (coat, sheen, specular color, thin-walled transmission, energy compensation) with a GPU-computed lookup table; white furnace, lookup table and CPU coat/sheen/transmission references tested. All 20 tests pass |
-| M3 – Code-generation library | Not started |
+| M3 – Code-generation library | Done on Linux: `genwolfi` (a GenSlang subclass) generates a pattern-graph module per graph shape with every value in the material record; the 10 MaterialX examples and Wolfi's fixtures compile as G-buffer modules; key stability, parameter values, texture bindings and a GPU layout round trip tested. All 21 tests pass |
 | M4 – Runtime integration | Not started |
 | M5 – Hydra | Not started |
 | M6 – Extras | Not started |
@@ -134,6 +134,33 @@ Branch: `materialX`. Updated 2026-12-03.
     - White furnace on the GPU: white metal, a white dielectric, and that dielectric under white sheen, coat, or both, at roughness 0.25–1 and NdotV 0.2–0.95. Direct integration of `evaluateBsdf` gives 1 ± 0.012; `evaluateAmbient` in a uniform environment gives 1 ± 1e-4.
   - No golden images exist in ctest, so nothing needed re-baselining.
 - **M2 open items:** none. The coat normal map and opacity cutout in shadow pipelines stay in M6.
+
+### M3 log
+- **Shader split, done** (all earlier tests unchanged; `EngineRendererTest --validate` clean):
+  - `gbuffer.slang` keeps the vertex stage; the fragment stage moved to `gbuffer_material.slang` (`shadeGBuffer`, `fragmentMain`, `fragmentWithPicking`), which calls `wolfiLoadParams(header)`, `wolfiSetVertexData(v)` and `wolfiEvaluate()`.
+  - `material_default.slang` implements those three for the default material (header plus four textures); it reproduces the old `evaluateDefaultMaterial` exactly. `gbuffer.slang` includes it, so the fallback pipeline is unchanged.
+  - `material_prelude.slang` (`WOLFI_PRELUDE_VERSION 1`) is what generated modules include: `WolfiSurface` (= `GBufferSurface`), `WolfiVertexData`, a bindless `SamplerTexture2D { int image; int sampler; }` with GenSlang's `texture`/`textureLod`/`textureGrad`/`textureSize` helpers (image −1 reads 0), and `wolfiLoad*` helpers for every parameter type.
+  - `material_surfaces.slang`: `wolfi_standard_surface`, `wolfi_open_pbr_surface`, `wolfi_gltf_pbr`, `wolfi_usd_preview_surface`, `wolfi_surface_unlit`, `wolfi_mix_surface`, each mapping its node's inputs onto `WolfiSurface` (coat tints base and specular; sheen and fuzz share the sheen lobe; subsurface and transmission tint toward their colors; USD's specular workflow sets specular color with F0 1; unlit is emission only; mix lerps every field).
+  - `SamplerIndex.h` holds the Vulkan-free part of `SamplerTable.h`, so the material library computes sampler indices without Vulkan.
+- **Generator, done and tested** (`MaterialGeneratorTest`):
+  - `WolfiShaderGenerator` (target `genwolfi`, `VERSION 1`) subclasses `mx::SlangShaderGenerator`, overrides `generate` to emit only the pixel stage, and turns lighting off. The surfaceshader type becomes `WolfiSurface`.
+  - Every public input is a `static` global (interface SHADER_INTERFACE_COMPLETE) that the generated `wolfiLoadParams` reads from the record at offsets computed on the CPU: 4-byte aligned; floats/ints/bools 4 bytes, vectors 8–16, matrices row by row (36/64), textures 8 (image, sampler). Unsupported types throw.
+  - Geometry nodes read `WolfiVertexData` through `wolfiSetVertexData`: world position/normal/tangent/bitangent; texcoord 0/1 and color 0 slots; primvars through a name → slot table (`DefaultPrimvarSlots`: st, uv, UVMap, map1, … → texcoord 0; displayColor, Cd, … → color 0). Unknown primvars read 0 with a warning.
+  - Color management happens in the shader (target `lin_rec709`), so textures upload unconverted. Image lookups flip V (`mx_transform_uv_vflip`) because the engine's UV origin is top-left.
+  - `MaterialGenerator::Generate` returns a `MaterialInstance`: the shared `MaterialShader` (key, source, layout), the parameter bytes (texture images −1, sampler-table index already written), texture bindings (file, colorspace, sampler from `uaddressmode`/`vaddressmode`/`filtertype` or UsdUVTexture `wrapS`/`wrapT`), primvars and warnings. `GBufferModuleSource` appends `gbuffer_material.slang`.
+  - Normalization copies the graph behind the surface shader into a fresh document: flattened out of node graphs, nodes renamed n0, n1, … depth-first over inputs sorted by name, filenames resolved, colorspace and unit kept. `ShaderKey` is FNV-1a 64 over the source, which carries the generator, MaterialX and prelude versions.
+  - Tests: all 10 MaterialX examples plus 2 Wolfi fixtures (textured unlit with clamp/mirror/nearest; a mix of standard_surface and open_pbr reading primvar `st` and vertex color) generate and compile for both G-buffer entry points. Key fixtures (`tests/hydra/resources/mtlx/wolfi/keys/`): a renamed, re-valued, flattened, re-ordered brass shares brass's key; brass with one more connection does not; unlit with other sampling and values shares unlit's key with a different sampler index. The three OpenPBR examples share one key. A compute shader appended to each generated module calls its `wolfiLoadParams` and stores every field back; the bytes match the CPU's for all 15 materials.
+- **Deviations:**
+  - Surface nodes are C++ `ShaderNodeImpl`s that fill a `<function>_inputs` struct by input name and call the Slang function, instead of source implementations: `standard_surface`'s two nodedefs order inputs differently, and named fields make the order irrelevant.
+  - There is no separate interface file; `gbuffer_material.slang` is the shared fragment stage.
+  - Normalization does not drop unconnected inputs at their defaults: values never reach the source, so they cannot change the key.
+  - Texcoord 1 and color 0 have no vertex data yet: texcoord 1 repeats texcoord 0 and color 0 is white until M4 adds the streams.
+  - Object-space position and normal are approximated by world space, with a warning (marble uses `positionObject`).
+  - Closure nodes (BSDF/EDF/VDF) outside the supported surface shaders make `Generate` throw; M4 draws such materials with the default shader.
+  - The masked-shadow entry point stays in M6 with the shadow cutout.
+- **Validation:** `EngineRendererTest --validate` is clean with the split shaders. `MaterialGeneratorTest --validate` (new flag) reports no core-validation errors, but `Context` turns on GPU-assisted validation, which instruments the ~20 KB generated modules so heavily that a single round-trip dispatch exceeds the 4 s fence wait and the driver resets the device. Run it without `--validate`.
+- **Finding:** Slang warns that `fragmentMain` "implicitly upgrades" the SPIR-V 1.3 profile (sparse residency, min LOD, …) for generated modules and the default material alike. The emitted SPIR-V declares only `Shader`, `RuntimeDescriptorArray` and `ShaderNonUniform`; the list is the capability union of the bindless sampling intrinsics.
+- **M3 open items:** none.
 
 ## Architecture in one paragraph
 

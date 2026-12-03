@@ -137,6 +137,20 @@ add_test(NAME WhazabiMaterialXToolchainTest
         "${CMAKE_CURRENT_BINARY_DIR}/materialx-generated")
 set_tests_properties(WhazabiMaterialXToolchainTest PROPERTIES LABELS "engine;cpu" TIMEOUT 120)
 
+# M3: genwolfi generation, normalization keys and parameter layouts.
+add_executable(WhazabiMaterialGeneratorTest MaterialGeneratorTest.cpp)
+target_include_directories(WhazabiMaterialGeneratorTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(WhazabiMaterialGeneratorTest PRIVATE whazabi_material whazabi_engine)
+add_dependencies(WhazabiMaterialGeneratorTest WhazabiMaterialXTestLibraries)
+add_test(NAME WhazabiMaterialGeneratorTest
+    COMMAND WhazabiMaterialGeneratorTest
+        "${CMAKE_CURRENT_BINARY_DIR}/materialx"
+        "${CMAKE_SOURCE_DIR}/src/engine/shaders"
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/mtlx/examples"
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/mtlx/wolfi"
+        "${CMAKE_CURRENT_BINARY_DIR}/materialx-wolfi")
+set_tests_properties(WhazabiMaterialGeneratorTest PROPERTIES LABELS "engine;gpu" TIMEOUT 180)
+
 add_executable(WhazabiShaderCompilerTest ShaderCompilerTest.cpp)
 target_include_directories(WhazabiShaderCompilerTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(WhazabiShaderCompilerTest PRIVATE whazabi_core)

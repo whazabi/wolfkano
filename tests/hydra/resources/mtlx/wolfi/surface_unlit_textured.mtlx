@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<materialx version="1.39" colorspace="lin_rec709">
+  <!-- An unlit surface whose emission comes from an sRGB texture. -->
+  <image name="emission_image" type="color3">
+    <input name="file" type="filename" value="emission.png" colorspace="srgb_texture" />
+    <input name="uaddressmode" type="string" value="clamp" />
+    <input name="vaddressmode" type="string" value="mirror" />
+    <input name="filtertype" type="string" value="closest" />
+  </image>
+  <surface_unlit name="unlit" type="surfaceshader">
+    <input name="emission" type="float" value="2.0" />
+    <input name="emission_color" type="color3" nodename="emission_image" />
+    <input name="opacity" type="float" value="0.75" />
+  </surface_unlit>
+  <surfacematerial name="Unlit" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodename="unlit" />
+  </surfacematerial>
+</materialx>

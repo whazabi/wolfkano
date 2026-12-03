@@ -3,8 +3,34 @@
   <!--
     Wolfi's code-generation target. It inherits genslang, so every standard
     node uses MaterialX's Slang implementation unless this library overrides
-    it. Surface shader implementations that fill WolfiSurface are added here
-    in milestone M3 of materialx-implementation-plan.md.
+    it.
+
+    The surface shader nodes are overridden: WolfiShaderGenerator registers a
+    C++ implementation under each name below that calls `function` from
+    engine/shaders/material_surfaces.slang, which fills the G-buffer's
+    WolfiSurface instead of building BSDF closures.
   -->
   <targetdef name="genwolfi" inherit="genslang" />
+
+  <implementation name="IM_standard_surface_surfaceshader_genwolfi"
+                  nodedef="ND_standard_surface_surfaceshader" target="genwolfi"
+                  function="wolfi_standard_surface" />
+  <implementation name="IM_standard_surface_surfaceshader_100_genwolfi"
+                  nodedef="ND_standard_surface_surfaceshader_100" target="genwolfi"
+                  function="wolfi_standard_surface" />
+  <implementation name="IM_open_pbr_surface_surfaceshader_genwolfi"
+                  nodedef="ND_open_pbr_surface_surfaceshader" target="genwolfi"
+                  function="wolfi_open_pbr_surface" />
+  <implementation name="IM_gltf_pbr_surfaceshader_genwolfi"
+                  nodedef="ND_gltf_pbr_surfaceshader" target="genwolfi"
+                  function="wolfi_gltf_pbr" />
+  <implementation name="IM_UsdPreviewSurface_surfaceshader_genwolfi"
+                  nodedef="ND_UsdPreviewSurface_surfaceshader" target="genwolfi"
+                  function="wolfi_usd_preview_surface" />
+  <implementation name="IM_surface_unlit_genwolfi"
+                  nodedef="ND_surface_unlit" target="genwolfi"
+                  function="wolfi_surface_unlit" />
+  <implementation name="IM_mix_surfaceshader_genwolfi"
+                  nodedef="ND_mix_surfaceshader" target="genwolfi"
+                  function="wolfi_mix_surface" />
 </materialx>

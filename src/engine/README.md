@@ -16,6 +16,11 @@ There is no engine GLSL fallback. Installed bundles include the Slang compiler
 and SPIR-V optimizer library.
 
 The bindless path uses `common.slang`, `gbuffer.slang` and `shadowPass.slang`.
+`gbuffer.slang` holds the vertex stage; the fragment stage is
+`gbuffer_material.slang`, which evaluates a material module through
+`wolfiLoadParams`, `wolfiSetVertexData` and `wolfiEvaluate`. The default
+material (`material_default.slang`) reads the header and four textures;
+generated MaterialX materials replace it (`material/` below).
 The renderer packs object-space vertices and builds texture, material and draw
 tables. Each batch records one multi-draw indirect command per pass.
 
@@ -38,7 +43,7 @@ shader; each bin is its own indirect draw, and a push constant gives the
 vertex shader the bin's first command slot. GPU culling compacts every bin into
 its own range with its own count. Textures upload with a full mip chain, and set
 2 is a fixed table of 32 samplers (address mode u × v × linear/nearest,
-`SamplerTable.h`). The index buffer stores batch-absolute vertex
+`SamplerTable.h`; the index encoding is in `SamplerIndex.h`). The index buffer stores batch-absolute vertex
 indices, so every draw has a zero vertex offset. A geometry splits into parts
 when it would exceed a batch's vertex or index limit, and a part is never split
 across batches. The `batchVertices` and `batchIndices` stats report the totals.
@@ -78,6 +83,20 @@ reflect all the energy of a uniform environment. The directional albedos come
 from a 128² table (`BrdfLut`, `brdf_lut.slang`: split-sum A and B, sheen
 albedo) that the first recorded frame computes; lighting samples it at
 binding 14.
+
+MaterialX materials compile through `material/` (`whazabi_material`, no
+Vulkan). `WolfiShaderGenerator` is MaterialX's Slang generator retargeted as
+`genwolfi`: it emits only the pattern graph, ending in Wolfi's surface-node
+functions (`material_surfaces.slang`), which fill a `GBufferSurface`. Every
+input value, texture indices included, is read from the material record by
+the generated `wolfiLoadParams`, so materials with the same graph shape share
+one source, one key (`ShaderKey`) and one pipeline. `MaterialGenerator`
+normalizes a material (flattened, nodes renamed in a fixed walk), generates
+it and returns a `MaterialInstance`: the shared shader with its parameter
+layout, the parameter bytes, texture bindings with sampler-table indices and
+color spaces (the shader decodes color spaces, so textures upload
+unconverted), and the primvars it reads. `GBufferModuleSource` makes the
+complete fragment module; generated modules include `material_prelude.slang`.
 
 Other algorithms follow the original `examples/mesh/resources/shaders` sources:
 tangent-space normal reconstruction, metallic/roughness
