@@ -70,7 +70,10 @@ weight; octahedral shading and geometric normals; emission and coat roughness;
 metallic, roughness, dielectric F0 and coat weight; an RGBA32_UINT target with
 specular color, model flags, sheen, coat normal, transmission, opacity and coat
 F0; velocity. No target stores positions: lighting and SSAO reconstruct them
-from the camera depth (`frame.slang`, which removes the TAA jitter). Materials
+from the camera depth (`frame.slang`, which removes the TAA jitter). Shadow
+lookups move the reconstructed position off its surface, toward the light, by
+the depth's rounding (`worldPositionError`); otherwise surfaces shadow
+themselves wherever it lands just behind the shadow map's depth. Materials
 fill a `GBufferSurface`; partial opacity is a screen-space dither that TAA
 resolves.
 

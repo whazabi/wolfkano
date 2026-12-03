@@ -83,6 +83,14 @@ target_compile_definitions(WhazabiEngineRendererTest PRIVATE
 add_test(NAME WhazabiEngineRendererTest COMMAND WhazabiEngineRendererTest)
 set_tests_properties(WhazabiEngineRendererTest PROPERTIES LABELS "engine;gpu" TIMEOUT 60)
 
+add_executable(WhazabiEngineShadowPrecisionTest EngineShadowPrecisionTest.cpp)
+target_include_directories(WhazabiEngineShadowPrecisionTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(WhazabiEngineShadowPrecisionTest PRIVATE whazabi_engine)
+target_compile_definitions(WhazabiEngineShadowPrecisionTest PRIVATE
+    ENGINE_TEST_SHADERS="${CMAKE_SOURCE_DIR}/src/engine/shaders")
+add_test(NAME WhazabiEngineShadowPrecisionTest COMMAND WhazabiEngineShadowPrecisionTest)
+set_tests_properties(WhazabiEngineShadowPrecisionTest PROPERTIES LABELS "engine;gpu" TIMEOUT 60)
+
 add_executable(WhazabiDynamicRenderingParityTest DynamicRenderingParityTest.cpp)
 target_include_directories(WhazabiDynamicRenderingParityTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(WhazabiDynamicRenderingParityTest PRIVATE whazabi_engine)

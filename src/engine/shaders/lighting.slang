@@ -367,6 +367,12 @@ float3 shadeDirect(float4 worldPos, float2 pixel) {
   float3 finalColor = s.emission;
   const float3 V = normalize(frame.camera.xyz - worldPos.xyz);
   const BsdfSetup bsdf = setupBsdf(s, V, brdfLut);
+  // The shadow comparison's bias only covers shadow-map rounding, so shadow
+  // lookups move the reconstructed position off its surface by the camera
+  // depth's rounding. Without this, whole triangles shadow themselves where
+  // the reconstruction lands just behind the surface the shadow map holds.
+  const float positionError =
+      worldPositionError(pixelUv(int2(pixel)), gBufferDepth.Load(int3(int2(pixel), 0)));
 
   for (int i = 0; i < int(frame.ambientCount.w); ++i) {
     Lights light = frame.lights[i];
@@ -396,8 +402,11 @@ float3 shadeDirect(float4 worldPos, float2 pixel) {
     const bool lit = dot(s.shadingNormal, L) > 0.0 || s.transmission > 0.0 ||
                      (s.coatWeight > 0.0 && dot(s.coatNormal, L) > 0.0);
     if (!lit || attenuation <= 0.0) continue;
-    float vis =
-        shadowVisibility(light, face, layer + face, worldPos, s.geometricNormal, pixel);
+    // Toward the light's side: transmission also lights from behind.
+    const float3 offset = (dot(s.geometricNormal, L) >= 0.0 ? positionError : -positionError) *
+                          s.geometricNormal;
+    float vis = shadowVisibility(light, face, layer + face, float4(worldPos.xyz + offset, 1.0),
+                                 s.geometricNormal, pixel);
     if (vis <= 0.001) continue;
     finalColor += evaluateBsdf(bsdf, L) * light.color.rgb * (attenuation * vis);
   }

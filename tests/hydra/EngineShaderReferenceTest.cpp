@@ -387,9 +387,9 @@ int main(int argc, char**) {
   light.direction = {0, 0, 1, 0};
   light.color = {.0004f, .0002f, .0001f, 0};
   light.cone = {.34f, .86f, 0, 0};
+  // Orthographic shadow depth z, reversed like the engine's: points nearer
+  // the light above have larger depth (the receiver plane z = 0.5 has 0.5).
   light.shadowVp[0] = glm::mat4(1);
-  light.shadowVp[0][2][2] = -1.f;
-  light.shadowVp[0][3][2] = 1.f;
   auto uniform = buffer(&frame, sizeof(frame), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
   const UniformTransforms transforms{
       glm::mat4(1), glm::mat4(1), glm::mat4(1),
@@ -1078,7 +1078,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       for (int x = 0; x < 4; ++x) {
         const float worldX = -.75f + x * .5f;
         const float worldY = .75f - y * .5f;
-        shadowDepth[y * 4 + x] = .5f - .25f * (worldX - position.x) +
+        shadowDepth[y * 4 + x] = .5f + .25f * (worldX - position.x) -
                                   .125f * (worldY - position.y) +
                                   (blocked && x < 2 ? .05f : 0.f);
       }
@@ -1111,7 +1111,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   // PCSS on a large map, with an opaque plane `height` above the receiver
   // wherever worldX < edge. The receiver has the bound geometric normal, and
-  // its depth falls by `slope` per unit of world X and Y. The blocker search
+  // its depth rises by `slope` per unit of world X and Y. The blocker search
   // taps land many texels away, so a blocker with a small penumbra has no
   // texel within its reach.
   auto planeShadowVisibility = [&](float edge, float height, glm::vec2 slope) {
@@ -1121,7 +1121,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       for (int x = 0; x < size; ++x) {
         const float worldX = -1.f + (x + .5f) * 2.f / size;
         const float worldY = 1.f - (y + .5f) * 2.f / size;
-        planeDepth[size_t(y) * size + x] = .5f - slope.x * (worldX - position.x) -
+        planeDepth[size_t(y) * size + x] = .5f + slope.x * (worldX - position.x) +
                                            slope.y * (worldY - position.y) +
                                            (worldX < edge ? height : 0.f);
       }

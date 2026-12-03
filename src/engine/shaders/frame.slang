@@ -53,3 +53,13 @@ float3 worldPositionFromDepth(float2 uv, float depth) {
   float4 p = mul(frame.inverseViewRotationProjection, float4(ndc, depth, 1.0));
   return frame.camera.xyz + p.xyz / p.w;
 }
+
+// How far worldPositionFromDepth may be from the rasterized surface: the
+// camera depth carries float rounding of a few ulps (measured up to about
+// 3e-6 relative on the Bistro), which moves the position along the view
+// ray. Unprojecting a depth that far off gives the distance for perspective
+// and orthographic cameras alike.
+float worldPositionError(float2 uv, float depth) {
+  return length(worldPositionFromDepth(uv, depth) -
+                worldPositionFromDepth(uv, depth * (1.0 - 4e-6)));
+}
