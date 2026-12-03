@@ -1582,8 +1582,9 @@ struct Renderer::Impl {
     t->ssaoSet = ssaoPass->allocateDescriptorSet();
     constexpr auto sampled = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     constexpr auto storage = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    ssaoPass->updateImageDescriptor(t->ssaoSet, 0, sampled, *t->gbuffer[4],
-                                       nearest->vkSampler());
+    ssaoPass->updateImageDescriptor(t->ssaoSet, 0, sampled, *t->cameraDepth,
+                                       nearest->vkSampler(),
+                                       VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
     ssaoPass->updateImageDescriptor(t->ssaoSet, 1, sampled, *t->gbuffer[1],
                                        nearest->vkSampler());
     ssaoPass->updateImageDescriptor(t->ssaoSet, 2, storage, *t->ao,
@@ -2031,6 +2032,9 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   data.noise.x = !request.enableTAA ? 0.f
                  : taaStill         ? float(r.taaStillFrames)
                                     : float(r.frameIndex % 64);
+  // The camera depth is rendered with the jittered projection.
+  data.noise.y = jitter[3][0];
+  data.noise.z = jitter[3][1];
   f.uniform->copyDataToBuffer(&data, sizeof(data));
   f.uniform->upload();
   stamp(0);

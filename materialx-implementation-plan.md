@@ -24,7 +24,7 @@ Branch: `materialX`. Updated 2026-12-03.
 |---|---|
 | M0 – Toolchain | Done on Linux (Windows not checked). All 19 tests pass |
 | M1 – Engine infrastructure | Done on Linux: source compilation, `layoutFrom`, pipeline cache, sampler table, mips, `file\|format` texture key, `MaterialHeader` records and binned draws/culling, all tested. Prefetch over material textures moves to M4/M5 |
-| M2 – G-buffer repack and BSDF | Not started |
+| M2 – G-buffer repack and BSDF | In progress: positions reconstructed from depth (tested); repack, BSDF and LUT open |
 | M3 – Code-generation library | Not started |
 | M4 – Runtime integration | Not started |
 | M5 – Hydra | Not started |
@@ -102,6 +102,14 @@ Branch: `materialX`. Updated 2026-12-03.
   - Behavior change: textures now use their wrap modes (sampler index from `wrapS`/`wrapT`), and texture/sampler indexing uses `NonUniformResourceIndex`. Emission without a texture comes from the header (zero today).
   - Bug found and fixed: commit 4aef84e dropped the descriptors' reference to the sampler, so a command buffer recorded by a renderer destroyed before submit referenced destroyed samplers (validation error only with `WhazabiEngineRendererTest --validate`). `BindlessDescriptors` now holds the sampler table.
 - **Left for later milestones:** Prefetch still walks `SurfaceMaterial` slots (M4/M5 switch it to the material instance's textures); every material uses bin 0 until M4 compiles material shaders.
+
+### M2 log
+- **Depth reconstruction, done and tested** (`EngineShaderReferenceTest`; all other tests unchanged):
+  - `frame.slang`: `worldPositionFromDepth(uv, depth)` un-projects through `inverseViewRotationProjection` relative to `frame.camera`; `cameraClearDepth()` / `isBackgroundDepth()` replace the position target's `w == 0` coverage test.
+  - The camera depth is rasterized with the TAA-jittered projection, so `Frame.noise.yz` now carries the jitter in NDC (no layout change); reconstruction subtracts it.
+  - `lighting.slang` (`shadeDirect`, `shade`, `resolveHorizon`) and `ssao.slang` read camera depth instead of the position target. SSAO binding 0 is now the camera depth (read-only depth layout). The position target is still written and still bound at lighting binding 4, unused, until the repack.
+  - Tests: the lighting and SSAO fixtures now pass depth maps plus matching camera matrices (an orthographic camera at (0, 0, 2) whose depth 0.25 is the old fixture plane; the SSAO position grids projected through their cameras), and every earlier expectation still holds. New fixture: the G-buffer rendered through a jittered perspective camera, reconstructed on the GPU through `frame.slang` and compared with the stored position target; it fails without the jitter correction (0.11 off).
+  - Finding: on the 4×4 fixture the stored attribute and the reconstruction differ by about 1e-3 world units, because vertices snap to 1/256 pixel and one pixel spans about 0.4 units there. At real resolutions this is far below a pixel.
 
 ## Architecture in one paragraph
 

@@ -16,7 +16,8 @@ struct PushConstant {
 };
 [[vk::push_constant]] ConstantBuffer<PushConstant> pushConstant;
 
-[[vk::binding(0, 0)]] Sampler2D<float4> gBufferPosition;
+// Camera depth (reversed); world positions are reconstructed from it.
+[[vk::binding(0, 0)]] Sampler2D<float> gBufferDepth;
 [[vk::binding(1, 0)]] Sampler2D<float4> gBufferNormal;
 // World-space bent normal and visibility. A zero normal means "use the surface normal".
 [[vk::binding(2, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> outputHorizon;
@@ -26,6 +27,15 @@ struct PushConstant {
 [[vk::binding(6, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> outputIndirect;
 
 static const float pi = 3.14159265359;
+
+// World position of the pixel containing uv; w is 0 for background pixels.
+float4 surfacePosition(float2 uv) {
+  const int2 size = int2(pushConstant.resolution);
+  const int2 pixel = clamp(int2(floor(uv * float2(size))), int2(0), size - 1);
+  const float depth = gBufferDepth.Load(int3(pixel, 0));
+  if (isBackgroundDepth(depth)) return float4(0.0);
+  return float4(worldPositionFromDepth((float2(pixel) + 0.5) / float2(size), depth), 1.0);
+}
 static const uint sliceCount = 4;
 static const uint stepCount = 8;
 // Sine of the minimum elevation above the tangent plane for an occluder.
@@ -48,8 +58,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   outputHorizon[pixel] = float4(0, 0, 0, 1);
   outputIndirect[pixel] = float4(0);
 
-  const float4 worldPos = gBufferPosition.SampleLevel(uv, 0);
-  // The G-buffer stores world space and marks background with w=0.
+  const float4 worldPos = surfacePosition(uv);
+  // Background pixels keep the clear depth.
   if (worldPos.w == 0) return;
   // The geometric normal keeps normal maps from occluding their own surface.
   const float3 worldNormal = normalize(float3(gBufferSpecular.SampleLevel(uv, 0).ba,
@@ -94,7 +104,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         const float offset = max(t * t * screenRadius, float(step) + 1.0);
         const float2 sampleUv = uv + sign * direction * offset / size;
         if (any(sampleUv < 0.0) || any(sampleUv > 1.0)) break;
-        const float4 sampleWorld = gBufferPosition.SampleLevel(sampleUv, 0);
+        const float4 sampleWorld = surfacePosition(sampleUv);
         if (sampleWorld.w == 0) continue;
         const float3 delta = mul(frame.view, sampleWorld).xyz - P;
         const float distance = length(delta);

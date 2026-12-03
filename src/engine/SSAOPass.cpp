@@ -10,7 +10,7 @@ void SSAOPass::initPipeline(whzcore::Context& context, const std::string& direct
   _pipeline = context.createComputePipeline({
       .sets = {{0,
                 {
-                    {0, sampled, 1, compute},  // G-buffer position
+                    {0, sampled, 1, compute},  // Camera depth
                     {1, sampled, 1, compute},  // G-buffer normal
                     {2, storage, 1, compute},  // Bent normal and visibility
                     {3, sampled, 1, compute},  // G-buffer specular (geometric normal XY)

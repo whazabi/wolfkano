@@ -247,9 +247,9 @@ def check(compiler, directory):
                 if module == 'ssao':
                     assert parameters['pushConstant']['type']['elementVarLayout']['binding']['size'] == 80
                     assert {p: parameters[p]['binding']['index'] for p in (
-                        'gBufferPosition', 'gBufferNormal', 'outputHorizon', 'gBufferSpecular',
+                        'gBufferDepth', 'gBufferNormal', 'outputHorizon', 'gBufferSpecular',
                         'frame', 'directRadiance', 'outputIndirect')} == {
-                        'gBufferPosition': 0, 'gBufferNormal': 1, 'outputHorizon': 2,
+                        'gBufferDepth': 0, 'gBufferNormal': 1, 'outputHorizon': 2,
                         'gBufferSpecular': 3, 'frame': 4, 'directRadiance': 5,
                         'outputIndirect': 6}
                 if module == 'culling':

@@ -6,8 +6,9 @@
 layout(set = 0, binding = 0) Sampler2D gBufferWorldNormal;
 layout(set = 0, binding = 1) Sampler2D gBufferSpecular;
 layout(set = 0, binding = 2) Sampler2D gBufferBaseColor;
+// Camera depth (reversed); world positions are reconstructed from it.
 layout(set = 0, binding = 3) Sampler2D<float> gBufferDepth;
-layout(set = 0, binding = 4) Sampler2D gBufferPosition;
+layout(set = 0, binding = 4) Sampler2D gBufferPosition;  // Unused; removed with the repack
 // SSAO: world-space bent normal (zero for the surface normal) and visibility.
 layout(set = 0, binding = 5) Sampler2D ambientOcclusion;
 
@@ -32,6 +33,16 @@ layout(set = 0, binding = 13) Sampler2DArray<float> shadowDepth;
 struct FragmentInput {
   float2 texCoord : TEXCOORD0;
 };
+
+// World position of a pixel's surface; w is 0 for background pixels.
+float4 surfacePosition(int2 pixel) {
+  float2 size;
+  gBufferDepth.GetDimensions(size.x, size.y);
+  pixel = clamp(pixel, int2(0), int2(size) - 1);
+  const float depth = gBufferDepth.Load(int3(pixel, 0));
+  if (isBackgroundDepth(depth)) return float4(0.0);
+  return float4(worldPositionFromDepth((float2(pixel) + 0.5) / size, depth), 1.0);
+}
 
 // BRDF Functions
 // Calculates Fresnel-Schlick approximation.
@@ -345,16 +356,17 @@ struct HorizonResult {
 
 // SSAO rotates its horizon slices in a 4x4 pattern. Average each 4x4
 // neighborhood over samples on the same surface to resolve the pattern.
-HorizonResult resolveHorizon(float2 texCoord, float3 position, float3 normal) {
+HorizonResult resolveHorizon(int2 pixel, float3 position, float3 normal) {
   float2 size;
-  gBufferPosition.GetDimensions(size.x, size.y);
+  gBufferDepth.GetDimensions(size.x, size.y);
   const float tolerance = 0.02 * length(frame.camera.xyz - position) + 1e-6;
   HorizonResult result = {float3(0.0), 0.0, float3(0.0)};
   float weightSum = 0.0;
   for (int y = -2; y < 2; ++y) {
     for (int x = -2; x < 2; ++x) {
-      float2 uv = texCoord + float2(x, y) / size;
-      float4 samplePosition = gBufferPosition.SampleLevel(uv, 0.0);
+      const int2 samplePixel = clamp(pixel + int2(x, y), int2(0), int2(size) - 1);
+      float2 uv = (float2(samplePixel) + 0.5) / size;
+      float4 samplePosition = surfacePosition(samplePixel);
       if (samplePosition.w == 0.0) continue;
       float3 sampleNormal = normalize(gBufferWorldNormal.SampleLevel(uv, 0.0).xyz);
       float plane = abs(dot(normal, samplePosition.xyz - position)) / tolerance;
@@ -427,7 +439,7 @@ float3 shadeDirect(float2 texCoord, float4 worldPos, float2 pixel) {
   return finalColor;
 }
 
-float4 shade(FragmentInput input, float4 worldPos, float3 background) {
+float4 shade(FragmentInput input, int2 pixel, float4 worldPos, float3 background) {
   float3 basecolor = gBufferBaseColor.Sample(input.texCoord).rgb;
   if (worldPos.w == 0.0) {
     if (frame.dome.flags.x != 0.0) return float4(background, 1.0);
@@ -444,7 +456,7 @@ float4 shade(FragmentInput input, float4 worldPos, float3 background) {
   float3 F0 = lerp(float3(0.04), basecolor, metallic);
   float roughness = max(specularData.g, 0.04);
 
-  HorizonResult h = resolveHorizon(input.texCoord, worldPos.xyz, N);
+  HorizonResult h = resolveHorizon(pixel, worldPos.xyz, N);
   // Bend the shading normal as the scan bent the geometric normal.
   float3 bentNormal = dot(h.bentNormal, h.bentNormal) > 0.25
       ? normalize(N + normalize(h.bentNormal) - geometricNormal)
@@ -472,7 +484,7 @@ float4 shade(FragmentInput input, float4 worldPos, float3 background) {
 [shader("fragment")]
 float4 fragmentDirect(FragmentInput input, float4 position : SV_Position) : SV_Target {
   return float4(
-      shadeDirect(input.texCoord, gBufferPosition.Sample(input.texCoord), position.xy), 1.0);
+      shadeDirect(input.texCoord, surfacePosition(int2(position.xy)), position.xy), 1.0);
 }
 
 struct FragmentOutput {
@@ -482,11 +494,12 @@ struct FragmentOutput {
 
 [shader("fragment")]
 FragmentOutput fragmentMain(FragmentInput input, float4 position : SV_Position) {
-  float4 worldPos = gBufferPosition.Sample(input.texCoord);
+  const int2 pixel = int2(position.xy);
+  float4 worldPos = surfacePosition(pixel);
   FragmentOutput output;
   // Sampled before shade() branches on coverage, for valid derivatives.
   const float3 background = domeBackgroundColor(input.texCoord);
-  output.color = shade(input, worldPos, background);
+  output.color = shade(input, pixel, worldPos, background);
   output.depth = frame.settings.z;
   if (worldPos.w != 0.0) {
     float depth = gBufferDepth.Load(int3(int2(position.xy), 0));

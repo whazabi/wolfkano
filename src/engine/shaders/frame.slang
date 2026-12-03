@@ -26,10 +26,30 @@ struct Frame {
     // NDC to camera-relative world space (projection * view without translation)^-1.
     column_major float4x4 inverseViewRotationProjection;
     Dome dome;
-    // X: temporal noise index, which changes every TAA frame.
+    // X: temporal noise index, which changes every TAA frame. YZ: the
+    // G-buffer's TAA jitter in NDC.
     float4 noise;
 };
 #ifndef FRAME_BINDING
 #define FRAME_BINDING 7
 #endif
 [[vk::binding(FRAME_BINDING, 0)]] ConstantBuffer<Frame> frame;
+
+// The camera depth buffer's clear value: background pixels keep it. With a
+// forward-depth export (settings.x) the camera still renders reversed depth.
+float cameraClearDepth() {
+  return frame.settings.x != 0.0 ? 1.0 - frame.settings.z : frame.settings.z;
+}
+
+bool isBackgroundDepth(float depth) {
+  return depth == cameraClearDepth();
+}
+
+// World position of a pixel from its camera depth. uv is the pixel center in
+// [0, 1]; the negative-height viewport maps the top row to NDC Y = 1. The
+// inverse is camera-relative, so large world coordinates keep their precision.
+float3 worldPositionFromDepth(float2 uv, float depth) {
+  float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) - frame.noise.yz;
+  float4 p = mul(frame.inverseViewRotationProjection, float4(ndc, depth, 1.0));
+  return frame.camera.xyz + p.xyz / p.w;
+}

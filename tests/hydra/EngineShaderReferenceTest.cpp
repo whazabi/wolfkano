@@ -15,6 +15,7 @@
 #include "core/Buffer.h"
 #include "core/DynamicRendering.h"
 #include "core/Pipeline.h"
+#include "core/ShaderCompiler.h"
 #include "core/Sampler.h"
 #include "core/Texture.h"
 #include "engine/Camera.h"
@@ -130,7 +131,21 @@ int main(int argc, char**) {
   whzengine::detail::FrameData frame;
   frame.settings.y = 1.f;
   frame.settings.w = .001f;
-  frame.camera = {0, 0, 2, 1};
+  // Lighting and SSAO reconstruct world positions from camera depth through
+  // frame.camera and frame.inverseViewRotationProjection (frame.slang).
+  auto useCamera = [&](const glm::mat4& projection, const glm::mat4& view) {
+    frame.view = view;
+    frame.camera = glm::inverse(view)[3];
+    frame.inverseViewRotationProjection = glm::mat4(glm::inverse(
+        glm::dmat4(projection) * glm::dmat4(glm::dmat3(glm::dmat4(view)))));
+  };
+  // The lighting camera: orthographic at (0, 0, 2) looking down -Z, whose
+  // reversed depth 0.25 lies on the G-buffer quad's plane z = 0.5. Each pixel
+  // of the 4x4 targets then reconstructs the position the G-buffer stores.
+  const glm::mat4 lightingProjection =
+      whzengine::OrthographicProjection(-1, 1, -1, 1, .5, 11. / 6.);
+  useCamera(lightingProjection, glm::translate(glm::mat4(1), glm::vec3(0, 0, -2)));
+  frame.view = glm::mat4(1);
   frame.ambientCount = {.03f, .12f, .24f, 1};
   auto& light = frame.lights[0];
   light.position = {0, 0, 2, whzengine::RenderLight::Spot};
@@ -557,9 +572,11 @@ int main(int argc, char**) {
 
     // Background pixels show the dome image along the view ray.
     frame.dome.flags.x = 1;
-    glm::vec4 noSurface(0);
-    auto emptyPosition = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &noSurface, 16);
-    lighting->updateImageDescriptor(lightSet, 4, sampled, *emptyPosition, nearest->vkSampler());
+    // Background pixels keep the camera's clear depth (0, reversed).
+    const std::array<float, 16> clearDepth{};
+    auto emptyDepth = image(VK_FORMAT_D32_SFLOAT, 4, 4, clearDepth.data(), sizeof(clearDepth));
+    lighting->updateImageDescriptor(lightSet, 3, sampled, *emptyDepth, nearest->vkSampler(),
+                                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
     auto background = drawLighting();
     expect(static_cast<const glm::vec4*>(background->map())[pixel], glm::vec4(radiance, 1),
            "Dome background", 1e-3f);
@@ -595,7 +612,8 @@ int main(int argc, char**) {
              "Minified dome background", .15f * frame.dome.scaleMips.x);
     lighting->updateImageDescriptor(lightSet, 9, sampled, *environment->background,
                                     environmentPass.cubeSampler());
-    lighting->updateImageDescriptor(lightSet, 4, sampled, *outputs[4], nearest->vkSampler());
+    lighting->updateImageDescriptor(lightSet, 3, sampled, *cameraDepth, nearest->vkSampler(),
+                                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
   }
   std::cout << "PASS: dome sun extraction, energy split, world probe lighting and background\n";
   // The receiver passes through the reference pixel with a light-space slope
@@ -701,13 +719,32 @@ int main(int argc, char**) {
   std::cout << "PASS: PCF and PCSS sloped receivers, PCSS contact shadow and outer penumbra\n";
   // SSAO. An unobstructed plane and zero-position background must have
   // full visibility, the surface normal as bent normal and no indirect light.
-  frame.view =
+  // Camera depth of world positions (w = 0: background, the clear depth 0).
+  auto depthOf = [&](const std::vector<glm::vec4>& positions, uint32_t size,
+                     const glm::mat4& projection, const glm::mat4& view) {
+    std::vector<float> depths;
+    for (const auto& p : positions) {
+      const glm::dvec4 clip = glm::dmat4(projection) * glm::dmat4(view) * glm::dvec4(p);
+      depths.push_back(p.w == 0 ? 0.f : float(clip.z / clip.w));
+    }
+    return image(VK_FORMAT_D32_SFLOAT, size, size, depths.data(), depths.size() * sizeof(float));
+  };
+  constexpr auto depthReadOnly = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+  const glm::mat4 flatView =
       glm::lookAtRH(glm::vec3(0, 0, 2), glm::vec3(0, 0, .5f), glm::vec3(0, 1, 0));
+  const glm::mat4 flatProjection = whzengine::OrthographicProjection(-1, 1, -1, 1, .1, 10);
+  useCamera(flatProjection, flatView);
   uniform->copyDataToBuffer(&frame, sizeof(frame));
   uniform->upload();
+  // The G-buffer quad: the plane z = 0.5 through every pixel center.
+  std::vector<glm::vec4> quadPositions;
+  for (int y = 0; y < 4; ++y)
+    for (int x = 0; x < 4; ++x)
+      quadPositions.push_back({(x + .5f) / 2 - 1, 1 - (y + .5f) / 2, .5f, 1});
+  auto quadDepth = depthOf(quadPositions, 4, flatProjection, flatView);
+  auto emptyScanDepth = depthOf(std::vector<glm::vec4>(16), 4, flatProjection, flatView);
   glm::vec4 flatNormal(0, 0, 1, 1), background(0);
   auto normals = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &flatNormal, 16);
-  auto empty = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &background, 16);
   auto dark = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &background, 16);
   auto scanTarget = [&](uint32_t size) {
     return ctx->createTexture(VK_IMAGE_TYPE_2D, VK_FORMAT_R16G16B16A16_SFLOAT, 0,
@@ -765,8 +802,9 @@ int main(int argc, char**) {
     return values;
   };
   for (uint32_t scenario = 0; scenario < 6; ++scenario) {
-    scan->updateImageDescriptor(scanSet, 0, sampled, scenario < 3 ? *outputs[4] : *empty,
-                                nearest->vkSampler());
+    scan->updateImageDescriptor(scanSet, 0, sampled,
+                                scenario < 3 ? *quadDepth : *emptyScanDepth,
+                                nearest->vkSampler(), depthReadOnly);
     SSAOConstants constants;
     constants.frame = scenario;
     const auto [horizon, indirect] = runScan(constants);
@@ -807,20 +845,22 @@ int main(int argc, char**) {
     glm::vec4 transformedNormal = world * glm::vec4(planeNormal, 0);
     const glm::vec4 packedSpecular(0, 0, transformedNormal.x, transformedNormal.y);
     transformedNormal.w = transformedNormal.z;
-    auto positionsMap = image(VK_FORMAT_R32G32B32A32_SFLOAT, 32, 32, positions.data(),
-                              positions.size() * sizeof(glm::vec4));
     auto normalsMap = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &transformedNormal, 16);
     auto specularMap = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &packedSpecular, 16);
-    frame.view = glm::translate(glm::mat4(1), glm::vec3(0, 0, -2)) * glm::inverse(world);
-    uniform->copyDataToBuffer(&frame, sizeof(frame));
-    uniform->upload();
-    scan->updateImageDescriptor(scanSet, 0, sampled, *positionsMap, nearest->vkSampler());
-    scan->updateImageDescriptor(scanSet, 1, sampled, *normalsMap, nearest->vkSampler());
-    scan->updateImageDescriptor(scanSet, 3, sampled, *specularMap, nearest->vkSampler());
     SSAOConstants constants;
     constants.resolution = {32, 32};
     if (perspective)
       constants.projection = whzengine::PerspectiveProjection(glm::radians(60.0), 1, .1, 4000);
+    const glm::mat4 view =
+        glm::translate(glm::mat4(1), glm::vec3(0, 0, -2)) * glm::inverse(world);
+    useCamera(constants.projection, view);
+    uniform->copyDataToBuffer(&frame, sizeof(frame));
+    uniform->upload();
+    auto positionsDepth = depthOf(positions, 32, constants.projection, view);
+    scan->updateImageDescriptor(scanSet, 0, sampled, *positionsDepth, nearest->vkSampler(),
+                                depthReadOnly);
+    scan->updateImageDescriptor(scanSet, 1, sampled, *normalsMap, nearest->vkSampler());
+    scan->updateImageDescriptor(scanSet, 3, sampled, *specularMap, nearest->vkSampler());
     const auto [horizon, indirect] = runScan(constants);
     auto at = [](const std::vector<glm::vec4>& values, int x, int y) {
       return values[y * 32 + x];
@@ -888,6 +928,96 @@ int main(int argc, char**) {
     auto result = read(*outputs[i], 16 * 16);
     expect(static_cast<const glm::vec4*>(result->map())[pixel], fallback[i],
            "Reference material fallback");
+  }
+
+  // Depth reconstruction (frame.slang) returns the positions the G-buffer
+  // rasterized, through a perspective camera with a TAA jitter of a fraction
+  // of a pixel; background pixels keep the clear depth.
+  {
+    const glm::mat4 projection = whzengine::PerspectiveProjection(glm::radians(50.0), 1, .2, 50);
+    const glm::mat4 view = glm::lookAtRH(glm::vec3(.6f, .5f, 2.2f), glm::vec3(1, 1, .5f),
+                                         glm::vec3(0, 1, 0));
+    glm::mat4 jitter(1);
+    jitter[3][0] = .3f * 2 / 4;   // 0.3 pixel in X on the 4x4 target
+    jitter[3][1] = -.2f * 2 / 4;  // and -0.2 in Y
+    const UniformTransforms jittered{glm::mat4(1), view, jitter * projection, view, jitter};
+    viewTransforms->copyDataToBuffer(&jittered, sizeof(jittered));
+    viewTransforms->upload();
+    drawBuffer->copyDataToBuffer(&draw, sizeof(draw));
+    drawBuffer->upload();
+    drawGeometry();
+    viewTransforms->copyDataToBuffer(&transforms, sizeof(transforms));
+    viewTransforms->upload();
+
+    frame = referenceFrame;
+    useCamera(projection, view);
+    frame.noise.y = jitter[3][0];
+    frame.noise.z = jitter[3][1];
+    uniform->copyDataToBuffer(&frame, sizeof(frame));
+    uniform->upload();
+    whzcore::ShaderCompiler compiler({shaders});
+    const auto spirv = compiler.compile("reconstruct_test", R"(
+#define FRAME_BINDING 1
+#include "frame.slang"
+[[vk::binding(0, 0)]] Sampler2D<float> cameraDepth;
+[[vk::binding(2, 0)]] RWStructuredBuffer<float4> positions;
+[shader("compute")]
+[numthreads(4, 4, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+  const float depth = cameraDepth.Load(int3(id.xy, 0));
+  positions[id.y * 4 + id.x] = isBackgroundDepth(depth)
+      ? float4(0.0)
+      : float4(worldPositionFromDepth((float2(id.xy) + 0.5) / 4.0, depth), 1.0);
+}
+)", "main");
+    constexpr auto computeStage = VK_SHADER_STAGE_COMPUTE_BIT;
+    auto reconstruct = ctx->createComputePipeline({
+        .sets = {{0,
+                  {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, computeStage},
+                   {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, computeStage},
+                   {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, computeStage}}}},
+        .computeShader = ctx->createShaderModule(spirv, computeStage, "main"),
+        .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
+    });
+    auto reconstructed = ctx->createReadbackBuffer(16 * sizeof(glm::vec4),
+                                                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    auto set = reconstruct->allocateDescriptorSet(0);
+    submit([&](VkCommandBuffer cmd) {
+      transition(cmd, *depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    });
+    reconstruct->updateImageDescriptor(set, 0, sampled, *depth, nearest->vkSampler(),
+                                       VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    reconstruct->updateBufferDescriptor(set, 1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, *uniform);
+    reconstruct->updateBufferDescriptor(set, 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                        *reconstructed);
+    submit([&](VkCommandBuffer cmd) {
+      reconstruct->bind(cmd);
+      reconstruct->bindDescriptorSets(cmd, std::span(&set, 1));
+      ctx->vk().vkCmdDispatch(cmd, 1, 1, 1);
+      VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+      barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+      barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+      ctx->vk().vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                     VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, nullptr,
+                                     0, nullptr);
+    });
+    reconstructed->invalidate();
+    auto stored = read(*outputs[4], 16 * 16);
+    const auto* expectedPositions = static_cast<const glm::vec4*>(stored->map());
+    const auto* actualPositions = static_cast<const glm::vec4*>(reconstructed->map());
+    int covered = 0;
+    for (int i = 0; i < 16; ++i) {
+      covered += expectedPositions[i].w != 0;
+      // Rasterization snaps vertices to 1/256 pixel, and a pixel of this 4x4
+      // target spans about 0.4 units on the quad, so the rasterized surface
+      // departs from the camera's exact plane by about 1e-3. A missing or
+      // inverted jitter would be off by about 0.1.
+      expect(actualPositions[i], expectedPositions[i], "Reconstructed position", 2e-3f);
+    }
+    if (covered < 4 || covered == 16)
+      throw std::runtime_error("Reconstruction fixture must mix surface and background");
+    reconstruct->freeDescriptorSet(set);
+    std::cout << "PASS: jittered perspective depth reconstruction matches stored positions\n";
   }
   lighting->freeDescriptorSet(lightSet);
   for (auto set : geometrySets) geometry->freeDescriptorSet(set);
