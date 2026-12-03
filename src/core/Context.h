@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <filesystem>
 #include <span>
 #include <string>
 #include <unordered_set>
@@ -185,6 +186,16 @@ class Context final {
       const Pipeline::ComputePipelineDescriptor& desc,
       const std::string& name = "") const;
 
+  // Used for every pipeline this context creates. Vulkan synchronizes access
+  // to it, so worker threads may create pipelines concurrently.
+  VkPipelineCache pipelineCache() const { return _pipelineCache; }
+  // Seeds the cache from a file written by savePipelineCache. Data from
+  // another driver, device or cache version is ignored. Call before other
+  // threads create pipelines. Returns whether the file's data was used.
+  bool loadPipelineCache(const std::filesystem::path& file);
+  // Writes the cache, e.g. at shutdown. Returns false on I/O errors.
+  bool savePipelineCache(const std::filesystem::path& file) const;
+
   template <typename T>
   void setVkObjectName(T handle, VkObjectType type, const std::string& name) const {
     (void)handle;
@@ -228,6 +239,7 @@ class Context final {
   PhysicalDevice _physicalDevice;
   VkDevice _device = VK_NULL_HANDLE;
   VmaAllocator _allocator = nullptr;
+  VkPipelineCache _pipelineCache = VK_NULL_HANDLE;
   VkSurfaceKHR _surface = VK_NULL_HANDLE;
   Slang::ComPtr<slang::IGlobalSession> _slangGlobalSession;
   std::map<std::string, Slang::ComPtr<slang::ISession>> _slangSessions;

@@ -43,7 +43,8 @@ Pipeline::~Pipeline() {
   const auto device = _context->device();
 
   _context->vk().vkDestroyPipeline(device, _vkPipeline, nullptr);
-  _context->vk().vkDestroyPipelineLayout(device, _vkPipelineLayout, nullptr);
+  if (!_layoutOwner)
+    _context->vk().vkDestroyPipelineLayout(device, _vkPipelineLayout, nullptr);
   for (auto pool : _descriptorPools)
     _context->vk().vkDestroyDescriptorPool(device, pool, nullptr);
 
@@ -684,7 +685,14 @@ void Pipeline::createGraphicsPipeline(const GraphicsPipelineDescriptor& desc) {
       .stencilAttachmentFormat = desc.stencilTextureFormat,
   };
 
-  createLayout(desc.pushConstants);
+  if (desc.layoutFrom) {
+    if (!desc.sets.empty() || !desc.pushConstants.empty())
+      throw std::invalid_argument("layoutFrom excludes sets and push constants: " + _name);
+    _layoutOwner = desc.layoutFrom;
+    _vkPipelineLayout = desc.layoutFrom->vkPipelineLayout();
+  } else {
+    createLayout(desc.pushConstants);
+  }
 
   const VkGraphicsPipelineCreateInfo pipelineInfo = {
       .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
@@ -706,7 +714,8 @@ void Pipeline::createGraphicsPipeline(const GraphicsPipelineDescriptor& desc) {
   };
 
   const auto result = _context->vk().vkCreateGraphicsPipelines(
-      _context->device(), VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &_vkPipeline);
+      _context->device(), _context->pipelineCache(), 1, &pipelineInfo, nullptr,
+      &_vkPipeline);
   checkPipelineCreation(result, "vkCreateGraphicsPipelines");
   _context->setVkObjectName(_vkPipeline, VK_OBJECT_TYPE_PIPELINE, "Graphics pipeline: " + _name);
 }
@@ -729,7 +738,8 @@ void Pipeline::createComputePipeline(const ComputePipelineDescriptor& desc) {
       .layout = _vkPipelineLayout,
   };
   const auto result = _context->vk().vkCreateComputePipelines(
-      _context->device(), VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &_vkPipeline);
+      _context->device(), _context->pipelineCache(), 1, &pipelineInfo, nullptr,
+      &_vkPipeline);
   checkPipelineCreation(result, "vkCreateComputePipelines");
   _context->setVkObjectName(_vkPipeline, VK_OBJECT_TYPE_PIPELINE, "Compute pipeline: " + _name);
 }

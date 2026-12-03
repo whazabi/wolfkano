@@ -102,6 +102,12 @@ class Pipeline final {
     std::vector<VkPipelineColorBlendAttachmentState> blendAttachmentStates;
     DescriptorSetMode descriptorSetMode = DescriptorSetMode::Indexed;
     VkRenderPass renderPass = VK_NULL_HANDLE;
+    // Reuse this pipeline's layout instead of creating one from sets and
+    // pushConstants (both must then be empty). Descriptor sets allocated from
+    // layoutFrom bind to the new pipeline, e.g. one G-buffer pipeline per
+    // material shader sharing the deferred pass's sets. Kept alive by the
+    // new pipeline; the new pipeline cannot allocate descriptor sets.
+    std::shared_ptr<const Pipeline> layoutFrom;
   };
 
   struct ComputePipelineDescriptor {
@@ -226,6 +232,8 @@ class Pipeline final {
   DescriptorSetMode _descriptorSetMode = DescriptorSetMode::Indexed;
   VkPipeline _vkPipeline = VK_NULL_HANDLE;
   VkPipelineLayout _vkPipelineLayout = VK_NULL_HANDLE;
+  // Set when the layout is borrowed (GraphicsPipelineDescriptor::layoutFrom).
+  std::shared_ptr<const Pipeline> _layoutOwner;
 
   struct DescriptorSet {
     std::vector<VkDescriptorSet> vkSets;

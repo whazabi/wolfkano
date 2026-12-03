@@ -91,6 +91,14 @@ target_compile_definitions(WhazabiDynamicRenderingParityTest PRIVATE
 add_test(NAME WhazabiDynamicRenderingParityTest COMMAND WhazabiDynamicRenderingParityTest)
 set_tests_properties(WhazabiDynamicRenderingParityTest PROPERTIES LABELS "engine;gpu" TIMEOUT 30)
 
+add_executable(WhazabiPipelineTest PipelineTest.cpp)
+target_include_directories(WhazabiPipelineTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(WhazabiPipelineTest PRIVATE whazabi_engine)
+target_compile_definitions(WhazabiPipelineTest PRIVATE
+    PARITY_SHADER="${CMAKE_CURRENT_SOURCE_DIR}/resources/render-pass-parity.slang")
+add_test(NAME WhazabiPipelineTest COMMAND WhazabiPipelineTest)
+set_tests_properties(WhazabiPipelineTest PROPERTIES LABELS "engine;gpu" TIMEOUT 30)
+
 add_executable(WhazabiEngineDepthPyramidTest EngineDepthPyramidTest.cpp)
 target_include_directories(WhazabiEngineDepthPyramidTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(WhazabiEngineDepthPyramidTest PRIVATE whazabi_engine)

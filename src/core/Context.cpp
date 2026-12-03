@@ -10,7 +10,9 @@
 #endif
 
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <glm/glm.hpp>
 #include <iostream>
@@ -404,6 +406,11 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
 
   // Create the allocator
   createMemoryAllocator();
+  const VkPipelineCacheCreateInfo cacheInfo{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+  checkVulkanResult(
+      _deviceDispatch.vkCreatePipelineCache(_device, &cacheInfo, nullptr, &_pipelineCache),
+      "vkCreatePipelineCache");
 
   setVkObjectName(_surface, VK_OBJECT_TYPE_SURFACE_KHR, "Surface: " + name);
   // Standalone examples still use Volk globals. Hydra uses per-context dispatch.
@@ -418,6 +425,7 @@ Context::~Context() {
 }
 
 void Context::destroyVulkan() {
+  if (_pipelineCache) _deviceDispatch.vkDestroyPipelineCache(_device, _pipelineCache, nullptr);
   if (_allocator) vmaDestroyAllocator(_allocator);
   if (_device) _deviceDispatch.vkDestroyDevice(_device, nullptr);
   if (_surface) _instanceDispatch.vkDestroySurfaceKHR(_instance, _surface, nullptr);
@@ -743,6 +751,57 @@ std::shared_ptr<ShaderModule> Context::createShaderModule(
     std::span<const uint32_t> spirv, VkShaderStageFlagBits stages,
     const std::string& entryPoint) const {
   return std::make_shared<ShaderModule>(this, spirv, stages, entryPoint);
+}
+
+bool Context::loadPipelineCache(const std::filesystem::path& file) {
+  std::ifstream in(file, std::ios::binary);
+  if (!in) return false;
+  const std::vector<char> data{std::istreambuf_iterator<char>(in), {}};
+  // Drivers must reject foreign data themselves; check anyway so stale caches
+  // from a driver update are dropped rather than trusted.
+  VkPipelineCacheHeaderVersionOne header{};
+  if (data.size() < sizeof(header)) return false;
+  std::memcpy(&header, data.data(), sizeof(header));
+  const auto& properties = _physicalDevice.properties().properties;
+  if (header.headerSize < sizeof(header) ||
+      header.headerVersion != VK_PIPELINE_CACHE_HEADER_VERSION_ONE ||
+      header.vendorID != properties.vendorID || header.deviceID != properties.deviceID ||
+      std::memcmp(header.pipelineCacheUUID, properties.pipelineCacheUUID, VK_UUID_SIZE) != 0)
+    return false;
+  const VkPipelineCacheCreateInfo info{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+      .initialDataSize = data.size(),
+      .pInitialData = data.data(),
+  };
+  VkPipelineCache loaded = VK_NULL_HANDLE;
+  if (_deviceDispatch.vkCreatePipelineCache(_device, &info, nullptr, &loaded) != VK_SUCCESS)
+    return false;
+  // Keep anything compiled before loading.
+  _deviceDispatch.vkMergePipelineCaches(_device, loaded, 1, &_pipelineCache);
+  _deviceDispatch.vkDestroyPipelineCache(_device, _pipelineCache, nullptr);
+  _pipelineCache = loaded;
+  return true;
+}
+
+bool Context::savePipelineCache(const std::filesystem::path& file) const {
+  size_t size = 0;
+  if (_deviceDispatch.vkGetPipelineCacheData(_device, _pipelineCache, &size, nullptr) !=
+      VK_SUCCESS)
+    return false;
+  std::vector<char> data(size);
+  if (_deviceDispatch.vkGetPipelineCacheData(_device, _pipelineCache, &size, data.data()) !=
+      VK_SUCCESS)
+    return false;
+  std::error_code error;
+  if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), error);
+  // Write a temporary file and rename it, so a crash cannot leave a torn cache.
+  const auto temporary = std::filesystem::path(file).concat(".tmp");
+  {
+    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+    if (!out.write(data.data(), std::streamsize(size))) return false;
+  }
+  std::filesystem::rename(temporary, file, error);
+  return !error;
 }
 
 std::shared_ptr<Texture> Context::createTexture(
