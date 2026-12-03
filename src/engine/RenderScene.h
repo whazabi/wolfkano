@@ -22,6 +22,9 @@ struct TextureBinding {
 // Scene material whose texture bindings are resolved into GPU material records.
 struct SurfaceMaterial {
   uint64_t revision = 0;
+  // diffuse multiplies the base color texture (textures[0]) when one is bound,
+  // as glTF's baseColorFactor does. Sources whose texture replaces the
+  // constant (UsdPreviewSurface) pass 1.
   glm::vec3 diffuse{.18f}, emissive{0};
   float roughness = .5f, metallic = 0, opacity = 1, opacityThreshold = 0;
   std::array<TextureBinding, 6> textures;

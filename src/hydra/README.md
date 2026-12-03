@@ -222,8 +222,9 @@ The adapter reads the universal `UsdPreviewSurface` network and maps its
 representable inputs to the reference mesh shaders:
 
 - Base-color, normal and emissive textures; metallic/roughness scalar factors or
-  a compatible combined texture. Constant diffuse/emissive colors, texture
-  scale/bias and opacity/cutout inputs are intentionally ignored by the shaders.
+  a compatible combined texture. The constant diffuse color is used when no
+  texture is connected. Constant emissive colors, texture scale/bias and
+  opacity/cutout inputs are intentionally ignored by the shaders.
 - Direct `UsdUVTexture` connections, source color space, wrapping and missing-file fallback.
 - `UsdPrimvarReader_float2` UV sources, including indexed and face-varying primvars.
   Normals honor interpolation; missing normals use flat triangle normals. Normal
@@ -245,7 +246,7 @@ representable inputs to the reference mesh shaders:
   shadowed directional suns; the rest lights through spherical harmonics and
   a prefiltered reflection probe, occluded by SSAO. The image
   shows as the background.
-  Untextured meshes use gray (0.5).
+  Meshes without a supported material use their displayColor.
 - Geometry, depth, IDs and shadow maps remain opaque. CPU picking is geometric.
 
 This is a Preview Surface subset, not a general shader compiler. MaterialX,
@@ -447,8 +448,8 @@ consume 56 bytes/pixel per frame slot, before allocation alignment; IDs, depth,
 AO, shadow maps, and host output are additional. Selection is a separate overlay.
 
 Material behavior intentionally follows the example: absent base-color textures
-produce gray (0.5), constant diffuse/emissive colors and texture scale/bias are
-ignored, and geometry/shadows remain opaque even with opacity or cutout inputs.
+use the constant diffuse color (or displayColor without a supported material),
+constant emissive colors and texture scale/bias are ignored, and geometry/shadows remain opaque even with opacity or cutout inputs.
 Normal maps use tangent-space reconstruction. Combined metallic/roughness maps
 use blue/green channels with scalar factors; separate or incompatible maps use
 scalar factors and are not decoded or baked. Authored tangents are retained;

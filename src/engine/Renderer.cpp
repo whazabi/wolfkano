@@ -115,7 +115,8 @@ struct Group {
   uint64_t materialRevision = 0;
   bool materialSupported = false;
   std::shared_ptr<Geometry> geometry;
-  float metallic = 0, roughness = 0;
+  glm::vec3 baseColor{1};
+  float metallic = 0, roughness = .5f;
   std::array<Image, 6> textures;
   glm::mat4 transform{1};
   bool selected = false, visible = true;
@@ -648,7 +649,8 @@ struct Renderer::Impl {
       const Group &a = *groups[i], &b = *next[i];
       if (a.object != b.object || a.material != b.material ||
           a.materialRevision != b.materialRevision ||
-          a.materialSupported != b.materialSupported || a.metallic != b.metallic ||
+          a.materialSupported != b.materialSupported || a.baseColor != b.baseColor ||
+          a.metallic != b.metallic ||
           a.roughness != b.roughness || a.primId != b.primId ||
           a.instanceId != b.instanceId)
         return false;
@@ -1252,7 +1254,7 @@ struct Renderer::Impl {
       source.indices = geometry.indices;
       source.parts = geometry.parts;
       source.ids = {group->primId, group->instanceId};
-      source.supported = group->materialSupported;
+      source.baseColor = group->baseColor;
       source.metallic = group->metallic;
       source.roughness = group->roughness;
       for (size_t i = 0; i < slots.size(); ++i)
@@ -1743,6 +1745,9 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
       group->visible = mesh.visible;
       group->primId = mesh.primId;
       group->instanceId = mesh.instanceId;
+      // Without a usable material, UsdPreviewSurface's fallbacks apply
+      // (SurfaceMaterial's defaults) with displayColor as the diffuse color.
+      group->baseColor = material.supported ? material.diffuse : mesh.displayColor;
       group->metallic = material.metallic;
       group->roughness = material.roughness;
       for (int s = 0; s < 6; ++s)

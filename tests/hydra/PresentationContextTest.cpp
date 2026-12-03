@@ -289,14 +289,22 @@ int main(int argc, char** argv) {
                                                          : HD_WOLFI_TEST_PLUGIN_ROOT);
     UsdImagingGLEngine::Parameters setup;
     setup.rendererPluginId = TfToken("HdWolfiPlugin");
-    auto engine = std::make_unique<UsdImagingGLEngine>(setup);
-    Require(engine->GetCurrentRendererId() == setup.rendererPluginId,
-            "WOLFI did not load");
     const auto yUpStage = UsdStage::Open(HD_WOLFI_TEST_SCENE);
     const auto zUpStage = UsdStage::Open(HD_WOLFI_TEST_Z_UP_SCENE);
     Require(yUpStage && zUpStage, "could not open the viewport fixtures");
+    // UsdImagingGLEngine populates from the first stage it renders and
+    // ignores the stage of later Render() roots, so each stage needs its own
+    // engine. The Y-up engine is created in generation 0 and reused in
+    // generation 2, so it must survive two GL context replacements.
+    std::unique_ptr<UsdImagingGLEngine> yUpEngine, zUpEngine;
     for (int generation = 0; generation < 3; ++generation) {
       const auto& stage = generation == 1 ? zUpStage : yUpStage;
+      auto& engine = generation == 1 ? zUpEngine : yUpEngine;
+      if (!engine) {
+        engine = std::make_unique<UsdImagingGLEngine>(setup);
+        Require(engine->GetCurrentRendererId() == setup.rendererPluginId,
+                "WOLFI did not load");
+      }
       const auto upAxis = UsdGeomGetStageUpAxis(stage);
       const GfRotation rotation(GfVec3d::XAxis(), upAxis == UsdGeomTokens->z ? 90.0 : 0.0);
       GfFrustum camera;
@@ -315,7 +323,8 @@ int main(int argc, char** argv) {
     }
     VerifyRepeatedPresentation();
     gl.reset();
-    engine.reset();
+    zUpEngine.reset();
+    yUpEngine.reset();
     std::cout << "PASS: Y-up and Z-up AOV orientation, picking, GL state, depth, "
                  "context recreation and teardown, repeated presentation\n";
     return 0;

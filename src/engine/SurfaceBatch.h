@@ -21,8 +21,10 @@ struct BatchSource {
   std::span<const uint32_t> indices;
   std::span<const GeometryPart> parts;
   glm::ivec2 ids{};
-  bool supported = false;
-  float metallic = 0, roughness = 0;
+  // Constant base color, multiplied with the base color texture if any:
+  // the material's diffuse color, or displayColor without a usable material.
+  glm::vec3 baseColor{1};
+  float metallic = 0, roughness = .5f;
   std::array<VkImageView, 4> views{};
 };
 struct BatchLimits {
@@ -80,22 +82,21 @@ void PlanSurfaceBatches(std::span<const BatchSource> sources, const BatchLimits&
         if (inserted) plan.textures.emplace_back(group, i);
         maps[i] = it->second;
       }
-      int32_t material = -1;
-      if (s.supported) {
-        material = static_cast<int32_t>(plan.materials.size());
-        plan.materials.push_back({.baseColorTextureId = maps[0],
-                                  .baseColorSamplerId = 0,
-                                  .metallicRoughnessTextureId = maps[1],
-                                  .metallicRoughnessSamplerId = 0,
-                                  .normalTextureId = maps[2],
-                                  .normalSamplerId = 0,
-                                  .emissiveTextureId = maps[3],
-                                  .emissiveSamplerId = 0,
-                                  .metallicFactor = s.metallic,
-                                  .roughnessFactor = s.roughness,
-                                  .padding = glm::vec2(0),
-                                  .baseColor = glm::vec4(1)});
-      }
+      // Every draw has a record: without one the G-buffer shader would fall
+      // back to placeholder values.
+      const auto material = static_cast<int32_t>(plan.materials.size());
+      plan.materials.push_back({.baseColorTextureId = maps[0],
+                                .baseColorSamplerId = 0,
+                                .metallicRoughnessTextureId = maps[1],
+                                .metallicRoughnessSamplerId = 0,
+                                .normalTextureId = maps[2],
+                                .normalSamplerId = 0,
+                                .emissiveTextureId = maps[3],
+                                .emissiveSamplerId = 0,
+                                .metallicFactor = s.metallic,
+                                .roughnessFactor = s.roughness,
+                                .padding = glm::vec2(0),
+                                .baseColor = glm::vec4(s.baseColor, 1)});
       // Indices are batch-absolute, so every draw has a zero vertex offset.
       VkDrawIndexedIndirectCommand cmd{part.indexCount, 1,
                                        static_cast<uint32_t>(plan.indexCount), 0, 0};

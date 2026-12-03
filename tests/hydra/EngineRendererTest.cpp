@@ -38,6 +38,12 @@ void ExerciseBusyCommandSlots(whzcore::Context& context) {
 }
 }  // namespace
 
+// Reports which unlabelled check failed.
+int Fail(int line) {
+  std::cerr << "EngineRendererTest check failed at line " << line << "\n";
+  return 1;
+}
+
 int main(int argc, char** argv) {
   const Camera projectionCamera({0, 0, 0}, {0, 0, -1}, {0, 1, 0}, .125f, 1e30f, 1.f);
   for (const auto& projection : {projectionCamera.projectionMatrix(),
@@ -102,8 +108,9 @@ int main(int argc, char** argv) {
   };
   auto scene = makeScene();
   scene.meshes.at("0").displayColor = {.1f, .2f, 1};
-  // Ambient-only illumination makes the reference gray fallback measurable,
-  // independent of BRDF attenuation or the ignored display color.
+  // Ambient-only illumination makes the material's constant diffuse color
+  // (0.5 gray) measurable independent of BRDF attenuation; the blue
+  // displayColor must not be used because the mesh has a material.
   RenderLight light;
   light.type = RenderLight::Spot;
   light.transform = glm::translate(glm::mat4(1), glm::vec3(0, 0, 2));
@@ -112,7 +119,7 @@ int main(int argc, char** argv) {
   scene.lights["primary"] = light;
   SurfaceMaterial referenceMaterial;
   referenceMaterial.supported = true;
-  referenceMaterial.diffuse = {1, 0, 0};
+  referenceMaterial.diffuse = {.5f, .5f, .5f};
   referenceMaterial.emissive = {1, 0, 0};
   referenceMaterial.opacity = 0;
   referenceMaterial.opacityThreshold = 1;
@@ -293,12 +300,12 @@ int main(int argc, char** argv) {
     return 1;
   }
   auto hits = renderer->Pick({0, 0, 0}, {0, 0, 1}, {"0"});
-  if (hits.empty() || hits.front().primId != 1) return 1;
-  if (renderer->GetStats().at("bindlessRendering") != 1) return 1;
+  if (hits.empty() || hits.front().primId != 1) return Fail(__LINE__);
+  if (renderer->GetStats().at("bindlessRendering") != 1) return Fail(__LINE__);
   frame.enableCulling = false;
   render(1);
   color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
-  if (std::abs(int(color[2]) - 128) > 1) return 1;
+  if (std::abs(int(color[2]) - 128) > 1) return Fail(__LINE__);
   // The preferred light gets the first slot and supplies the ambient fill.
   auto alternate = light;
   alternate.ambientColor = {.2f, .4f, .6f};
@@ -307,17 +314,17 @@ int main(int argc, char** argv) {
   renderer->Sync(scene, noUnsupportedTextures);
   render(0);
   color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
-  if (std::abs(int(color[0]) - 128) > 1) return 1;
+  if (std::abs(int(color[0]) - 128) > 1) return Fail(__LINE__);
   frame.primaryLightId = "zAlternate";
   render(1);
   color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
   if (std::abs(int(color[0]) - 26) > 1 || std::abs(int(color[1]) - 51) > 1 ||
       std::abs(int(color[2]) - 77) > 1)
-    return 1;
+    return Fail(__LINE__);
   frame.primaryLightId = "missing";
   render(0);
   color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
-  if (std::abs(int(color[0]) - 128) > 1) return 1;
+  if (std::abs(int(color[0]) - 128) > 1) return Fail(__LINE__);
   scene.lights.clear();
   ++scene.lightingVersion;
   renderer->Sync(scene, noUnsupportedTextures);
@@ -340,14 +347,14 @@ int main(int argc, char** argv) {
   color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
   if (color[0] != 255 || std::abs(int(color[1]) - 140) > 1 ||
       std::abs(int(color[2]) - 20) > 1)
-    return 1;
+    return Fail(__LINE__);
   scene.meshes.at("0").selected = false;
   ++scene.meshes.at("0").revision;
   ++scene.meshVersion;
   renderer->Sync(scene, noUnsupportedTextures);
   render(1);
   color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
-  if (std::abs(int(color[0]) - 128) > 1) return 1;
+  if (std::abs(int(color[0]) - 128) > 1) return Fail(__LINE__);
   // A spotlight and a point light illuminate different channels. Both blockers
   // miss the camera's center ray and each intercepts only its own light.
   light.transform = glm::inverse(
@@ -403,7 +410,7 @@ int main(int argc, char** argv) {
   if (renderer->GetStats().at("surfaceVertexUploads") != uploads ||
       renderer->GetStats().at("ssaoPasses") < 1 ||
       renderer->GetStats().at("shadowPasses") < 1)
-    return 1;
+    return Fail(__LINE__);
   // Reuse the shadowed slot after disabling effects: both inputs must become
   // neutral again, rather than retaining the previous frame's AO or shadow.
   frame.enableSSAO = frame.enableShadows = false;
@@ -644,7 +651,7 @@ int main(int argc, char** argv) {
   renderer->Sync(scene, {});
   render(1);
   color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
-  if (color[2] > 10) return 1;
+  if (color[2] > 10) return Fail(__LINE__);
   auto edits = makeScene();
   SurfaceMaterial a;
   a.supported = true;
@@ -686,14 +693,14 @@ int main(int argc, char** argv) {
   if (afterEdit.at("surfaceVertexUploads") != beforeEdit.at("surfaceVertexUploads") ||
       afterEdit.at("surfaceParameterUploads") !=
           beforeEdit.at("surfaceParameterUploads") + 1)
-    return 1;
+    return Fail(__LINE__);
   edits.meshes["0"].material = "b";
   ++edits.meshes["0"].revision;
   ++edits.meshVersion;
   renderer->Sync(edits, {});
   if (renderer->GetStats().at("surfaceVertexUploads") !=
       beforeEdit.at("surfaceVertexUploads"))
-    return 1;
+    return Fail(__LINE__);
   // Two textures and picking records in one indirect batch. The closer draw
   // must win both color and IDs, including when frustum culling is enabled.
   edits.meshes["0"].material = "a";
@@ -703,6 +710,8 @@ int main(int argc, char** argv) {
   ++front.revision;
   edits.materials["a"].textures[0].file = "red";
   edits.materials["b"].textures[0].file = "green";
+  // The constant diffuse color multiplies the texture (glTF semantics).
+  edits.materials["a"].diffuse = edits.materials["b"].diffuse = glm::vec3(1);
   ++edits.materials["a"].revision;
   ++edits.materials["b"].revision;
   ++edits.meshVersion;
@@ -725,23 +734,23 @@ int main(int argc, char** argv) {
   frame.enableCulling = true;
   render(0);
   color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
-  if (color[0] != 0 || color[1] < 254 || color[2] != 0) return 1;
+  if (color[0] != 0 || color[1] < 254 || color[2] != 0) return Fail(__LINE__);
   for (int output : {2, 3}) {
     render(0, output);
     auto id = static_cast<const int32_t*>(pixels->map())[16 * 32 + 16];
-    if (id != (output == 2 ? 2 : 27)) return 1;
+    if (id != (output == 2 ? 2 : 27)) return Fail(__LINE__);
   }
-  if (renderer->GetStats().at("bindlessBatches") != 1) return 1;
+  if (renderer->GetStats().at("bindlessBatches") != 1) return Fail(__LINE__);
   frame.visibleMeshes.erase("second");
   render(1);
   color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
-  if (color[0] < 254 || color[1] != 0 || color[2] != 0) return 1;
+  if (color[0] < 254 || color[1] != 0 || color[2] != 0) return Fail(__LINE__);
   // The second draw now moves to slot zero, but must retain its original picking IDs.
   frame.visibleMeshes = {"second"};
   for (int output : {2, 3}) {
     render(1, output);
     auto id = static_cast<const int32_t*>(pixels->map())[16 * 32 + 16];
-    if (id != (output == 2 ? 2 : 27)) return 1;
+    if (id != (output == 2 ? 2 : 27)) return Fail(__LINE__);
   }
   frame.visibleMeshes = {"0"};
   const auto beforeUv = renderer->GetStats().at("surfaceVertexUploads");

@@ -168,9 +168,11 @@ binding 4. UV Y flips for the negative viewport, and orthographic projections us
 a constant view vector. Its noise is stable from frame to frame and resolved
 spatially, so it needs no history images.
 
-Materials intentionally follow the example contract. Untextured base color is
-gray (0.5). Constant diffuse/emissive colors, texture scale/bias and opacity/cutout
-inputs do not affect shading; geometry and shadows remain opaque. Combined
+Materials intentionally follow the example contract. The constant diffuse color
+multiplies the base-color texture (glTF semantics); a mesh without a usable
+material uses its displayColor with metallic 0 and roughness 0.5. Constant
+emissive colors, texture scale/bias and opacity/cutout inputs do not affect
+shading; geometry and shadows remain opaque. Combined
 metallic/roughness textures must share source, UV, wrapping and color space, with
 green roughness and blue metallic channels. Otherwise scalar factors are used,
 without decoding the incompatible textures or baking. Authored tangents are kept;

@@ -214,7 +214,7 @@ void CheckBatching(size_t concurrency) {
   sources[0].indices = indices;
   sources[0].parts = bigParts;
   sources[0].ids = {17, 3};
-  sources[0].supported = true;
+  sources[0].baseColor = {.25f, .5f, .75f};
   for (size_t s = 1; s < 3; ++s) {
     sources[s].positions = std::span(positions).subspan(5, small);
     sources[s].attributes = std::span(attributes).subspan(5, small);
@@ -222,7 +222,7 @@ void CheckBatching(size_t concurrency) {
     sources[s].parts = smallParts;
   }
   sources[1].ids = {22, -1};
-  sources[2].supported = true;
+  sources[1].baseColor = {.2f, .65f, .9f};  // displayColor of a mesh without material
   sources[2].ids = {31, 8};
   const auto view1 = (VkImageView)(uintptr_t)1;
   const auto view2 = (VkImageView)(uintptr_t)2;
@@ -237,7 +237,8 @@ void CheckBatching(size_t concurrency) {
                               : batch == 1 ? Expected{{0, 1}, {1, 0}}
                                            : Expected{{2, 0}};
     Check(plan.ranges.size() == expected.size(), "incorrect vertex or texture split");
-    Check(plan.textures.size() == 1 && plan.materials.size() == 1,
+    // One material record per draw, including draws without a material.
+    Check(plan.textures.size() == 1 && plan.materials.size() == expected.size(),
           "incorrect material table");
     const auto& m = plan.materials[0];
     Check(m.baseColorTextureId == (batch == 2 ? -1 : 0) &&
@@ -258,7 +259,15 @@ void CheckBatching(size_t concurrency) {
       const auto& range = plan.ranges[i];
       const GeometryPart& source = sources[group].parts[part];
       const auto& draw = plan.commands.at(i);
-      const int material = sources[group].supported ? 0 : -1;
+      const int material = int(i);
+      const auto& record = plan.materials.at(i);
+      Check(record.baseColor == glm::vec4(sources[group].baseColor, 1) &&
+                record.metallicFactor == sources[group].metallic &&
+                record.roughnessFactor == sources[group].roughness,
+            "material record lost the base color or factors");
+      if (group == 1)
+        Check(record.baseColorTextureId == -1 && record.normalTextureId == -1,
+              "a draw without material got textures");
       Check(range.group == group && range.part == part &&
                 range.vertexDestination == vertexBase && range.indexDestination == indexBase,
             "incorrect range");

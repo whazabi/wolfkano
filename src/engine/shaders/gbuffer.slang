@@ -101,8 +101,12 @@ FragmentOutput shadeGBuffer(FragmentInput input) {
   uint samplerIndex = 0;
   SamplerState defaultSampler = BindlessSampler[samplerIndex];
 
+  // PlanSurfaceBatches gives every draw a material record, so this fallback
+  // only applies to callers that pass materialId -1 directly (the shader
+  // reference fixture pins these values).
   float metallicFactor = 1.0;
   float roughnessFactor = 1.0;
+  float4 baseColorFactor = float4(0.5, 0.5, 0.5, 1.0);
 
   if (input.materialId != -1) {
     MaterialData mat = LoadMaterialData(input.materialId);
@@ -113,6 +117,7 @@ FragmentOutput shadeGBuffer(FragmentInput input) {
     emissiveIndex = mat.emissiveIndex;
     metallicFactor = mat.metallicFactor;
     roughnessFactor = mat.roughnessFactor;
+    baseColorFactor = mat.basecolor;
   }
 
   FragmentOutput output;
@@ -120,9 +125,9 @@ FragmentOutput shadeGBuffer(FragmentInput input) {
   // Base Color
   if (basecolorIndex != -1) {
     Texture2D tex = BindlessImage2D[basecolorIndex];
-    output.baseColor = tex.Sample(defaultSampler, input.texCoord);
+    output.baseColor = tex.Sample(defaultSampler, input.texCoord) * baseColorFactor;
   } else {
-    output.baseColor = float4(0.5, 0.5, 0.5, 1.0);
+    output.baseColor = baseColorFactor;
   }
 
   // Normal Mapping
