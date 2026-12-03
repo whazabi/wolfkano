@@ -131,6 +131,8 @@ class Renderer {
   // finished; the next Record draws with them. Offline hosts call it after
   // Sync so no frame shows the default shader's stand-in.
   void WaitForMaterialShaders();
+  // Whether material shader compiles are queued or running.
+  bool MaterialShadersPending() const;
 
  private:
   struct Impl;

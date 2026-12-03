@@ -27,7 +27,7 @@ Branch: `materialX`. Updated 2026-12-03.
 | M2 – G-buffer repack and BSDF | Done on Linux: positions reconstructed from depth, G-buffer repacked, `bsdf.slang` (coat, sheen, specular color, thin-walled transmission, energy compensation) with a GPU-computed lookup table; white furnace, lookup table and CPU coat/sheen/transmission references tested. All 20 tests pass |
 | M3 – Code-generation library | Done on Linux: `genwolfi` (a GenSlang subclass) generates a pattern-graph module per graph shape with every value in the material record; the 10 MaterialX examples and Wolfi's fixtures compile as G-buffer modules; key stability, parameter values, texture bindings and a GPU layout round trip tested. All 21 tests pass |
 | M4 – Runtime integration | Done on Linux: scene materials carry MaterialX documents; the renderer generates them in Sync, compiles shaders on worker threads, and draws each bin with its own pipeline once ready (the default shader draws the header constants until then); glTF materials become `gltf_pbr` documents. All 22 tests pass |
-| M5 – Hydra | Not started |
+| M5 – Hydra | Done on Linux: hdWolfi asks for `mtlx` networks, converts them (and UsdPreviewSurface networks) with hdMtlx, and the engine draws them with generated shaders; renders stay unconverged while shaders compile. All 23 tests pass; Bistro's 132 materials generate into 2 shaders. The usdview tests need a USD built with MaterialX |
 | M6 – Extras | Not started |
 
 ### M0 log
@@ -188,6 +188,33 @@ Branch: `materialX`. Updated 2026-12-03.
   - Geometry still carries one UV set and no vertex color: texcoord 1 repeats texcoord 0 and color 0 is white.
   - glTF extension textures, `KHR_materials_unlit`, anisotropy, iridescence and dispersion are not converted.
 - **M4 open items:** none. Hydra documents and removing the old six-slot path are M5.
+
+### M5 log
+- **Decision (user, 2026-12-03):** link hdMtlx rather than write our own network conversion. Consequence: hdWolfi needs a host USD built with MaterialX. The usdview at `/opt/openusd/26.08` has no `libusd_hdMtlx`, so the plugin no longer loads there until that USD is rebuilt with MaterialX.
+- **Done and tested** (`HdWolfiMaterialXTest`; all 23 tests pass):
+  - The plugin advertises the `mtlx` material render context and shader source type (`Plugin.cpp`, `LegacyRenderControl`).
+  - New `src/hydra/MaterialNetwork.{h,cpp}`. `HdWolfiConvertMaterial` reads the `mtlx` network, falling back to the universal one, through `HdDataSourceMaterialNetworkInterface`. It then renames UsdPreviewSurface node types to `ND_*`, replaces asset paths by resolved paths, maps USD wrap modes to MaterialX address modes, and calls `HdMtlxCreateMtlxDocumentFromHdMaterialNetworkInterface` against the bundled library (loaded once per process). Finally it sets `colorspace="srgb_texture"` on the textures `sourceColorSpace` asks to decode, since hdMtlx drops that input: `sRGB`, or `auto` when the texture feeds `diffuseColor`, `emissiveColor` or `specularColor`, as the old slot code did.
+  - Stand-in constants come from the surface node (authored values, else the nodedef's defaults) for UsdPreviewSurface, standard_surface, open_pbr, gltf_pbr and surface_unlit.
+  - `HdWolfiMaterialData` holds `mtlx` instead of six `HdWolfiTextureData` slots; `EngineAdapter` forwards it. The six-slot extraction in `SurfacePrims.cpp` is gone.
+  - `HdWolfiRenderer` reports convergence only once `Renderer::MaterialShadersPending()` is false. usdview therefore keeps redrawing, and usdrecord-style hosts wait for the final shaders.
+  - `HD_WOLFI_DUMP_SHADERS` dumps each converted `.mtlx` (library elements omitted) and each generated module.
+  - The engine adapter passes `resources/materialx` as the engine's library root.
+- **Normalization fixes found with Bistro** (`MaterialGenerator.cpp`):
+  - Primvar readers defined as node graphs around a `geompropvalue` whose `geomprop` is an interface input (`UsdPrimvarReader_*`) become that `geompropvalue`, with the primvar name as a literal. GenShader cannot bind an interface-driven `geomprop`.
+  - Converted networks type an input after its connection (a texture's `color3` into UsdPreviewSurface's `vector3` normal), which matches no nodedef. The normalizer now matches definitions loosely (color and vector types of one size are interchangeable), records the nodedef on the copy, coerces input types, and drops inputs the definition lacks (`sourceColorSpace`).
+- **Tests:** `HdWolfiMaterialXTest` renders `tests/hydra/resources/mtlx/hydra/materials.usda` through `UsdImagingCreateSceneIndices` merged with a retained camera, buffers and task:
+  - a UsdPreviewSurface with a texture into emission through a primvar reader, plus a raw normal map with scale and bias and a `repeat` wrap;
+  - an inline MaterialX `surface_unlit`;
+  - an inline `standard_surface` under a white dome;
+  - a `surface_unlit` referenced from `yellow_unlit.mtlx` through usdMtlx.
+
+  A frame drawn with stand-ins is not converged. After convergence the colors are exact (blue ±20 for the tilted preview quad), with 4 materials over 3 shaders.
+- **Bistro** (`~/3d_stuff/Bistro_USD/Bistro.usdc`, through the same test binary): all 132 materials generate, into **2 shaders** (189 ms of Slang, 39 ms of pipelines). Generation takes 2.4 s on the host thread (~18 ms per material). No visual check: the usdview Bistro test needs a MaterialX-enabled usdview.
+- **Deviations:**
+  - The engine's six-slot default path (`ReferenceMaterial`, `SurfaceMaterial::textures`) stays. It serves hosts without a MaterialX library, the glTF fallback and `EngineRendererTest`; Hydra no longer fills it. `TextureBinding` also remains, because the image provider and dome lights use it.
+  - Not run: `UsdviewSurfaceTest.py` and `UsdviewBistroMaterialTest.py` (no MaterialX-enabled usdview here).
+  - Material generation is synchronous in Sync. For large scenes it is the dominant material cost; moving it to the compile workers is a candidate for M6.
+- **M5 open items:** rebuild the host USD with MaterialX and run the usdview tests; the Windows check (M0).
 
 ## Architecture in one paragraph
 

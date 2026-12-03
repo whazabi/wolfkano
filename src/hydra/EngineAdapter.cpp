@@ -144,14 +144,9 @@ whzengine::DecodedImage DecodeTexture(const whzengine::TextureBinding& t, int sl
   return result;
 }
 
-std::filesystem::path ResourceDirectory() {
-  std::string library;
-  if (!ArchGetAddressInfo(reinterpret_cast<void*>(&ResourceDirectory), &library, nullptr,
-                          nullptr, nullptr))
-    throw std::runtime_error("Cannot locate WOLFI engine shader resources");
-  return std::filesystem::path(library).parent_path() / "resources";
+std::string ShaderDirectory() {
+  return (HdWolfiResourceDirectory() / "engine-shaders").string();
 }
-std::string ShaderDirectory() { return (ResourceDirectory() / "engine-shaders").string(); }
 }  // namespace
 HdWolfiEngineAdapter::HdWolfiEngineAdapter(Hgi* hgi) {
   std::vector<std::string> extensions;
@@ -192,7 +187,10 @@ HdWolfiEngineAdapter::HdWolfiEngineAdapter(Hgi* hgi) {
   info.geometryWorkers = std::min<size_t>(hostLimit, requested > 0 ? requested : 8);
   info.shaderDirectory = ShaderDirectory();
   // MaterialX standard library and Wolfi's definitions (hdWolfiMaterialXResources).
-  info.materialLibrary = (ResourceDirectory() / "materialx").string();
+  info.materialLibrary = HdWolfiMaterialLibraryRoot().string();
+  // HD_WOLFI_DUMP_SHADERS: a directory, or any other value for a temporary one.
+  if (std::getenv("HD_WOLFI_DUMP_SHADERS"))
+    info.materialDumpDirectory = HdWolfiDumpDirectory().string();
   info.submitImmediate = [this](const auto& record) { SubmitImmediate(record); };
   info.submitBufferCopies = [this](const auto& record) { SubmitImmediate(record, true); };
   _engine = std::make_unique<whzengine::Renderer>(std::move(info));
@@ -353,20 +351,7 @@ void HdWolfiEngineAdapter::Sync(const HdWolfiSceneSnapshot& snapshot) {
       out.opacity = m.opacity;
       out.opacityThreshold = m.opacityThreshold;
       out.supported = m.supported;
-      for (int i = 0; i < 6; ++i) {
-        auto& t = out.textures[i];
-        const auto& s = m.textures[i];
-        t.file = s.file;
-        t.uvName = s.uvName.GetString();
-        t.wrapS = s.wrapS.GetString();
-        t.wrapT = s.wrapT.GetString();
-        t.scale = s.scale;
-        t.bias = s.bias;
-        t.fallback = s.fallback;
-        t.connected = s.connected;
-        t.srgb = s.srgb;
-        t.channel = s.channel;
-      }
+      out.mtlx = m.mtlx;
       _scene.materials[path.GetString()] = std::move(out);
     }
     _scene.materialVersion = _materialVersion = snapshot.materialVersion;

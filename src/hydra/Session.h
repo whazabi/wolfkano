@@ -27,6 +27,10 @@
 #define HD_WOLFI_API
 #endif
 
+namespace whzengine::material {
+struct MaterialSource;
+}
+
 PXR_NAMESPACE_OPEN_SCOPE
 
 #define HD_WOLFI_RENDER_SETTINGS_TOKENS (wolfi)
@@ -34,21 +38,16 @@ PXR_NAMESPACE_OPEN_SCOPE
 TF_DECLARE_PUBLIC_TOKENS(HdWolfiRenderSettingsTokens, HD_WOLFI_API,
                          HD_WOLFI_RENDER_SETTINGS_TOKENS);
 
-// Slots: diffuse, roughness, metallic, normal, emissive, opacity.
-struct HdWolfiTextureData {
-  std::string file;
-  TfToken uvName{"st"}, wrapS{"repeat"}, wrapT{"repeat"};
-  glm::vec4 scale{1.0f}, bias{0.0f}, fallback{1.0f};
-  bool connected = false;
-  bool srgb = false;
-  int channel = -1;  // -1 RGB; 0..3 scalar output
-};
+// A material: its network as a MaterialX document, which the engine
+// generates a shader for, and constants the engine draws until that shader
+// is compiled (or for good when conversion or generation fails).
 struct HdWolfiMaterialData {
   uint64_t revision = 0;
   glm::vec3 diffuse{0.18f}, emissive{0.0f};
   float roughness = 0.5f, metallic = 0.0f, opacity = 1.0f;
   float opacityThreshold = 0.0f;
-  std::array<HdWolfiTextureData, 6> textures;
+  std::shared_ptr<const whzengine::material::MaterialSource> mtlx;
+  // False without a surface shader: meshes then use their displayColor.
   bool supported = false;
 };
 struct HdWolfiLightData {

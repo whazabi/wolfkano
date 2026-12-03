@@ -484,7 +484,9 @@ void HdWolfiRenderer::_Render(const HdxRenderTaskParams& params,
         _outputPaths[binding.aovName.GetString()] = binding.renderBufferId;
       }
     _session->MarkRendererSynced(snapshot.sceneVersion);
-    _renderConverged = true;
+    // Hosts keep rendering until material shaders have compiled, so the
+    // default shader's stand-ins never end up in a final image.
+    _renderConverged = !_engine->MaterialShadersPending();
   } catch (const std::exception& error) {
     TF_RUNTIME_ERROR("WOLFI engine rendering failed: %s", error.what());
   }
@@ -668,7 +670,7 @@ TfToken HdWolfiRenderer::LegacyRenderControl::GetMaterialBindingPurpose() const 
   return TfToken();
 }
 TfTokenVector HdWolfiRenderer::LegacyRenderControl::GetMaterialRenderContexts() const {
-  return {};
+  return {TfToken("mtlx")};
 }
 TfTokenVector HdWolfiRenderer::LegacyRenderControl::GetRenderSettingsNamespaces() const {
   return {HdWolfiRenderSettingsTokens->wolfi};
@@ -677,7 +679,7 @@ bool HdWolfiRenderer::LegacyRenderControl::IsPrimvarFilteringNeeded() const {
   return false;
 }
 TfTokenVector HdWolfiRenderer::LegacyRenderControl::GetShaderSourceTypes() const {
-  return {};
+  return {TfToken("mtlx")};
 }
 bool HdWolfiRenderer::LegacyRenderControl::IsCoordSysSupported() const { return false; }
 bool HdWolfiRenderer::LegacyRenderControl::RequiresStormTasks() const { return false; }

@@ -8,7 +8,7 @@ observers. WOLFI owns a headless Vulkan device, queue, and render targets throug
 AOVs, settings, convergence, and picking.
 
 Implemented primitives include meshes, cameras, render settings, instancers,
-basis curves, Preview Surface materials, face subsets, and basic scene lights.
+basis curves, MaterialX and UsdPreviewSurface materials, face subsets, and basic scene lights.
 Color, depth, prim ID, and instance ID render on WOLFI's device. Explicit
 `Map()` calls read them back, and explicit requests for Hgi textures populate
 host-compatible textures on demand.
@@ -218,15 +218,37 @@ The native prim factory handles `material`, `geomSubset`, `distantLight`,
 notices update renderer-owned session data. Meshes resolve inherited all-purpose
 material bindings and face subsets; no delegate adapter is involved.
 
-The adapter reads the universal `UsdPreviewSurface` network and maps its
-representable inputs to the reference mesh shaders:
+Materials are MaterialX. The plugin asks for the `mtlx` render context
+(`outputs:mtlx:surface`) and falls back to the universal network
+(`outputs:surface`). `MaterialNetwork.cpp` converts the surface terminal's
+network with hdMtlx (`HdMtlxCreateMtlxDocumentFromHdMaterialNetworkInterface`)
+against the bundled library (`resources/materialx`). The engine generates and
+compiles a shader per graph shape (`src/engine/README.md`). Before converting:
 
-- Base-color, normal and emissive textures; metallic/roughness scalar factors or
-  a compatible combined texture. The constant diffuse color is used when no
-  texture is connected. Constant emissive colors, texture scale/bias and
-  opacity/cutout inputs are intentionally ignored by the shaders.
-- Direct `UsdUVTexture` connections, source color space, wrapping and missing-file fallback.
-- `UsdPrimvarReader_float2` UV sources, including indexed and face-varying primvars.
+- UsdPreviewSurface nodes are renamed to their MaterialX definitions
+  (`ND_UsdPreviewSurface_surfaceshader`, `ND_UsdUVTexture_23`,
+  `ND_UsdPrimvarReader_*`, `ND_UsdTransform2d`).
+- Asset paths are replaced by their resolved paths.
+- USD wrap modes become MaterialX address modes (`repeat` is `periodic`).
+- `sourceColorSpace` becomes the file's `colorspace`: `sRGB` decodes, `raw`
+  does not, and `auto` decodes textures feeding `diffuseColor`, `emissiveColor`
+  or `specularColor`.
+
+Until a material's shader has compiled (or when conversion or generation fails),
+the engine draws constants read from the surface node: base or diffuse color,
+emission, metallic and roughness. Frames stay unconverged while shaders
+compile, so usdview keeps drawing and usdrecord waits for the final image.
+`HD_WOLFI_DUMP_SHADERS` writes each converted document (`.mtlx`) and generated
+module (`<key>.slang`) to its value when that is a directory path, else to
+`<temp>/hdwolfi-shaders`.
+
+hdWolfi links hdMtlx, so the host USD must be built with MaterialX
+(`libusd_hdMtlx`); `.mtlx` file references also need usdMtlx. The plugin
+bundles the MaterialX libraries the engine uses.
+
+Geometry, textures and lights:
+
+- Primvar texture coordinates, including indexed and face-varying primvars.
   Normals honor interpolation; missing normals use flat triangle normals. Normal
   textures use authored or generated tangents. UV seams and tangent handedness
   seams keep separate vertices; other shared corners are welded.
@@ -250,9 +272,7 @@ representable inputs to the reference mesh shaders:
   Meshes without a supported material use their displayColor.
 - Geometry, depth, IDs and shadow maps remain opaque. CPU picking is geometric.
 
-This is a Preview Surface subset, not a general shader compiler. MaterialX,
-shader interface indirection, specular-workflow/clearcoat/IOR/displacement inputs,
-UV transform graphs, UDIMs, mip generation, filtered transparent compositing,
+Displacement, UDIMs, filtered transparent compositing,
 light linking, area integration, dome `poleAxis`, mirrored-ball
 or cube-map dome formats and multiple simultaneous domes are not implemented. SSAO and scene-light shadows are enabled by default.
 Unsupported surface/node

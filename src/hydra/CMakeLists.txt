@@ -12,6 +12,7 @@ set(HYDRA_SOURCES
     SceneIndex.cpp
     SkinningSceneIndex.cpp
     Session.cpp
+    MaterialNetwork.cpp
     SurfacePrims.cpp
     EngineAdapter.cpp
     GLContext.cpp
@@ -32,6 +33,7 @@ set(HYDRA_HEADERS
     Renderer.h
     SceneIndex.h
     Session.h
+    MaterialNetwork.h
     SurfacePrims.h
     EngineAdapter.h
     GLContext.h
@@ -56,6 +58,7 @@ target_link_libraries(${PROJECT_NAME}
         hd
         hdx
         hdsi
+        hdMtlx
         hgi
         hgiInterop
         hgiVulkan

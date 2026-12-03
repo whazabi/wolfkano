@@ -163,6 +163,19 @@ add_test(NAME WhazabiEngineMaterialXTest
         "${CMAKE_CURRENT_SOURCE_DIR}/resources/gltf/emissive_quad.gltf")
 set_tests_properties(WhazabiEngineMaterialXTest PROPERTIES LABELS "engine;gpu" TIMEOUT 120)
 
+# M5: Hydra material networks (UsdPreviewSurface, inline MaterialX and .mtlx
+# references) through hdMtlx to generated shaders.
+add_executable(HdWolfiMaterialXTest HydraMaterialXTest.cpp)
+target_compile_features(HdWolfiMaterialXTest PRIVATE cxx_std_20)
+target_include_directories(HdWolfiMaterialXTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(HdWolfiMaterialXTest PRIVATE
+    ${HD_WOLFI_HOST_VULKAN} hdWolfi hd hdx hgi usd usdImaging)
+add_test(NAME HdWolfiMaterialXTest
+    COMMAND HdWolfiMaterialXTest
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/mtlx/hydra/materials.usda")
+set_tests_properties(HdWolfiMaterialXTest PROPERTIES
+    LABELS "hydra;gpu" TIMEOUT 120 SKIP_RETURN_CODE 77)
+
 add_executable(WhazabiShaderCompilerTest ShaderCompilerTest.cpp)
 target_include_directories(WhazabiShaderCompilerTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(WhazabiShaderCompilerTest PRIVATE whazabi_core)

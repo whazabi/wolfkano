@@ -24,10 +24,11 @@ bool HdWolfiPlugin::IsSupported(const HdRendererCreateArgsSchema& schema,
 HdContainerDataSourceHandle HdWolfiPlugin::GetSceneIndexCreateArgs() const {
   static const HdRenderDelegateInfo rendererInfo = {
       .materialBindingPurpose = TfToken(),
-      .materialRenderContexts = {},
+      // MaterialX networks (outputs:mtlx:surface), else the universal one.
+      .materialRenderContexts = {TfToken("mtlx")},
       .renderSettingsNamespaces = {HdWolfiRenderSettingsTokens->wolfi},
       .isPrimvarFilteringNeeded = false,
-      .shaderSourceTypes = {},
+      .shaderSourceTypes = {TfToken("mtlx")},
       .isCoordSysSupported = false,
   };
 

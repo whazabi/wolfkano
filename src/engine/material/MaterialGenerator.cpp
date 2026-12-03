@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <stdexcept>
+#include <utility>
 
 #include "engine/SamplerIndex.h"
 
@@ -116,27 +118,118 @@ class Normalizer {
     if (const auto it = _names.find(node.get()); it != _names.end()) return it->second;
     const std::string name = "n" + std::to_string(_names.size());
     _names.emplace(node.get(), name);
+    _def = nullptr;
+    if (const auto reader = AsPrimvarReader(node)) {
+      // The primvar name becomes a literal: code generation reads it as one.
+      const mx::NodePtr copy = _document->addNode(reader->category, name, node->getType());
+      std::string primvar;
+      if (const mx::InputPtr input = node->getInput(reader->nameInput)) {
+        const Source source = Resolve(input, 0);
+        if (source.node)
+          throw Error(node->getNamePath() + ": the primvar name must be a value");
+        if (source.value) primvar = source.value->getValueString();
+      } else if (const mx::InputPtr input = node->getNodeDef()->getActiveInput(reader->nameInput)) {
+        primvar = input->getValueString();
+      }
+      copy->addInput("geomprop", "string")->setValueString(primvar);
+      if (!reader->defaultInput.empty())
+        if (const mx::InputPtr input = node->getInput(reader->defaultInput))
+          CopyInput(copy, input, "default", depth);  // _def is null here
+      return name;
+    }
     const mx::NodePtr copy = _document->addNode(node->getCategory(), name, node->getType());
     // Only attributes that select the implementation; the rest is UI.
     for (const std::string& attribute :
          {mx::InterfaceElement::NODE_DEF_ATTRIBUTE, mx::InterfaceElement::VERSION_ATTRIBUTE})
       if (node->hasAttribute(attribute)) copy->setAttribute(attribute, node->getAttribute(attribute));
+    const mx::NodeDefPtr def = NodeDef(node);
+    if (def) copy->setNodeDefString(def->getName());
+    _def = def;
 
     std::vector<mx::InputPtr> inputs = node->getInputs();
     std::sort(inputs.begin(), inputs.end(),
               [](const auto& a, const auto& b) { return a->getName() < b->getName(); });
     for (const mx::InputPtr& input : inputs) {
+      // Inputs the definition lacks (USD's sourceColorSpace) change nothing.
+      if (def && !def->getActiveInput(input->getName())) continue;
+      _def = def;
+      CopyInput(copy, input, input->getName(), depth);
+    }
+    return name;
+  }
+
+ private:
+  // Color and vector types of one size are interchangeable: converted
+  // networks type an input after its connection (a normal fed by a texture's
+  // color3), which matches no definition.
+  static bool Compatible(const std::string& a, const std::string& b) {
+    auto canonical = [](const std::string& type) {
+      return type == "color3" ? std::string("vector3")
+             : type == "color4" ? std::string("vector4")
+                                : type;
+    };
+    return canonical(a) == canonical(b);
+  }
+  // The node's definition: its own match, else the one definition (or the
+  // default version) of its category and output type whose inputs accept the
+  // node's up to Compatible types.
+  static mx::NodeDefPtr NodeDef(const mx::NodePtr& node) {
+    if (mx::NodeDefPtr def = node->getNodeDef()) return def;
+    mx::NodeDefPtr match;
+    for (const mx::NodeDefPtr& def : node->getDocument()->getMatchingNodeDefs(node->getCategory())) {
+      if (def->getType() != node->getType()) continue;
+      bool accepts = true;
+      for (const mx::InputPtr& input : node->getInputs()) {
+        const mx::InputPtr declared = def->getActiveInput(input->getName());
+        accepts &= !declared || Compatible(declared->getType(), input->getType());
+      }
+      if (!accepts) continue;
+      if (!match || def->getDefaultVersion()) match = def;
+    }
+    return match;
+  }
+
+  // A node defined by a node graph around a single geompropvalue whose
+  // primvar name is an interface input (UsdPrimvarReader_*).
+  struct PrimvarReader {
+    std::string category, nameInput, defaultInput;
+  };
+  static std::optional<PrimvarReader> AsPrimvarReader(const mx::NodePtr& node) {
+    const mx::NodeDefPtr def = node->getNodeDef();
+    const mx::InterfaceElementPtr implementation = def ? def->getImplementation() : nullptr;
+    const mx::NodeGraphPtr graph =
+        implementation ? implementation->asA<mx::NodeGraph>() : nullptr;
+    if (!graph || graph->getOutputs().size() != 1) return std::nullopt;
+    const mx::NodePtr inner = graph->getNode(graph->getOutputs().front()->getNodeName());
+    if (!inner || (inner->getCategory() != "geompropvalue" &&
+                   inner->getCategory() != "geompropvalueuniform"))
+      return std::nullopt;
+    const mx::InputPtr geomprop = inner->getInput("geomprop");
+    if (!geomprop || !geomprop->hasInterfaceName()) return std::nullopt;
+    PrimvarReader reader{inner->getCategory(), geomprop->getInterfaceName(), {}};
+    if (const mx::InputPtr fallback = inner->getInput("default"))
+      reader.defaultInput = fallback->getInterfaceName();
+    return reader;
+  }
+
+  void CopyInput(const mx::NodePtr& copy, const mx::InputPtr& input, const std::string& as,
+                 int depth) {
+    {
       const Source source = Resolve(input, 0);
+      // The definition's type for the input (set by Visit; null for readers).
+      std::string type = input->getType();
+      if (const mx::NodeDefPtr def = std::exchange(_def, nullptr))
+        if (const mx::InputPtr declared = def->getActiveInput(as))
+          if (Compatible(declared->getType(), type)) type = declared->getType();
       if (source.node) {
         const std::string upstream = Visit(source.node, depth + 1);
-        const mx::InputPtr in = copy->addInput(input->getName(), input->getType());
+        const mx::InputPtr in = copy->addInput(as, type);
         in->setNodeName(upstream);
         if (!source.output.empty()) in->setOutputString(source.output);
-        continue;
+        return;
       }
-      if (!source.value || !source.value->hasValueString()) continue;
-      const std::string& type = input->getType();
-      const mx::InputPtr in = copy->addInput(input->getName(), type);
+      if (!source.value || !source.value->hasValueString()) return;
+      const mx::InputPtr in = copy->addInput(as, type);
       in->setValueString(type == mx::FILENAME_TYPE_STRING
                              ? source.value->getResolvedValueString()
                              : source.value->getValueString());
@@ -147,12 +240,11 @@ class Normalizer {
       if (source.value->hasUnit()) in->setUnit(source.value->getUnit());
       if (source.value->hasUnitType()) in->setUnitType(source.value->getUnitType());
     }
-    return name;
   }
 
- private:
   mx::DocumentPtr _document;
   std::map<const mx::Element*, std::string> _names;
+  mx::NodeDefPtr _def;  // Definition of the node whose input CopyInput copies
 };
 
 SamplerAddress AddressMode(const std::string& mode) {

@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<materialx version="1.39">
+  <!-- Referenced by materials.usda through usdMtlx: an emission-only yellow. -->
+  <surface_unlit name="YellowSurface" type="surfaceshader">
+    <input name="emission" type="float" value="1" />
+    <input name="emission_color" type="color3" value="1, 1, 0" />
+  </surface_unlit>
+  <surfacematerial name="Yellow" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodename="YellowSurface" />
+  </surfacematerial>
+</materialx>

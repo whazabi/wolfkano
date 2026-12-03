@@ -2644,6 +2644,9 @@ std::map<std::string, double> Renderer::GetStats() const {
   }
   return stats;
 }
+bool Renderer::MaterialShadersPending() const {
+  return impl->materialShaders && impl->materialShaders->GetStats().pending > 0;
+}
 void Renderer::WaitForMaterialShaders() {
   if (impl->materialShaders) impl->materialShaders->Wait();
 }
