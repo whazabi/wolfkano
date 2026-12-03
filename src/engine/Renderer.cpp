@@ -27,6 +27,7 @@
 #include "SkinningPass.h"
 #include "LightingPass.h"
 #include "TAAPass.h"
+#include "SamplerTable.h"
 #include "SurfaceBatch.h"
 #include "SurfaceGeometry.h"
 #include "TextureLoadQueue.h"
@@ -76,12 +77,6 @@ using detail::FrameData;
 struct Bounds {
   glm::vec4 center, extents;
 };
-VkSamplerAddressMode Address(const std::string& t) {
-  return t == "clamp"    ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE
-         : t == "mirror" ? VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT
-         : t == "black"  ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER
-                         : VK_SAMPLER_ADDRESS_MODE_REPEAT;
-}
 SurfaceMaterial ReferenceMaterial(SurfaceMaterial m) {
   const auto& rough = m.textures[1];
   const auto& metal = m.textures[2];
@@ -96,8 +91,10 @@ SurfaceMaterial ReferenceMaterial(SurfaceMaterial m) {
     for (auto& t : m.textures) t = {};
   return m;
 }
+// Images are cached by file and upload format; address modes and filtering
+// come from the shared sampler table (SamplerTable.h), not from the image.
 std::string Key(const TextureBinding& t, int slot) {
-  std::string k = t.file + "|" + t.wrapS + "|" + t.wrapT + "|" + std::to_string(t.srgb);
+  std::string k = t.file + (t.srgb ? "|srgb" : "|linear");
   if (t.file.empty()) {
     k += "|slot" + std::to_string(slot);
     if (t.connected)
@@ -107,7 +104,6 @@ std::string Key(const TextureBinding& t, int slot) {
 }
 struct Image {
   std::shared_ptr<whzcore::Texture> texture;
-  std::shared_ptr<whzcore::Sampler> sampler;
 };
 using detail::Geometry;
 struct Group {
@@ -323,19 +319,21 @@ struct BindlessDescriptors {
 
   std::shared_ptr<whzcore::Pipeline> pass, cullingPass;
   std::shared_ptr<const BindlessBatches> batches;
-  std::shared_ptr<whzcore::Sampler> sampler;
+  // Set 2: the sampler table, shared by every batch.
+  VkDescriptorSet samplers = VK_NULL_HANDLE;
   std::vector<Batch> draws;
   VkDescriptorSet viewTransforms = VK_NULL_HANDLE;
   VkDescriptorSet cullingFrustum = VK_NULL_HANDLE;
   std::shared_ptr<whzcore::Buffer> transforms, frustum;
   ~BindlessDescriptors() {
     for (const auto& draw : draws) {
-      for (size_t i = 1; i < draw.sets.size(); ++i) pass->freeDescriptorSet(draw.sets[i]);
+      for (size_t i : {1, 3}) pass->freeDescriptorSet(draw.sets[i]);
       pass->freeDescriptorSet(draw.culledStorageSet);
       for (size_t i = 0; i < CullingComputePass::CAMERA_FRUSTUM_SET; ++i)
         cullingPass->freeDescriptorSet(draw.cullingSets[i]);
     }
     if (viewTransforms) pass->freeDescriptorSet(viewTransforms);
+    if (samplers) pass->freeDescriptorSet(samplers);
     if (cullingFrustum) cullingPass->freeDescriptorSet(cullingFrustum);
   }
 };
@@ -441,7 +439,7 @@ void ImageBarrier(whzcore::Context& c, VkCommandBuffer cmd, whzcore::Texture& t,
   b.image = t.vkImage();
   b.subresourceRange = {VkImageAspectFlags(t.isDepth() ? VK_IMAGE_ASPECT_DEPTH_BIT
                                                        : VK_IMAGE_ASPECT_COLOR_BIT),
-                        0, 1, 0, t.numLayers()};
+                        0, t.numMipLevels(), 0, t.numLayers()};
   if (t.isStencil()) b.subresourceRange.aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
   b.srcAccessMask = b.oldLayout == VK_IMAGE_LAYOUT_UNDEFINED
                         ? 0
@@ -531,6 +529,7 @@ struct Renderer::Impl {
       ssaoPass,
       cullingPass, linePass, selectionPass, displayPass, taaPass;
   std::shared_ptr<whzcore::Sampler> nearest, comparison;
+  std::vector<std::shared_ptr<whzcore::Sampler>> samplerTable;
   glm::mat4 previousView{1}, previousProjection{1};
   // TAA history and the camera it accumulated. taaCurrent is the image the
   // next resolve writes; taaValid is false after a frame without TAA.
@@ -549,6 +548,7 @@ struct Renderer::Impl {
   std::shared_ptr<BindlessBatches> batches;
   uint32_t textureCapacity = 0;
   Image defaultImage;
+  std::map<VkFormat, bool> mipFormats;
   std::map<std::string, std::shared_ptr<CurveResource>> curves;
   struct Copy {
     std::shared_ptr<StagingPool::Page> source;
@@ -889,10 +889,12 @@ struct Renderer::Impl {
     stats["bindlessRendering"] = 1;
     if (limits.maxColorAttachments < 8 || limits.maxFragmentOutputAttachments < 8 ||
         limits.maxFragmentCombinedOutputResources < 8 ||
-        limits.maxPerStageDescriptorSamplers < 11 || limits.maxPushConstantsSize < 96)
+        limits.maxPerStageDescriptorSamplers < kSamplerTableSize ||
+        limits.maxDescriptorSetSamplers < kSamplerTableSize ||
+        limits.maxPushConstantsSize < 96)
       throw std::runtime_error(
-          "Deferred engine requires eight color attachments, eleven samplers and 96-byte "
-          "push constants");
+          "Deferred engine requires eight color attachments, a 32-entry sampler table "
+          "and 96-byte push constants");
     slots.resize(info.frameSlots);
     for (auto& f : slots) {
       f = std::make_shared<FrameSlot>();
@@ -923,6 +925,18 @@ struct Renderer::Impl {
     nearest = context->createSampler(
         VK_FILTER_NEAREST, VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
         VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, 0);
+    samplerTable.resize(kSamplerTableSize);
+    for (uint32_t u = 0; u < kSamplerAddressModes; ++u)
+      for (uint32_t v = 0; v < kSamplerAddressModes; ++v)
+        for (uint32_t f = 0; f < kSamplerFilters; ++f) {
+          const auto au = SamplerAddress(u), av = SamplerAddress(v);
+          const auto filter = f == uint32_t(SamplerFilter::Nearest) ? VK_FILTER_NEAREST
+                                                                    : VK_FILTER_LINEAR;
+          samplerTable[SamplerIndex(au, av, SamplerFilter(f))] = context->createSampler(
+              filter, filter, VkAddressMode(au), VkAddressMode(av),
+              VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_LOD_CLAMP_NONE,
+              "material " + std::to_string(SamplerIndex(au, av, SamplerFilter(f))));
+        }
     comparison = std::make_shared<whzcore::Sampler>(
         *context, VK_FILTER_NEAREST, VK_FILTER_NEAREST,
         VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
@@ -941,6 +955,16 @@ struct Renderer::Impl {
     stats["curveVertexUploads"] = 0;
     stats["textureWorkingBudgetBytes"] = 512ull * 1024 * 1024;
   }
+  bool CanGenerateMips(VkFormat format) {
+    if (auto it = mipFormats.find(format); it != mipFormats.end()) return it->second;
+    VkFormatProperties properties{};
+    context->instanceVk().vkGetPhysicalDeviceFormatProperties(
+        context->physicalDevice().vkPhysicalDevice(), format, &properties);
+    constexpr VkFormatFeatureFlags needed = VK_FORMAT_FEATURE_BLIT_SRC_BIT |
+                                            VK_FORMAT_FEATURE_BLIT_DST_BIT |
+                                            VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    return mipFormats[format] = (properties.optimalTilingFeatures & needed) == needed;
+  }
   Image Upload(const TextureBinding& t, const DecodedImage& pixels) {
     auto start = Clock::now();
     Image image;
@@ -949,11 +973,15 @@ struct Renderer::Impl {
                                              : VK_FORMAT_R8G8B8A8_UNORM;
     const auto bytes = pixels.floatingPoint ? std::as_bytes(std::span(pixels.floats))
                                             : std::as_bytes(pixels.BytePixels());
+    // The full mip chain is generated by blits; formats that cannot be blitted
+    // with linear filtering keep a single level.
+    const bool mips = (pixels.width > 1 || pixels.height > 1) && CanGenerateMips(format);
     image.texture = context->createTexture(
         VK_IMAGE_TYPE_2D, format, 0,
-        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+            (mips ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0),
         {uint32_t(pixels.width), uint32_t(pixels.height), 1}, 1, 1,
-        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, mips);
     auto staging =
         context->createStagingBuffer(bytes.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
     staging->copyDataToBuffer(bytes.data(), bytes.size());
@@ -966,13 +994,14 @@ struct Renderer::Impl {
       context->vk().vkCmdCopyBufferToImage(
           cmd, staging->vkBuffer(), image.texture->vkImage(),
           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-      ImageBarrier(*context, cmd, *image.texture,
-                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+      if (mips)
+        image.texture->generateMips(cmd);  // Leaves every level shader-readable.
+      else
+        ImageBarrier(*context, cmd, *image.texture,
+                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     });
-    image.sampler =
-        context->createSampler(VK_FILTER_LINEAR, VK_FILTER_LINEAR, Address(t.wrapS),
-                               Address(t.wrapT), VK_SAMPLER_ADDRESS_MODE_REPEAT, 0);
     stats["textureLoads"]++;
+    stats["textureMipLevels"] += image.texture->numMipLevels();
     stats["textureBytes"] += bytes.size();
     stats["textureReadMs"] += pixels.readMs;
     stats["textureConvertMs"] += pixels.convertMs;
@@ -1318,8 +1347,15 @@ struct Renderer::Impl {
     descriptors->pass = geometryPass;
     descriptors->cullingPass = cullingPass;
     descriptors->batches = batches;
-    descriptors->sampler = defaultImage.sampler;
     auto& pass = *descriptors->pass;
+    descriptors->samplers = pass.allocateDescriptorSet(2);
+    {
+      std::vector<VkDescriptorImageInfo> table;
+      for (const auto& sampler : samplerTable) table.push_back({sampler->vkSampler()});
+      const std::array writes{Pipeline::imageDescriptorWrite(
+          descriptors->samplers, 0, VK_DESCRIPTOR_TYPE_SAMPLER, table)};
+      pass.updateDescriptorSets(writes);
+    }
     descriptors->transforms = context->createPersistentBuffer(
         sizeof(ExampleTransforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     descriptors->viewTransforms = pass.allocateDescriptorSet();
@@ -1340,13 +1376,14 @@ struct Renderer::Impl {
       auto& draw = descriptors->draws.emplace_back();
       auto& sets = draw.sets;
       sets[0] = descriptors->viewTransforms;
-      for (uint32_t i = 1; i < sets.size(); ++i) sets[i] = pass.allocateDescriptorSet(i);
+      sets[1] = pass.allocateDescriptorSet(1);
+      sets[2] = descriptors->samplers;
+      sets[3] = pass.allocateDescriptorSet(3);
       std::vector<VkDescriptorImageInfo> images;
       for (const auto& image : batch.textures)
         images.push_back({VK_NULL_HANDLE, image.texture->vkImageView(),
                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
       images.resize(textureCapacity, images.front());
-      const VkDescriptorImageInfo sampler{descriptors->sampler->vkSampler()};
       // Positions, indices, draws, materials, attributes (common.slang).
       std::array<VkDescriptorBufferInfo, 5> buffers;
       for (size_t i = 0; i < batch.buffers.size(); ++i)
@@ -1365,8 +1402,6 @@ struct Renderer::Impl {
       const std::array writes{
           Pipeline::imageDescriptorWrite(sets[1], 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
                                          images),
-          Pipeline::imageDescriptorWrite(sets[2], 0, VK_DESCRIPTOR_TYPE_SAMPLER,
-                                         std::span(&sampler, 1)),
           Pipeline::bufferDescriptorWrite(sets[3], 0, storageBuffer, buffers),
           Pipeline::bufferDescriptorWrite(sets[3], 1, storageBuffer, std::span(&ids, 1)),
           Pipeline::bufferDescriptorWrite(sets[3], 2, storageBuffer,

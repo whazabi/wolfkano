@@ -98,8 +98,9 @@ FragmentOutput shadeGBuffer(FragmentInput input) {
   int metallicRoughnessIndex = -1;
   int emissiveIndex = -1;
 
-  uint samplerIndex = 0;
-  SamplerState defaultSampler = BindlessSampler[samplerIndex];
+  // Per-texture address modes arrive with the MaterialX material records.
+  SamplerState defaultSampler = BindlessSampler[samplerIndex(
+      SAMPLER_ADDRESS_REPEAT, SAMPLER_ADDRESS_REPEAT, SAMPLER_FILTER_LINEAR)];
 
   // PlanSurfaceBatches gives every draw a material record, so this fallback
   // only applies to callers that pass materialId -1 directly (the shader

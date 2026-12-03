@@ -112,8 +112,21 @@ ConstantBuffer<TransformsData> MVP;
 [[vk::binding(0, 1)]]
 Texture2D BindlessImage2D[];
 
+// Fixed sampler table (SamplerTable.h): address mode u x v x filter.
+static const uint SAMPLER_ADDRESS_REPEAT = 0;
+static const uint SAMPLER_ADDRESS_CLAMP = 1;
+static const uint SAMPLER_ADDRESS_MIRROR = 2;
+static const uint SAMPLER_ADDRESS_BORDER = 3;
+static const uint SAMPLER_FILTER_LINEAR = 0;
+static const uint SAMPLER_FILTER_NEAREST = 1;
+static const uint SAMPLER_TABLE_SIZE = 32;
+
+uint samplerIndex(uint addressU, uint addressV, uint filter) {
+  return (addressU * 4 + addressV) * 2 + filter;
+}
+
 [[vk::binding(0, 2)]]
-SamplerState BindlessSampler[];
+SamplerState BindlessSampler[SAMPLER_TABLE_SIZE];
 
 [[vk::binding(0, 3)]]
 ByteAddressBuffer bindlessBuffers[5];

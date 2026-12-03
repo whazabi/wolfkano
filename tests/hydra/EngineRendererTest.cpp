@@ -782,6 +782,33 @@ int main(int argc, char** argv) {
   if (decodes != 1 || renderer->GetStats().at("textureLoads") != beforeSharedImage + 2)
     throw std::runtime_error("GPU texture variants did not share the decoded image");
 
+  // Address modes come from the sampler table, so they do not key the image cache.
+  const auto beforeWrap = renderer->GetStats();
+  srgb.textures[0].wrapS = "clamp";
+  ++srgb.revision;
+  ++edits.materialVersion;
+  renderer->Sync(edits, sharedImage);
+  if (decodes != 1 ||
+      renderer->GetStats().at("textureLoads") != beforeWrap.at("textureLoads"))
+    throw std::runtime_error("A wrap-mode change reloaded the texture");
+
+  // Uploads carry a full mip chain: 16x8 has five levels.
+  linear.textures[0].file = "mipped";
+  ++linear.revision;
+  ++edits.materialVersion;
+  ImageProvider mippedImage;
+  mippedImage.decode = [](const TextureBinding&, int) {
+    DecodedImage image;
+    image.width = 16;
+    image.height = 8;
+    image.bytes.assign(16 * 8 * 4, 128);
+    return image;
+  };
+  renderer->Sync(edits, mippedImage);
+  if (renderer->GetStats().at("textureMipLevels") !=
+      beforeWrap.at("textureMipLevels") + 5)
+    throw std::runtime_error("Texture upload did not generate mips");
+
   // These distant surfaces round to identical forward float depths. The near
   // draw goes first so the farther draw would overwrite it on a depth tie.
   auto& near = edits.meshes.at("0");

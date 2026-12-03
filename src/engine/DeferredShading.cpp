@@ -1,5 +1,6 @@
 #include "DeferredShading.h"
 #include "Depth.h"
+#include "SamplerTable.h"
 
 namespace whzengine {
 void DeferredShading::initPipeline(whzcore::Context& context,
@@ -24,7 +25,7 @@ void DeferredShading::initPipeline(whzcore::Context& context,
       .sets = {
           {0, {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, vertex}}},
           {1, {{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, textureCapacity, fragment}}},
-          {2, {{0, VK_DESCRIPTOR_TYPE_SAMPLER, 1, fragment}}},
+          {2, {{0, VK_DESCRIPTOR_TYPE_SAMPLER, kSamplerTableSize, fragment}}},
           // Positions, indices, draws, materials, attributes (common.slang).
           {3, {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5, vertex | fragment},
                {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, fragment},

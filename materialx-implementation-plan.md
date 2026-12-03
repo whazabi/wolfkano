@@ -23,7 +23,7 @@ Branch: `materialX`. Updated 2026-12-03.
 | Milestone | Status |
 |---|---|
 | M0 – Toolchain | Done on Linux (Windows not checked). All 19 tests pass |
-| M1 – Engine infrastructure | In progress: shader compilation from source done and tested |
+| M1 – Engine infrastructure | In progress: source compilation, `layoutFrom`, pipeline cache, sampler table, mips and the `file\|format` texture key done and tested; material records and bins open |
 | M2 – G-buffer repack and BSDF | Not started |
 | M3 – Code-generation library | Not started |
 | M4 – Runtime integration | Not started |
@@ -82,8 +82,18 @@ Branch: `materialX`. Updated 2026-12-03.
   - `ShaderModule` has a constructor from SPIR-V words, and `Context::createShaderModule(span<const uint32_t>, ...)`.
   - `Context::createShaderModule(path)` now uses `createSlangSession`, with unchanged options.
   - Test `WhazabiShaderCompilerTest` (CPU only) covers `#include "common.slang"`, a reused module name with new source, labelled errors, and four threads.
+- **Pipelines, done and tested** (commit e6a16eb, `WhazabiPipelineTest`):
+  - `GraphicsPipelineDescriptor::layoutFrom` borrows another pipeline's layout and keeps it alive; combining it with `sets` or `pushConstants` throws `std::invalid_argument`.
+  - `Context` owns a `VkPipelineCache` used by every graphics and compute pipeline. `loadPipelineCache(path)` checks the header (size, version, vendor, device, UUID) and ignores foreign or missing files; `savePipelineCache(path)` writes a temporary file and renames it. Nothing calls load/save yet: the renderer will once the material shader cache exists (M4).
+- **Samplers and textures, done and tested** (`EngineRendererTest`; golden images unchanged):
+  - `src/engine/SamplerTable.h`: 32 samplers, `index = (u * 4 + v) * 2 + filter`, address modes repeat/clamp/mirror/border, filter linear/nearest, all with `maxLod = VK_LOD_CLAMP_NONE`. `common.slang` mirrors it (`samplerIndex()`, `SAMPLER_*`); `BindlessSampler` is now a fixed array of 32.
+  - Set 2 is allocated and written once per `BindlessDescriptors` and shared by all batches. The device check requires 32 samplers per stage and per set.
+  - Finding: before this change the per-texture samplers (wrap modes) were created but never bound; every draw sampled with the default image's repeat sampler. `gbuffer.slang` still uses repeat/repeat/linear until `MaterialHeader` carries per-texture sampler indices, so the behavior is unchanged.
+  - Uploads generate a full mip chain by blits (`Texture::generateMips`) when the format supports blit src/dst and linear filtering, otherwise one level. `ImageBarrier` now covers all mip levels. Stat `textureMipLevels`.
+  - The texture cache key is `file|srgb` or `file|linear` (plus slot and fallback for constant images); wrap modes no longer cause a reload.
+  - Tests: a wrap-only change does not reload, and a 16×8 upload has 5 levels.
 - **Related:** every draw now has a material record with a constant base color (see the M0 log). M1's `MaterialHeader` builds on this.
-- **Next:** `layoutFrom` + `VkPipelineCache`, the sampler table, mips, `MaterialHeader` + variable-size records, and the 32-byte command with bins.
+- **Next:** `MaterialHeader` + variable-size records (with per-texture sampler indices), the 32-byte command with bins and binned culling, and `BatchSource` with a texture span.
 
 ## Architecture in one paragraph
 
