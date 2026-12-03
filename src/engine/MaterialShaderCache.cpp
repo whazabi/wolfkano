@@ -110,8 +110,7 @@ uint64_t ShaderSourceFingerprint(const std::string& shaderDirectory) {
 
 MaterialShaderCache::MaterialShaderCache(Options options, PipelineFactory factory)
     : _options(std::move(options)), _factory(std::move(factory)) {
-  if (!_options.spirvCacheDirectory.empty())
-    _fingerprint = ShaderSourceFingerprint(_options.shaderDirectory);
+  _fingerprint = ShaderSourceFingerprint(_options.shaderDirectory);
 }
 
 MaterialShaderCache::~MaterialShaderCache() {
@@ -125,15 +124,32 @@ bool MaterialShaderCache::Request(const std::shared_ptr<const material::Material
     ++_stats.rejected;
     return false;
   }
-  _entries[shader->key] = {};
-  ++_stats.pending;
-  if (!_pool) _pool = std::make_unique<BS::thread_pool<>>(std::max<size_t>(1, _options.threads));
-  _pool->detach_task([this, shader] { Compile(shader); });
+  Entry& entry = _entries[shader->key];
+  entry.shader = shader;
+  Queue(entry);
   return true;
 }
 
-void MaterialShaderCache::Compile(const std::shared_ptr<const material::MaterialShader>& shader) {
-  Result result{shader->key};
+void MaterialShaderCache::Queue(Entry& entry) {
+  entry.generation = ++_generation;
+  ++_stats.pending;
+  if (!_pool) _pool = std::make_unique<BS::thread_pool<>>(std::max<size_t>(1, _options.threads));
+  _pool->detach_task([this, shader = entry.shader, generation = entry.generation,
+                      fingerprint = _fingerprint] { Compile(shader, generation, fingerprint); });
+}
+
+bool MaterialShaderCache::Reload() {
+  const uint64_t fingerprint = ShaderSourceFingerprint(_options.shaderDirectory);
+  if (fingerprint == _fingerprint) return false;
+  _fingerprint = fingerprint;
+  ++_stats.reloads;
+  for (auto& [key, entry] : _entries) Queue(entry);
+  return true;
+}
+
+void MaterialShaderCache::Compile(const std::shared_ptr<const material::MaterialShader>& shader,
+                                  uint64_t generation, uint64_t fingerprint) {
+  Result result{shader->key, generation};
   std::unique_ptr<whzcore::ShaderCompiler> compiler;
   {
     std::lock_guard lock(_mutex);
@@ -157,14 +173,14 @@ void MaterialShaderCache::Compile(const std::shared_ptr<const material::Material
     std::vector<std::vector<uint32_t>> spirv(2);
     const bool cached = !_options.spirvCacheDirectory.empty();
     const auto file =
-        cached ? SpirvFile(_options.spirvCacheDirectory, shader->key, _fingerprint)
+        cached ? SpirvFile(_options.spirvCacheDirectory, shader->key, fingerprint)
                : std::filesystem::path();
-    result.spirvHit = cached && ReadSpirv(file, shader->key, _fingerprint, spirv[0], spirv[1]);
+    result.spirvHit = cached && ReadSpirv(file, shader->key, fingerprint, spirv[0], spirv[1]);
     if (!result.spirvHit) {
       spirv = compiler->compile(
           name, source, std::vector<std::string>{"fragmentWithPicking", "fragmentShadow"});
       if (cached)
-        result.spirvWritten = WriteSpirv(file, shader->key, _fingerprint, spirv[0], spirv[1]);
+        result.spirvWritten = WriteSpirv(file, shader->key, fingerprint, spirv[0], spirv[1]);
     }
     result.compileMs = Ms(start);
     start = Clock::now();
@@ -195,19 +211,29 @@ size_t MaterialShaderCache::Collect() {
     _stats.spirvWrites += result.spirvWritten;
     --_stats.pending;
     auto it = _entries.find(result.key);
-    // Retain dropped it while it compiled (and it may have been requested
-    // again since, with its own compile).
-    if (it == _entries.end() || it->second.state != State::Pending) continue;
+    // Only the latest compile of a held key counts: Retain may have dropped
+    // the key (and it may have been requested again since), and Reload
+    // supersedes earlier compiles.
+    if (it == _entries.end() || it->second.generation != result.generation) continue;
     Entry& entry = it->second;
+    const State previous = entry.state;
     if (result.error.empty()) {
+      if (previous != State::Ready) ++_stats.ready;
+      if (previous == State::Failed) --_stats.failed;
       entry.state = State::Ready;
       entry.pipelines = std::move(result.pipelines);
-      ++_stats.ready;
+      entry.error.clear();
       ++published;
+    } else if (previous == State::Ready) {
+      // A reload that does not compile keeps the working pipelines.
+      entry.error = std::move(result.error);
+      ++_stats.reloadFailures;
+      std::fprintf(stderr, "Wolfi: material shader %s keeps its previous pipelines: %s\n",
+                   KeyName(result.key).c_str(), entry.error.c_str());
     } else {
+      if (previous == State::Pending) ++_stats.failed;
       entry.state = State::Failed;
       entry.error = std::move(result.error);
-      ++_stats.failed;
     }
   }
   _stats.published += published;

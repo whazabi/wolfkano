@@ -122,6 +122,16 @@ written atomically; unreadable ones are recompiled and rewritten. Stats:
 `materialSpirvCacheHits`, `materialSpirvCacheWrites`. `pipelineCachePath`
 keeps the Vulkan pipeline cache.
 
+Hot reload: `Renderer::ReloadMaterialShaders()`, or
+`RendererCreateInfo::watchShaderSources` (Sync checks the shader directory's
+`.slang` names, times and sizes at most twice a second), recompiles every
+held material shader when `ShaderSourceFingerprint` changed. Materials keep
+drawing with their current pipelines until the replacements are ready; a
+replacement that fails to compile keeps them and prints the diagnostics
+(`materialShaderReloads`, `materialShaderReloadFailures`). Only material
+modules reload; the fixed passes (lighting, SSAO, the default material) keep
+the shaders they were created with.
+
 Shadow maps honor opacity. A generated material is masked
 (`MaterialInstance::masked`, header flag `kMaterialFlagShadowMasked`) when an
 opacity input of its surface (`opacity`, `geometry_opacity`, glTF's

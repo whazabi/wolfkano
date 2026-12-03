@@ -28,7 +28,8 @@ uint64_t ShaderSourceFingerprint(const std::string& shaderDirectory);
 // (Slang to SPIR-V, then the Vulkan pipeline) run on worker threads; the
 // render thread publishes finished ones with Collect, so a material draws
 // with the default pipeline until its own is ready, and with it for good if
-// its compile fails or the cache is full.
+// its compile fails or the cache is full. Reload recompiles every shader
+// after the engine shader sources change.
 class MaterialShaderCache {
  public:
   // A material shader's pipelines: G-buffer and masked shadow.
@@ -56,6 +57,9 @@ class MaterialShaderCache {
     size_t pending = 0, ready = 0, failed = 0, rejected = 0, published = 0;
     // Compiles served from (and written to) the SPIR-V cache.
     size_t spirvHits = 0, spirvWrites = 0;
+    // Reloads that found changed sources; recompiles that failed (the
+    // previous pipelines stay).
+    size_t reloads = 0, reloadFailures = 0;
     double compileMs = 0, pipelineMs = 0;
   };
 
@@ -76,6 +80,12 @@ class MaterialShaderCache {
   size_t Collect();
   // Blocks until every queued compile has finished, then collects.
   size_t Wait();
+  // Host thread. When the engine shader sources' fingerprint changed since
+  // the cache was created or last reloaded, recompiles every held shader and
+  // returns true. Published pipelines keep drawing until their replacements
+  // are collected; a replacement that fails to compile leaves them in place
+  // (Error has the diagnostics).
+  bool Reload();
   // The published G-buffer pipeline for key; null while pending, after a
   // failure, and for unknown keys.
   std::shared_ptr<whzcore::Pipeline> Find(uint64_t key) const;
@@ -91,18 +101,23 @@ class MaterialShaderCache {
     State state = State::Pending;
     Pipelines pipelines;
     std::string error;
+    std::shared_ptr<const material::MaterialShader> shader;
+    uint64_t generation = 0;  // Of the latest compile queued for it
   };
   struct Result {
-    uint64_t key = 0;
+    uint64_t key = 0, generation = 0;
     Pipelines pipelines;
     std::string error;
     double compileMs = 0, pipelineMs = 0;
     bool spirvHit = false, spirvWritten = false;
   };
-  void Compile(const std::shared_ptr<const material::MaterialShader>& shader);
+  void Queue(Entry& entry);
+  void Compile(const std::shared_ptr<const material::MaterialShader>& shader,
+               uint64_t generation, uint64_t fingerprint);
 
   Options _options;
-  uint64_t _fingerprint = 0;  // Of the shader directory, for the SPIR-V cache
+  uint64_t _fingerprint = 0;  // ShaderSourceFingerprint, at creation or the last Reload
+  uint64_t _generation = 0;   // Compiles queued
   PipelineFactory _factory;
   std::map<uint64_t, Entry> _entries;
   Stats _stats;

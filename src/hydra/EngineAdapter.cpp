@@ -191,6 +191,10 @@ HdWolfiEngineAdapter::HdWolfiEngineAdapter(Hgi* hgi) {
   // HD_WOLFI_DUMP_SHADERS: a directory, or any other value for a temporary one.
   if (std::getenv("HD_WOLFI_DUMP_SHADERS"))
     info.materialDumpDirectory = HdWolfiDumpDirectory().string();
+  // HD_WOLFI_WATCH_SHADERS: recompile material shaders when the bundle's
+  // engine shaders (resources/engine-shaders) are edited.
+  if (const char* watch = std::getenv("HD_WOLFI_WATCH_SHADERS"); watch && *watch && *watch != '0')
+    info.watchShaderSources = true;
   // Compiled material shaders and pipelines persist across sessions.
   if (const auto cache = HdWolfiCacheDirectory(); !cache.empty()) {
     info.shaderCacheDirectory = (cache / "spirv").string();

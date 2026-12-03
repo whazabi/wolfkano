@@ -50,6 +50,10 @@ struct RendererCreateInfo {
   // Optional directory for compiled material SPIR-V, reused across runs
   // (MaterialShaderCache::Options::spirvCacheDirectory).
   std::string shaderCacheDirectory;
+  // Hot reload: Sync checks the shader directory's .slang files (names,
+  // sizes, times) at most twice a second and calls ReloadMaterialShaders
+  // when they changed.
+  bool watchShaderSources = false;
 };
 
 struct ExternalImageDesc {
@@ -136,6 +140,13 @@ class Renderer {
   void WaitForMaterialShaders();
   // Whether material shader compiles are queued or running.
   bool MaterialShadersPending() const;
+  // Host thread. Recompiles every material shader if the engine shader
+  // sources changed since they were compiled (MaterialShaderCache::Reload)
+  // and returns whether it did. Materials keep drawing with their current
+  // pipelines until the new ones are ready, and keep them if a recompile
+  // fails. The fixed passes (lighting, the default material) are not
+  // reloaded.
+  bool ReloadMaterialShaders();
 
  private:
   struct Impl;

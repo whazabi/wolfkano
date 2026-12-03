@@ -11,12 +11,16 @@
 // - Shadows: a masked material (opacity 0) casts none; an opaque one of the
 //   same shader still does.
 // - Coat normal maps turn the coat highlight.
+// - The SPIR-V cache serves new renderers; hot reload recompiles after an
+//   engine shader edit and keeps working pipelines when the edit fails.
 #include <MaterialXFormat/XmlIo.h>
 
 #include <algorithm>
 #include <cstdlib>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
+#include <thread>
 #include <glm/gtc/matrix_transform.hpp>
 #include <iostream>
 #include <string_view>
@@ -286,6 +290,56 @@ int main(int argc, char** argv) {
     if (corrupt ? hits != 0 || writes != 2 : hits != 2 || writes != 0)
       Fail(corrupt ? "truncated cache files should be recompiled and rewritten"
                    : "a new renderer should compile nothing it has cached");
+  }
+
+  // Hot reload (M6): a renderer watching a copy of the shader directory. An
+  // edit that swaps emission's red and blue in the G-buffer turns the unlit
+  // red quad blue once Sync notices it; a later edit that does not compile
+  // keeps the blue pipelines.
+  {
+    const auto shaders = std::filesystem::temp_directory_path() /
+                         (spirvCache.filename().string() + "-shaders");
+    std::filesystem::remove_all(shaders);
+    std::filesystem::copy(argv[1], shaders, std::filesystem::copy_options::recursive);
+    RendererCreateInfo watching = info;
+    watching.shaderDirectory = shaders.string();
+    watching.watchShaderSources = true;
+    renderer = std::make_unique<Renderer>(watching);
+    renderer->Sync(scene, images);
+    renderer->WaitForMaterialShaders();
+    render();
+    check("before reload", 0, {255, 0, 0});
+    auto edit = [&](const std::string& from, const std::string& to) {
+      const auto file = shaders / "gbuffer_material.slang";
+      std::ifstream in(file);
+      std::string text{std::istreambuf_iterator<char>(in), {}};
+      const auto at = text.find(from);
+      if (at == std::string::npos) {
+        Fail("gbuffer_material.slang has no '" + from + "' to edit");
+        return;
+      }
+      text.replace(at, from.size(), to);
+      std::ofstream(file, std::ios::trunc) << text;
+      // The watch checks at most twice a second.
+      std::this_thread::sleep_for(std::chrono::milliseconds(600));
+      renderer->Sync(scene, images);
+      renderer->WaitForMaterialShaders();
+      render();
+    };
+    const std::string pack = "  const GBufferTargets packed = packGBuffer(s);";
+    edit(pack, "  s.emission = s.emission.bgr;\n" + pack);
+    check("reloaded", 0, {0, 0, 255});
+    check("reloaded", 1, {0, 255, 0});
+    if (stat("materialShaderReloads") != 1 || stat("materialShaderReloadFailures") != 0)
+      Fail("one reload, without failures, expected");
+    edit(pack, pack + "\n  this does not compile;");
+    check("failed reload", 0, {0, 0, 255});
+    if (stat("materialShaderReloads") != 2 || stat("materialShaderReloadFailures") != 2)
+      Fail("a reload that does not compile should keep both shaders' pipelines");
+    std::cout << "hot reload: " << stat("materialShaderReloads") << " reloads, "
+              << stat("materialShaderReloadFailures") << " failed recompiles kept\n";
+    renderer.reset();
+    std::filesystem::remove_all(shaders);
   }
 
   // glTF: the loader's gltf_pbr document. The quad is black with no

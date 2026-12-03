@@ -549,6 +549,10 @@ struct Renderer::Impl {
   };
   std::map<const material::MaterialSource*, GeneratedMaterial> generatedMaterials;
   std::unique_ptr<MaterialShaderCache> materialShaders;
+  // Hot reload (RendererCreateInfo::watchShaderSources): the last check and
+  // the shader files' names, times and sizes then.
+  std::chrono::steady_clock::time_point shaderSourcesChecked{};
+  std::string shaderSourcesStamp;
   LightingPass lighting;
   // Computed by the first frame recorded (brdfLutRecorded).
   std::shared_ptr<BrdfLut> brdfLut;
@@ -1819,6 +1823,26 @@ Renderer::~Renderer() = default;
 void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
   auto& r = *impl;
   auto start = Clock::now();
+  if (r.info.watchShaderSources && r.materialShaders &&
+      start - r.shaderSourcesChecked >= std::chrono::milliseconds(500)) {
+    r.shaderSourcesChecked = start;
+    std::map<std::string, std::string> files;  // Sorted: directory order is unspecified
+    std::error_code error;
+    for (const auto& entry :
+         std::filesystem::directory_iterator(r.info.shaderDirectory, error))
+      if (entry.path().extension() == ".slang")
+        files[entry.path().filename().string()] =
+            std::to_string(entry.last_write_time(error).time_since_epoch().count()) + ":" +
+            std::to_string(entry.file_size(error));
+    std::string stamp;
+    for (const auto& [name, state] : files) stamp += name + ":" + state + ";";
+    // Reload compares the sources' contents, so a touched but unchanged file
+    // recompiles nothing.
+    if (stamp != r.shaderSourcesStamp) {
+      r.shaderSourcesStamp = std::move(stamp);
+      r.materialShaders->Reload();
+    }
+  }
   if (r.scene.sceneVersion != input.sceneVersion) {
     for (auto it = r.curves.begin(); it != r.curves.end();)
       if (!input.curves.contains(it->first))
@@ -2685,11 +2709,16 @@ std::map<std::string, double> Renderer::GetStats() const {
     stats["materialShadersFailed"] = double(shaders.failed);
     stats["materialShadersRejected"] = double(shaders.rejected);
     stats["materialShaderCompileMs"] = shaders.compileMs;
+    stats["materialShaderReloads"] = double(shaders.reloads);
+    stats["materialShaderReloadFailures"] = double(shaders.reloadFailures);
     stats["materialSpirvCacheHits"] = double(shaders.spirvHits);
     stats["materialSpirvCacheWrites"] = double(shaders.spirvWrites);
     stats["materialPipelineMs"] = shaders.pipelineMs;
   }
   return stats;
+}
+bool Renderer::ReloadMaterialShaders() {
+  return impl->materialShaders && impl->materialShaders->Reload();
 }
 bool Renderer::MaterialShadersPending() const {
   return impl->materialShaders && impl->materialShaders->GetStats().pending > 0;

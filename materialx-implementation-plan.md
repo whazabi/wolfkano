@@ -28,7 +28,7 @@ Branch: `materialX`. Updated 2026-12-03.
 | M3 – Code-generation library | Done on Linux: `genwolfi` (a GenSlang subclass) generates a pattern-graph module per graph shape with every value in the material record; the 10 MaterialX examples and Wolfi's fixtures compile as G-buffer modules; key stability, parameter values, texture bindings and a GPU layout round trip tested. All 21 tests pass |
 | M4 – Runtime integration | Done on Linux: scene materials carry MaterialX documents; the renderer generates them in Sync, compiles shaders on worker threads, and draws each bin with its own pipeline once ready (the default shader draws the header constants until then); glTF materials become `gltf_pbr` documents. All 22 tests pass |
 | M5 – Hydra | Done on Linux: hdWolfi asks for `mtlx` networks, converts them (and UsdPreviewSurface networks) with hdMtlx, and the engine draws them with generated shaders; renders stay unconverged while shaders compile. All 23 tests pass, and in a rebuilt MaterialX-enabled usdview (`tools/build-usdview-host.sh`) so do `UsdviewSurfaceTest` and `UsdviewBistroMaterialTest`; Bistro's 132 materials generate into 2 shaders, without hdMtlx warnings |
-| M6 – Extras | In progress: masked shadows, direct-light transmission, coat normal maps and the on-disk SPIR-V cache done |
+| M6 – Extras | In progress: masked shadows, direct-light transmission, coat normal maps, the on-disk SPIR-V cache and hot reload of material shaders done |
 
 ### M0 log
 - **Verified:** MaterialX 1.39.5 contains `source/MaterialXGenSlang`, and `MATERIALX_BUILD_GEN_SLANG` defaults to ON. The genslang target is defined in `libraries/targets/genslangl.mtlx` (that is the real file name) as `<targetdef name="genslang" inherit="genglsl"/>`. Most genslang implementations reuse the genglsl sources (`file="../genglsl/..."`). The vcpkg port's SHA512 matches the upstream v1.39.5 tarball.
@@ -259,6 +259,13 @@ Branch: `materialX`. Updated 2026-12-03.
   - Stats `materialSpirvCacheHits` and `materialSpirvCacheWrites`.
   - Hydra: `HdWolfiCacheDirectory()` (`HD_WOLFI_SHADER_CACHE`, else `$XDG_CACHE_HOME/hdwolfi`, `%LOCALAPPDATA%/hdwolfi` or `~/.cache/hdwolfi`; empty or `0` disables) holds `spirv/` and the Vulkan pipeline cache `pipelines.bin`, so hosts now set `pipelineCachePath` too (an M4 open point). The Hydra CTest tests set `HD_WOLFI_SHADER_CACHE` to the build tree.
   - Tests: the engine test's first renderer writes 3 files; a new renderer for the same scene reads its 2 shapes (2 hits, 0 writes, 1 ms instead of ~230 ms) and draws the same colors; after every file is truncated to 10 bytes the next one recompiles and rewrites both. `HdWolfiMaterialXTest` with a warm cache: Slang 325 ms → 1.5 ms, convergence 0.41 s → 0.06 s.
+- **Hot reload of material shaders, done and tested** (`EngineMaterialXTest`, also clean with `--validate`):
+  - `MaterialShaderCache::Reload()` recomputes `ShaderSourceFingerprint` and, when it changed, queues a compile of every held shader. Entries keep their `MaterialShader` and the generation of their latest compile; `Collect` takes only results of the latest generation, so stale compiles (superseded, or of keys `Retain` dropped) are ignored. Published pipelines keep drawing until replaced. A failed recompile of a ready shader keeps its pipelines, records the error and prints it. Compiles capture the fingerprint they were queued with, so the SPIR-V cache names stay consistent.
+  - `Renderer::ReloadMaterialShaders()`, and `RendererCreateInfo::watchShaderSources`: Sync compares the shader directory's `.slang` names, times and sizes at most every 500 ms and calls `Reload` when they differ (which recompiles only if the contents changed). Hydra: `HD_WOLFI_WATCH_SHADERS=1`. A published replacement restarts TAA (the still key counts published shaders).
+  - Stats `materialShaderReloads`, `materialShaderReloadFailures`.
+  - Test: a renderer watching a copy of the shader directory. Editing `gbuffer_material.slang` to swap emission's red and blue turns the unlit red quad blue after the next Sync, and the green standard_surface stays green. Appending a line that does not compile keeps the blue pipelines (2 failed recompiles kept).
+  - Scope: material modules only. The fixed passes (lighting, SSAO, TAA, the default material) keep the shaders they were created with; reloading them would mean recreating passes and per-slot targets.
+  - The pre-existing renderer watch runs in Sync, so Hydra applies edits at the next redraw.
 
 ## Architecture in one paragraph
 

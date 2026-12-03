@@ -251,6 +251,10 @@ Compiled material shaders persist across sessions in `HD_WOLFI_SHADER_CACHE`
 the Vulkan pipeline cache in `pipelines.bin`. A warm cache turns a material
 shader's ~100–300 ms of Slang into about a millisecond. The CTest Hydra tests
 use a cache in the build tree.
+`HD_WOLFI_WATCH_SHADERS=1` recompiles material shaders when the bundle's
+`resources/engine-shaders` change (for example `material_surfaces.slang`),
+at the next redraw; failed edits keep the previous shaders and print Slang's
+diagnostics. Lighting and the other fixed passes do not reload.
 `HD_WOLFI_DUMP_SHADERS` writes each converted document (`.mtlx`) and generated
 module (`<key>.slang`) to its value when that is a directory path, else to
 `<temp>/hdwolfi-shaders`.
