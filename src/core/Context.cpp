@@ -26,6 +26,7 @@
 #include "Pipeline.h"
 #include "RenderPass.h"
 #include "Sampler.h"
+#include "ShaderCompiler.h"
 #include "ShaderModule.h"
 #include "Texture.h"
 #include "Utils.h"
@@ -733,31 +734,15 @@ std::shared_ptr<ShaderModule> Context::createShaderModule(const std::string& fil
     throw std::runtime_error("Cannot initialize Slang for " + path.string());
 
   auto& session = _slangSessions[directory];
-  if (!session) {
-    slang::TargetDesc target{};
-    target.format = SLANG_SPIRV;
-    target.profile = _slangGlobalSession->findProfile("spirv_1_3");
-    target.flags = SLANG_TARGET_FLAG_GENERATE_SPIRV_DIRECTLY;
-    const slang::CompilerOptionEntry options[] = {
-        {slang::CompilerOptionName::VulkanUseEntryPointName,
-         {slang::CompilerOptionValueKind::Int, 1}},
-        {slang::CompilerOptionName::Optimization,
-         {slang::CompilerOptionValueKind::Int, SLANG_OPTIMIZATION_LEVEL_DEFAULT}},
-    };
-    const char* searchPath = directory.c_str();
-    slang::SessionDesc desc{};
-    desc.targets = &target;
-    desc.targetCount = 1;
-    desc.defaultMatrixLayoutMode = SLANG_MATRIX_LAYOUT_ROW_MAJOR;
-    desc.searchPaths = &searchPath;
-    desc.searchPathCount = 1;
-    desc.compilerOptionEntries = options;
-    desc.compilerOptionEntryCount = std::size(options);
-    if (SLANG_FAILED(_slangGlobalSession->createSession(desc, session.writeRef())))
-      throw std::runtime_error("Cannot create Slang session for " + directory);
-  }
+  if (!session) session = createSlangSession(*_slangGlobalSession, {directory});
   return std::shared_ptr<ShaderModule>(
       new ShaderModule(this, *session, path.string(), stages, entryPoint));
+}
+
+std::shared_ptr<ShaderModule> Context::createShaderModule(
+    std::span<const uint32_t> spirv, VkShaderStageFlagBits stages,
+    const std::string& entryPoint) const {
+  return std::make_shared<ShaderModule>(this, spirv, stages, entryPoint);
 }
 
 std::shared_ptr<Texture> Context::createTexture(

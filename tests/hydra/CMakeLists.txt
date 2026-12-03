@@ -115,6 +115,27 @@ target_compile_definitions(WhazabiEngineShaderReferenceTest PRIVATE
 add_test(NAME WhazabiEngineShaderReferenceTest COMMAND WhazabiEngineShaderReferenceTest)
 set_tests_properties(WhazabiEngineShaderReferenceTest PROPERTIES LABELS "engine;gpu" TIMEOUT 60)
 
+# M0 of materialx-implementation-plan.md: libraries load, stock MaterialX
+# Slang generation works and its output compiles to SPIR-V.
+whazabi_material_library_target(WhazabiMaterialXTestLibraries
+    "${CMAKE_CURRENT_BINARY_DIR}/materialx")
+add_executable(WhazabiMaterialXToolchainTest MaterialXToolchainTest.cpp)
+target_link_libraries(WhazabiMaterialXToolchainTest PRIVATE whazabi_material slang::slang)
+add_dependencies(WhazabiMaterialXToolchainTest WhazabiMaterialXTestLibraries)
+add_test(NAME WhazabiMaterialXToolchainTest
+    COMMAND WhazabiMaterialXToolchainTest
+        "${CMAKE_CURRENT_BINARY_DIR}/materialx"
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/mtlx/examples"
+        "${CMAKE_CURRENT_BINARY_DIR}/materialx-generated")
+set_tests_properties(WhazabiMaterialXToolchainTest PROPERTIES LABELS "engine;cpu" TIMEOUT 120)
+
+add_executable(WhazabiShaderCompilerTest ShaderCompilerTest.cpp)
+target_include_directories(WhazabiShaderCompilerTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(WhazabiShaderCompilerTest PRIVATE whazabi_core)
+add_test(NAME WhazabiShaderCompilerTest
+    COMMAND WhazabiShaderCompilerTest "${CMAKE_SOURCE_DIR}/src/engine/shaders")
+set_tests_properties(WhazabiShaderCompilerTest PROPERTIES LABELS "engine;cpu" TIMEOUT 120)
+
 if(SLANGC_EXECUTABLE AND NOT Python3_EXECUTABLE)
     find_package(Python3 QUIET COMPONENTS Interpreter)
 endif()

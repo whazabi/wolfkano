@@ -147,6 +147,22 @@ install(IMPORTED_RUNTIME_ARTIFACTS slang::slang slang::slang-glslang
 
 add_dependencies(hdWolfi hdWolfiShaderResources)
 
+# MaterialX standard library and Wolfi's definitions (layout described in
+# src/engine/material/CMakeLists.txt). Code generation reads them at runtime.
+whazabi_material_library_target(hdWolfiMaterialXResources
+    "${_HD_WOLFI_BUILD_BUNDLE}/resources/materialx")
+add_dependencies(hdWolfi hdWolfiMaterialXResources)
+install(CODE [[
+    file(REMOVE_RECURSE
+        "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/materialx")
+]] COMPONENT HdWolfiPlugin)
+install(DIRECTORY "${WHAZABI_MATERIALX_STDLIB_DIR}/"
+    DESTINATION plugin/usd/hdWolfi/resources/materialx/libraries
+    COMPONENT HdWolfiPlugin)
+install(DIRECTORY "${WHAZABI_MATERIAL_WOLFI_DIR}/"
+    DESTINATION plugin/usd/hdWolfi/resources/materialx/wolfi
+    COMPONENT HdWolfiPlugin)
+
 if(UNIX AND NOT APPLE)
     # Do not export engine or third-party static-library implementations into a
     # host's symbol namespace (VMA, image codecs, glslang and Vulkan dispatch).

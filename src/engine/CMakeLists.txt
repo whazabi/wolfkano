@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.15)
 
 project(whazabi_engine)
 file(GLOB_RECURSE sources CONFIGURE_DEPENDS *.cpp *.h)
+# material/ is its own library (whazabi_material), see material/CMakeLists.txt.
+list(FILTER sources EXCLUDE REGEX "/material/")
 
 add_library(${PROJECT_NAME} ${sources})
 
@@ -28,3 +30,5 @@ elseif(WIN_MANAGER STREQUAL "X11")
 endif()
 
 set_target_properties(${PROJECT_NAME} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+add_subdirectory(material)

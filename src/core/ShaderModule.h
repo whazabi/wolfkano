@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+#include <span>
 #include <string>
 
 #include "SlangInclude.h"
@@ -14,6 +16,9 @@ class ShaderModule final {
   ShaderModule& operator=(const ShaderModule&) = delete;
   ShaderModule(const Context* ctx, slang::ISession& session, const std::string& filePath,
                VkShaderStageFlagBits stages, const std::string& entryPointName);
+  // From SPIR-V compiled elsewhere, e.g. by ShaderCompiler on a worker thread.
+  ShaderModule(const Context* ctx, std::span<const uint32_t> spirv,
+               VkShaderStageFlagBits stages, const std::string& entryPointName);
   ~ShaderModule();
 
   VkShaderModule vkShaderModule() const { return _vkShaderModule; }
@@ -22,6 +27,7 @@ class ShaderModule final {
 
  private:
   friend class Context;
+  void create(std::span<const uint32_t> spirv);
 
   const Context* _context = nullptr;
   VkShaderModule _vkShaderModule = VK_NULL_HANDLE;

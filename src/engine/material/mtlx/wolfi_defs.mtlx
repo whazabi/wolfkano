@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<materialx version="1.39">
+  <!--
+    Wolfi's code-generation target. It inherits genslang, so every standard
+    node uses MaterialX's Slang implementation unless this library overrides
+    it. Surface shader implementations that fill WolfiSurface are added here
+    in milestone M3 of materialx-implementation-plan.md.
+  -->
+  <targetdef name="genwolfi" inherit="genslang" />
+</materialx>

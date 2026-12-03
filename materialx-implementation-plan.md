@@ -1,0 +1,262 @@
+# MaterialX support for HdWolfi: full Slang code generation and an extended G-buffer
+
+## Context
+
+HdWolfi supports only UsdPreviewSurface today.
+- `HdWolfiMaterial::_Sync` in `src/hydra/SurfacePrims.cpp:106` copies six fixed texture slots into a 64-byte `Material` record (`src/engine/MeshData.h:38` and `common.slang:69`).
+- One shared G-buffer shader, `gbuffer.slang:92`, reads that record and lights everything with a metal/rough GGX model (`lighting.slang`).
+- The README states plainly that MaterialX is not implemented, and the USD build in vcpkg has `PXR_ENABLE_MATERIALX_SUPPORT` turned off.
+
+**Goal:** render MaterialX networks faithfully.
+- Every material graph gets generated Slang code.
+- The material model gains a coat, specular color and IOR, sheen, and approximate transmission.
+
+**Decisions:**
+- Full code generation instead of mapping material inputs onto fixed parameters.
+- An extended G-buffer.
+- **One material path:** MaterialX, UsdPreviewSurface and glTF all become MaterialX documents.
+
+## Implementation status
+
+Branch: `materialX`. Updated 2026-12-03.
+
+| Milestone | Status |
+|---|---|
+| M0 – Toolchain | Done on Linux (Windows not checked). All 19 tests pass |
+| M1 – Engine infrastructure | In progress: shader compilation from source done and tested |
+| M2 – G-buffer repack and BSDF | Not started |
+| M3 – Code-generation library | Not started |
+| M4 – Runtime integration | Not started |
+| M5 – Hydra | Not started |
+| M6 – Extras | Not started |
+
+### M0 log
+- **Verified:** MaterialX 1.39.5 contains `source/MaterialXGenSlang`, and `MATERIALX_BUILD_GEN_SLANG` defaults to ON. The genslang target is defined in `libraries/targets/genslangl.mtlx` (that is the real file name) as `<targetdef name="genslang" inherit="genglsl"/>`. Most genslang implementations reuse the genglsl sources (`file="../genglsl/..."`). The vcpkg port's SHA512 matches the upstream v1.39.5 tarball.
+- **Done:**
+  - `vcpkg-overlays/ports/materialx` (port-version 1): `slang-generator` feature, MSL off, stdlib installed to `share/materialx/libraries`.
+  - `vcpkg-overlays/triplets/x64-linux.cmake`: MaterialX dynamic. Windows needs no override, since x64-windows is already dynamic.
+  - `vcpkg-configuration.json` registers both overrides.
+  - `vcpkg.json`: `materialx[slang-generator]` and `usd[materialx]`.
+  - Top-level `CMakeLists.txt`: `find_package(MaterialX)`, and configure fails if `hdMtlx` or `MaterialXGenSlang` is missing.
+  - New library `whazabi_material` (`src/engine/material/`, namespace `whzengine::material`), excluded from the `whazabi_engine` glob: `MaterialLibrary::Load(root)` and `Configure(GenContext&)`, which sets the search paths, default color management, units in meters, and metadata.
+  - `mtlx/wolfi_defs.mtlx` declares `genwolfi` (inherits genslang).
+  - Library root layout `<root>/libraries` + `<root>/wolfi`, staged by `whazabi_material_library_target()`. The plugin bundle and install use `resources/materialx/`.
+  - Test `WhazabiMaterialXToolchainTest` (CPU only). It checks node definitions and targets, generates stock GenSlang code for 10 example materials (`tests/hydra/resources/mtlx/examples`, copied from MaterialX 1.39.5), and compiles the vertex and fragment stages to SPIR-V. Generated sources are dumped to `build/tests/hydra/materialx-generated`.
+- **Result (2026-12-03):** the toolchain test, built by hand against the newly installed shared MaterialX 1.39.5, passes. All 10 examples (standard_surface brass/marble/wood/greysphere/carpaint, open_pbr aluminum/carpaint/velvet, gltf_pbr boombox, UsdPreviewSurface brass) generate with stock GenSlang, and both stages compile to SPIR-V 1.3 with Slang 2026.22. **The GenSlang maturity risk (risk 1) is cleared for these examples.** The node definition is named `ND_surface_unlit`, not `ND_surface_unlit_surfaceshader`.
+- **CMake build and tests (2026-12-03):** `usd[materialx]` was rebuilt (`libusd_hdMtlx.so`), and configure and build pass. `WhazabiMaterialXToolchainTest` and `WhazabiShaderCompilerTest` pass, as do all engine tests and the CPU Hydra tests.
+- **Fixed along the way: release and debug USD loaded together in Debug builds.** vcpkg's `shader-slang` exports only a Release configuration, although identical prebuilt files are installed in `debug/lib`. Debug targets therefore needed `lib/` (Slang) and `debug/lib/` (USD) in their run path with no safe order. `hdWolfi` got `lib/` first, so `HdWolfiPluginDiscoveryTest` loaded release `libusd_hgiVulkan` next to the debug one and aborted (`multiple debug symbol definitions for HGIVULKAN_DUMP_DEVICE_MEMORY_PROPERTIES`). The top-level `CMakeLists.txt` now gives the Slang targets their `debug/lib` location (`IMPORTED_LOCATION_DEBUG`), which removes the cycle. Discovery passes again.
+- **Dark Hydra renders: fixed (2 of 3 tests); pre-existing, not caused by MaterialX.**
+  - **Bisect** against the current dependencies: 617b896 and beb24af pass; b117474 is the first buildable failing commit (ae33f94 and 6fba6eb don't build).
+  - **Real cause:** a draw without a usable material got no material record (`materialId = -1`), and `gbuffer.slang` then used **metallic 1, roughness 1** and 0.5 gray. Such meshes rendered as rough metal with no diffuse response. Only the ambient fill, which ignores metallic, made them visible. 6fba6eb ("fix environment lighting") lowered the default `ambientColor` (`RenderScene.h:88`) from `(.03,.12,.24)` to `(.0072,.0085,.0134)`, which exposed it.
+  - **Fix (the user chose to fix this and to use `displayColor`):**
+    - `PlanSurfaceBatches` gives **every draw a material record**. `BatchSource::supported` is replaced by `baseColor`, and the roughness default is 0.5.
+    - `Renderer` sets the base color to the material's `diffuse`, or the mesh's `displayColor` when there is no supported material (UsdPreviewSurface fallbacks: metallic 0, roughness 0.5). `baseColor` is part of the batch-rebuild comparison.
+    - `gbuffer.slang` multiplies the base-color texture by `MaterialData.basecolor` (glTF `baseColorFactor` semantics; Hydra sends 1 for connected UsdPreviewSurface inputs). The `-1` fallback values are kept because the shader reference fixture pins them.
+    - Constant diffuse colors therefore reach the GPU for the first time. READMEs and the `SurfaceMaterial` comment are updated.
+  - **Tests:**
+    - `WhazabiSurfaceBatchTest` checks per-draw records, base color and factors.
+    - `WhazabiEngineRendererTest`: the reference material's diffuse is 0.5 gray and textured test materials use diffuse 1. Its 17 unlabelled `return 1` checks now report their line (`Fail(__LINE__)`).
+    - `HdWolfiRendererIntegrationTest` and `HdWolfiHeadlessTest` pass again, as does the Y-up half of `HdWolfiPresentationContextTest`.
+  - **`HdWolfiPresentationContextTest`, Z-up stage: fixed. It was a test bug, not an up-axis bug.**
+    - Swapping the stage order showed the failure followed the second GL context generation, not the Z-up stage: Z-up passed first, Y-up failed second.
+    - `UsdImagingGLEngine` (USD 26.08 `engine.cpp`, `_isPopulated`) calls `SetStage` only on its first render and ignores later `Render(root)` stages. The test reused one engine for both stages, so since 9640a8f the "Z-up" check re-rendered the **Y-up** quad, seen edge-on from below. The old bright ambient lifted that grazing surface over the threshold of 20.
+    - The test now keeps one engine per stage. The Y-up engine is created in generation 0 and reused in generation 2, so context-replacement coverage is kept; teardown is unchanged (context first, then engines).
+    - The plugin has no up-axis handling of its own, and the Z-up stage renders correctly.
+- **Still to do for M0:** Windows check (`make.ps1`).
+- **Build note:** the first rebuild of `usd[materialx]` was killed by the kernel OOM killer. vcpkg ran 32 parallel jobs (`VCPKG_MAX_CONCURRENCY` = nproc), and debug USD units use 2–3.5 GB each, on 62 GB RAM. Rebuild with `VCPKG_MAX_CONCURRENCY=12 make configure`. The `Makefile` now caps it automatically at `min(JOBS, (MemTotal - 8 GB) / 4 GB)` (13 on this machine), tunable with `VCPKG_MEM_PER_JOB_MB` / `VCPKG_MEM_RESERVE_MB`.
+- **Finding for M3:** GenSlang passes textures as `struct SamplerTexture2D { Texture2D tex; SamplerState sampler; }`, read through GLSL-style `texture`/`textureLod`/`textureGrad`/`textureSize` helpers (`libraries/stdlib/genslang/lib/mx_texture.slang`). Uniforms are emitted into `cbuffer pixelCB`. For bindless access, `genwolfi` should replace `SamplerTexture2D` with `{ int image; int sampler; }` plus the same helpers over `BindlessImage2D[]`/`BindlessSampler[]`, instead of inventing a new `WolfiTexture` type. Stock pixel shaders are 80–113 KB of source, mostly the BSDF and lighting code that genwolfi omits.
+- **Deviations from the plan:**
+  - `hdWolfi` does **not** link `hdMtlx` yet, and the MaterialX runtime libraries are not installed with the plugin yet. Both move to the milestone that first uses them (M4 for runtime libraries, M5 for hdMtlx).
+  - The resource folder is `resources/materialx/{libraries,wolfi}` rather than `mtlx-libraries` / `mtlx-wolfi`.
+- **Open decision for M5:** the usdview install at `/opt/openusd/26.08` was built **without MaterialX** (it has no `libusd_hdMtlx`). Linking `hdMtlx` into hdWolfi would stop the plugin from loading there. Options:
+  - (a) Rebuild that USD with MaterialX.
+  - (b) Write our own `HdMaterialNetworkInterface` → `mx::Document` conversion, a few hundred lines modelled on hdMtlx, so hdWolfi needs only MaterialX, which it ships itself.
+
+  (b) also removes the duplicate-MaterialX risk. Networks authored inline (`outputs:mtlx:surface`) reach Hydra without usdMtlx; `.mtlx` file references still need a host USD with usdMtlx.
+
+### M1 log
+- **Done and tested** (`WhazabiShaderCompilerTest` passes; the engine shader tests pass through the refactored `ShaderModule`):
+  - `src/core/ShaderCompiler.h/.cpp`:
+    - `createSlangSession()` and `linkSlangEntryPoint()`: one copy of the session options and link steps, shared by the file and source paths.
+    - `ShaderCompiler`: owns its own global session and needs no Vulkan; one per compile thread. Each `compile()` uses a fresh session, so module names never collide and no stale cached module comes back.
+  - `ShaderModule` has a constructor from SPIR-V words, and `Context::createShaderModule(span<const uint32_t>, ...)`.
+  - `Context::createShaderModule(path)` now uses `createSlangSession`, with unchanged options.
+  - Test `WhazabiShaderCompilerTest` (CPU only) covers `#include "common.slang"`, a reused module name with new source, labelled errors, and four threads.
+- **Related:** every draw now has a material record with a constant base color (see the M0 log). M1's `MaterialHeader` builds on this.
+- **Next:** `layoutFrom` + `VkPipelineCache`, the sampler table, mips, `MaterialHeader` + variable-size records, and the 32-byte command with bins.
+
+## Architecture in one paragraph
+
+Each material becomes a normalized MaterialX document. A `genwolfi` target, which inherits `genslang`, generates only the **pattern graph** (the nodes that compute the surface's inputs). It ends in hand-written surface-node implementations that fill a `WolfiSurface` struct. The generated code contains no lighting or BSDF code.
+
+**Values are not baked into the code.** All of them, texture indices included, are read from the material buffer. That way materials with the same graph shape share one generated shader, one Slang module and one pipeline.
+
+**Draws are binned by pipeline inside each batch.** GPU culling compacts each bin separately.
+
+**The G-buffer is repacked** to stay within 8 attachments: position moves to depth reconstruction, which frees a 128-bit unsigned-integer target for the new lobes. A new shared `bsdf.slang` does the lighting.
+
+## Milestones (each can be tested on its own)
+
+### M0 – Toolchain
+- **Override the vcpkg MaterialX package** in `vcpkg-overlays/ports/materialx`, copied from vcpkg's own port:
+  - Add a `slang-generator` feature that sets `MATERIALX_BUILD_GEN_SLANG=ON` (the upstream option defaults to ON in 1.39.5; make it explicit).
+  - Turn the MSL generator off.
+  - Install `libraries/` to `share/materialx/libraries`.
+- **Override the triplets** (`vcpkg-overlays/triplets/x64-linux.cmake`, `x64-windows.cmake`) to force MaterialX to **dynamic** linkage. Otherwise the static MaterialX inside `libusd_hdMtlx.so` and our own copy each get separate registries.
+- **New `vcpkg-configuration.json`** that registers both overrides. `Makefile` and `make.ps1` then work without changes.
+- **`vcpkg.json`:** add `"materialx"` to the usd features, plus a dependency on `materialx[slang-generator]`.
+- **CMake:**
+  - `find_package(MaterialX CONFIG REQUIRED)`.
+  - Fail with a clear error if `TARGET hdMtlx` is missing.
+  - New library `whzmaterial` (`src/engine/material/`) that links MaterialXCore, Format, GenShader and GenSlang, and **not USD**.
+  - `hdWolfi` also links `hdMtlx`.
+  - Install the MaterialX runtime libraries the same way Slang's are (`src/hydra/CMakeLists.txt:142`).
+- **Resources:**
+  - Copy the MaterialX libraries to `resources/mtlx-libraries`.
+  - Copy our own definitions from `src/engine/material/mtlx/` to `resources/mtlx-wolfi`.
+  - Mirror the existing `hdWolfiShaderResources` rules (`src/hydra/CMakeLists.txt:130-150`).
+  - Pass the library paths through the renderer creation info, the same way `shaderDirectory` is passed (`Renderer.h:26`, located near `EngineAdapter.cpp:152`).
+  - **Do not** use `HdMtlxStdLibraries()`, because its path is baked in at build time.
+- **First check:** confirm that GenSlang builds and that `libraries/targets/genslang.mtlx` inherits from `genglsl`.
+- **Test:** new `MaterialXToolchainTest`. It loads the libraries, generates stock GenSlang code for `standard_surface_brass_tiled.mtlx`, and compiles it to SPIR-V through Slang. It must pass on Linux and on Windows.
+
+### M1 – Engine infrastructure (no visual change)
+- **Compiling from source strings** (`src/core/ShaderModule.cpp`, `Context.cpp:720`):
+  - A second `ShaderModule` constructor that calls `ISession::loadModuleFromSourceString`, with a unique module name `mtl_<hash>` and a virtual path inside the shader directory so `#include` resolves.
+  - Move the shared compose, link and SPIR-V code into one helper.
+  - Add `Context::createShaderCompiler(dir)`, which owns its own `IGlobalSession` so compiles can run off the render thread without `_slangMutex`.
+- **Pipelines** (`src/core/Pipeline.h/.cpp`):
+  - `GraphicsPipelineDescriptor::layoutFrom` reuses the deferred pipeline's layout and set layouts, so the existing descriptor sets stay compatible.
+  - A `VkPipelineCache` owned by the Context, saved to disk and keyed by driver UUID.
+- **Samplers:** set 2 becomes a fixed table of 32 samplers (address mode for u × v × filter). Raise the device-limit check to match.
+- **Textures** (`Renderer.cpp:942-1097`):
+  - Generate mips at upload; the support already exists in Context.
+  - The texture-cache key becomes `file|format`, since samplers are no longer per texture.
+  - Prefetch iterates over the material instance's textures.
+- **Material records:**
+  - A 64-byte `MaterialHeader` replaces `Material`/`MaterialData`. It holds fallback baseColor and opacity, emission and metallic, roughness, flags, the shader key, and `paramOffset`.
+  - A variable-length parameter block follows the header, 16-byte aligned. `materialIndex` becomes `recordOffset/16`.
+- **Binning:**
+  - `IndirectDrawAndMeshData` gains `uint bin` and becomes 32 bytes. Update `MeshData.h`, `common.slang` and `culling.slang`.
+  - Within each batch, commands are sorted by bin, and `meshIndex` keeps its original value.
+  - Culling uses `isVisible(draw.meshId)` and an atomic counter per bin: `count[bin]` / `binFirst[bin]`.
+  - Drawing (the draw lambda around `Renderer.cpp:2027`): for each bin, bind its pipeline (or the fallback) and call `vkCmdDrawIndexedIndirectCount` over that bin's range.
+- **`SurfaceBatch.h`:**
+  - `BatchSource` holds a span of textures and a `const MaterialInstance*`, replacing `views[4]` and the metal/rough fields.
+  - The record writer patches batch-local texture indices.
+- **Tests:**
+  - `SurfaceBatchTest` covers bins, record offsets and texture remapping.
+  - New `EngineCullingTest` checks per-bin counts.
+  - Existing golden images are unchanged.
+  - `SlangShaderInterfaceTest` is updated.
+
+### M2 – G-buffer repack and new BSDF (still fed by the old parameters)
+- **Formats change** in `DeferredShading.cpp:8-15`. All packing lives in a new `gbuffer_pack.slang`.
+
+  | RT | Format | Contents |
+  |---|---|---|
+  | 0 | RGBA16F | base rgb, specular weight |
+  | 1 | RGBA16F | shading normal (octahedral), geometric normal (octahedral) |
+  | 2 | RGBA16F | emission rgb, coat roughness |
+  | 3 | RGBA16F | metallic, roughness, dielectric F0 from IOR, coat weight |
+  | 4 | R32G32B32A32_UINT (replaces position) | specular color + model flags; sheen color + sheen roughness; coat normal (octahedral); transmission, coat F0, opacity |
+  | 5–7 | unchanged | velocity and the two ID targets |
+
+- **World position is reconstructed from depth** (helper in `frame.slang`). Update `lighting.slang` (`shadeDirect`, `shade`, `resolveHorizon`) and `ssao.slang`.
+- **New `bsdf.slang`,** shared by direct and ambient lighting:
+  - Dielectric and metal F0 with specular tint.
+  - Multiple-scattering energy compensation (Fdez-Agüera).
+  - A GGX coat lobe that attenuates the layers below.
+  - Sheen: Charlie distribution with Neubelt visibility, plus a fitted albedo for image-based lighting.
+  - Thin-walled transmission approximated by a lookup along the refracted direction in the environment probe.
+  - Opacity as a dithered discard, resolved by TAA.
+- **Lookup table:** replace the analytic `environmentBrdf` (`lighting.slang:318`) with a 128² table (A, B, sheen E) computed by a compute shader at init.
+- **Tests:**
+  - Reconstructed position matches the stored position (before the position target is removed).
+  - White furnace sweep: energy stays at 1 ± ε.
+  - `EngineShaderReferenceTest` gets CPU references for coat and sheen.
+  - Re-baseline the golden images.
+
+### M3 – Code-generation library (`src/engine/material/`)
+- **`mtlx/wolfi_defs.mtlx`** declares `targetdef genwolfi inherit="genslang"`, plus Slang source implementations of these surface nodes, each filling `WolfiSurface`:
+  - `ND_standard_surface_surfaceshader`
+  - `ND_open_pbr_surface_surfaceshader`
+  - `ND_gltf_pbr_surfaceshader`
+  - `ND_UsdPreviewSurface_surfaceshader`
+  - `ND_surface_unlit`
+  - `ND_mix_surfaceshader`
+- **`WolfiSlangShaderGenerator : mx::SlangShaderGenerator`:**
+  - Target `genwolfi`; no lighting.
+  - Pixel stage only, emitted in this order: prelude include, functions, `static` uniform globals, `wolfiLoadParams(uint base)` (explicit `asfloat(buf.Load*)` reads at offsets computed on the CPU), and `WolfiSurface wolfiEvaluate()`.
+  - Options: complete shader interface (every input is a buffer value), specular environment and transmission rendering methods set to NONE, and color management in the shader (textures upload as linear UNORM).
+- **`material_prelude.slang`:**
+  - `WolfiVertexData vd` (texcoord_0/1, world normal, tangent and bitangent, position, color_0).
+  - `WolfiTexture { int image; int sampler; }` with the sampling functions the genslang image implementations call. Read their exact signatures first.
+- **Normalization before generation:**
+  - Prune to the elements reachable from the terminal.
+  - Rename nodes in topological order.
+  - Bind primvars to fixed slots (primvars we can't provide become constants, with a warning).
+  - Drop unconnected inputs that are still at their defaults.
+  - `ShaderKey = hash(source + prelude version + generator version)`.
+- **Outputs:** `MaterialLayout` (fields, offsets, texture flags, size) and `MaterialInstance` (value bytes, texture bindings, required primvars).
+- **Threads:** one `GenContext` per thread; the library document is shared read-only.
+- **G-buffer shader assembly:**
+  - The generated module is the prelude, the generated code, then `#include "gbuffer_material.slang"` (today's `shadeGBuffer`, picking and masked-shadow entries, now calling `wolfiLoadParams` and `wolfiEvaluate`).
+  - The vertex stage stays in `gbuffer.slang`.
+  - Fallback: `material_default.slang`, which evaluates only the header.
+- **Tests:**
+  - Generate and compile the MaterialX example set: standard_surface (brass_tiled, marble_solid, wood_tiled), open_pbr (aluminum_brushed, car_paint, velvet), gltf_pbr, UsdPreviewSurface, unlit and mix.
+  - Key stability: renamed or re-valued copies give the same key; different graph shapes give different keys.
+  - Layout round-trip: a compute shader reads the parameters back and the bytes are compared.
+
+### M4 – Runtime integration
+- **`MaterialShaderCache`:** key → {Pending/Ready/Failed, pipeline, refcount}.
+  - Compiles asynchronously on `bshoshany-thread-pool`, 1–2 threads.
+  - The render thread collects finished compiles at frame start, increments `shaderGeneration` and re-sorts the commands into bins.
+  - The fallback pipeline draws until a material's pipeline is ready.
+  - Above 256 keys, new keys use the fallback, and a stat records it.
+- **Mesh grouping** (`Renderer.cpp:1704-1750`): UV names come from `MaterialInstance::primvars`.
+- **glTF** (`GLTFLoader.cpp:206`): build `gltf_pbr` documents, using `gltf_colorimage`, `gltf_image` and `gltf_normalmap`, plus the KHR extension values. Fill the header with the plain factors.
+- **Tests:** `EngineRendererTest` with three graph shapes. The first frame is all fallback; the frame after the compiles finish matches the golden image. Report pipeline-count and compile-time stats.
+
+### M5 – Hydra
+- **Advertise `mtlx`** in `Plugin.cpp:25-32` and `Renderer.cpp:667-681` (render contexts and shader source types).
+- **`HdWolfiMaterial::_Sync`:**
+  - Read the network with `GetMaterialNetwork({mtlx})`, which falls back to universal, and wrap it in `HdDataSourceMaterialNetworkInterface`.
+  - Rename UsdPreviewSurface node types to their `ND_*` names: `ND_UsdPreviewSurface_surfaceshader`, `ND_UsdUVTexture_23`, `ND_UsdPrimvarReader_*`, `ND_UsdTransform2d`. Check the exact names against the stdlib.
+  - Build the document with `HdMtlxCreateMtlxDocumentFromHdMaterialNetworkInterface(..., wolfiLibs, &texPrimvarData)`.
+  - Patch `filename` inputs to their resolved paths and collect the required primvars.
+- **`Session.h:37`:** `HdWolfiMaterialData` holds `shared_ptr<const whzmaterial::MaterialSource>` plus the header constants. `HdWolfiTextureData` and the six slots are removed.
+- **`EngineAdapter.cpp:342`** forwards the source.
+- **Remove the old code** (the six-slot extraction, `ReferenceMaterial` at `Renderer.cpp:85`, `TextureBinding`) once the golden images match.
+- **Update `src/hydra/README.md:251`.**
+- **Tests:**
+  - `UsdviewSurfaceTest` and `UsdviewBistroMaterialTest` show no regression.
+  - New `tests/hydra/resources/mtlx/` with networks authored inline and `.mtlx` file references, plus golden images. Tests set `PXR_MTLX_STDLIB_SEARCH_PATHS`.
+
+### M6 – Extras
+Opacity cutout in shadow pipelines, coat normal, tuned transmission, UDIM, an on-disk SPIR-V cache, and hot reload.
+
+## Critical files
+- **Build:** `vcpkg.json`, `CMakeLists.txt`, `src/hydra/CMakeLists.txt`; new `vcpkg-configuration.json` and `vcpkg-overlays/`.
+- **Core:** `src/core/ShaderModule.cpp`, `src/core/Context.cpp/.h`, `src/core/Pipeline.h/.cpp`.
+- **Engine:** `src/engine/Renderer.cpp`, `SurfaceBatch.h`, `MeshData.h`, `RenderScene.h`, `DeferredShading.cpp`, `GLTFLoader.cpp`; new `src/engine/material/`.
+- **Shaders:** `common.slang`, `gbuffer.slang`, `lighting.slang`, `culling.slang`, `ssao.slang`; new `bsdf.slang`, `gbuffer_pack.slang`, `material_prelude.slang`, `gbuffer_material.slang`, `material_default.slang`.
+- **Hydra:** `src/hydra/SurfacePrims.cpp`, `Session.h/.cpp`, `EngineAdapter.cpp`, `Plugin.cpp`, `Renderer.cpp`.
+- **Tests:** `tests/hydra/CMakeLists.txt`; new resources under `tests/hydra/resources/mtlx/`.
+
+## Risks
+1. **GenSlang maturity in 1.39.5:** some genglsl node implementations may not translate. Mitigation: the example sweep in M0 and M3, plus per-node overrides under `genwolfi`.
+2. **ABI and duplicate registries** between hdMtlx and our code: use shared MaterialX, with one version pinned.
+3. **Normalization gaps** cause one compile per material: the key-stability test and compile stats catch this.
+4. **Compile hitches:** covered by the fallback shader, async compilation and the pipeline cache.
+5. **Depth-reconstruction precision** on large scenes: validate SSAO on Bistro.
+6. **Descriptor limits:** 32 samplers, and more textures per batch means more batch flushes.
+7. **`.mtlx` references in an installed usdview** depend on the stdlib search-path environment variable; document this.
+8. **Windows:** ship the MaterialX DLLs, and run the M0 test in Windows CI.
+
+## Verification
+- Build: `make` on Linux, then `ctest --test-dir build` (all existing tests plus the new ones from each milestone).
+- Windows: `make.ps1`, then ctest.
+- Visual check: `usdview` with `HdWolfi` on `tests/hydra/resources/mtlx/*.usda` and `surface.usda`. Compare against Storm (MaterialX in GLSL) for a rough match, and against the golden images.
+- Set `HD_WOLFI_DUMP_SHADERS=1` to inspect the generated Slang for each shader key.

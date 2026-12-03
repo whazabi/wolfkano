@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -152,6 +153,10 @@ class Context final {
   std::shared_ptr<ShaderModule> createShaderModule(const std::string& filePath,
                                                    VkShaderStageFlagBits stages,
                                                    const std::string& entryPoint);
+  // From SPIR-V produced by a ShaderCompiler (generated material shaders).
+  std::shared_ptr<ShaderModule> createShaderModule(std::span<const uint32_t> spirv,
+                                                   VkShaderStageFlagBits stages,
+                                                   const std::string& entryPoint) const;
 
   std::shared_ptr<Texture> createTexture(
       VkImageType type, VkFormat format, VkImageCreateFlags createFlags,
