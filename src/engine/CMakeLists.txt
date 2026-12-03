@@ -12,6 +12,8 @@ target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_20)
 set_target_properties(${PROJECT_NAME} PROPERTIES CXX_STANDARD 20)
 target_link_libraries(${PROJECT_NAME} PUBLIC
     whazabi_core
+    # MaterialX materials: generation in Sync, glTF documents in GLTFLoader.
+    whazabi_material
     PRIVATE
     fastgltf::fastgltf 
     glfw

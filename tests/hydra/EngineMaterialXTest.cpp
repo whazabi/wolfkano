@@ -1,0 +1,284 @@
+// M4 of materialx-implementation-plan.md: the renderer draws MaterialX
+// materials with generated shaders.
+// - Five quads under ambient-only white light: unlit red emission, two
+//   standard_surface quads (green and red, one graph shape), open_pbr with a
+//   blue image, and a material whose generation fails.
+// - Before the shaders compile, every quad draws its SurfaceMaterial
+//   constants (0.5 gray) with the default shader. After
+//   WaitForMaterialShaders the generated shaders draw; the failed material
+//   stays gray.
+// - Stats: three pipelines for four MaterialX materials, one failure.
+#include <MaterialXFormat/XmlIo.h>
+
+#include <cstdlib>
+#include <glm/gtc/matrix_transform.hpp>
+#include <iostream>
+#include <string_view>
+
+#include "core/Texture.h"
+#include "engine/Camera.h"
+#include "engine/GLTFLoader.h"
+#include "engine/Renderer.h"
+#include "engine/material/MaterialSource.h"
+
+using namespace whzengine;
+namespace mx = MaterialX;
+
+namespace {
+int failures = 0;
+void Fail(const std::string& message) {
+  std::cerr << "FAIL: " << message << "\n";
+  ++failures;
+}
+
+std::shared_ptr<const material::MaterialSource> Source(const std::string& body) {
+  auto document = mx::createDocument();
+  mx::readFromXmlString(document, "<?xml version=\"1.0\"?><materialx version=\"1.39\">" +
+                                      body + "</materialx>");
+  auto source = std::make_shared<material::MaterialSource>();
+  source->document = document;
+  return source;
+}
+std::string MaterialDocument(const std::string& shader) {
+  return shader + R"(<surfacematerial name="M" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodename="S" /></surfacematerial>)";
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc < 4) {
+    std::cerr << "usage: EngineMaterialXTest SHADERS MATERIALX_ROOT GLTF [--validate]\n";
+    return 2;
+  }
+  bool validate = false;
+  for (int i = 4; i < argc; ++i) validate |= std::string_view(argv[i]) == "--validate";
+  auto context = std::make_shared<whzcore::Context>(
+      nullptr,
+      validate ? std::vector<std::string>{"VK_LAYER_KHRONOS_validation"}
+               : std::vector<std::string>{},
+      std::vector<std::string>{}, std::vector<std::string>{},
+      VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT);
+  auto queue = context->createGraphicsCommandQueue(1, 1);
+  auto submit = [&](const std::function<void(VkCommandBuffer)>& record) {
+    auto cmd = queue.getCmdBufferToBegin();
+    record(cmd);
+    queue.endCmdBuffer(cmd);
+    VkSubmitInfo info{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    info.commandBufferCount = 1;
+    info.pCommandBuffers = &cmd;
+    queue.submit(&info);
+    queue.waitForCompletion();
+  };
+  RendererCreateInfo info{context, argv[1], 2, submit};
+  info.materialLibrary = argv[2];
+  info.materialShaderThreads = 2;
+  auto renderer = std::make_unique<Renderer>(info);
+
+  // Columns of the 40 x 16 output, 8 pixels each.
+  constexpr int kColumns = 5, kWidth = 8 * kColumns, kHeight = 16;
+  const std::array<std::string, kColumns> materials{"unlit", "green", "red", "image",
+                                                    "broken"};
+  RenderScene scene;
+  scene.sceneVersion = scene.meshVersion = scene.materialVersion = scene.lightingVersion = 1;
+  for (int column = 0; column < kColumns; ++column) {
+    const float center = -1 + .4f * column + .2f;
+    std::vector<Vertex> vertices;
+    for (const glm::vec2 corner : std::array<glm::vec2, 4>{
+             {{-.15f, -.8f}, {.15f, -.8f}, {.15f, .8f}, {-.15f, .8f}}}) {
+      Vertex vertex{};
+      vertex.position = glm::vec3(center + corner.x, corner.y, .5f);
+      vertex.normal = glm::vec3(0, 0, 1);
+      vertex.texCoord = glm::vec2(corner.x > 0, corner.y > 0);
+      vertices.push_back(vertex);
+    }
+    RenderMesh mesh;
+    mesh.geometry = MakeRenderGeometry(std::move(vertices), {0, 1, 2, 0, 2, 3});
+    mesh.revision = 1;
+    mesh.primId = column + 1;
+    mesh.material = materials[column];
+    scene.meshes.emplace(std::to_string(column), std::move(mesh));
+  }
+  auto add = [&](const std::string& name, const std::string& document) {
+    SurfaceMaterial material;
+    material.supported = true;
+    material.revision = 1;
+    material.diffuse = glm::vec3(.5f);  // The stand-in until the shader compiles
+    material.mtlx = Source(document);
+    scene.materials[name] = material;
+  };
+  add("unlit", MaterialDocument(R"(<surface_unlit name="S" type="surfaceshader">
+      <input name="emission" type="float" value="1" />
+      <input name="emission_color" type="color3" value="1, 0, 0" /></surface_unlit>)"));
+  auto standard = [](const char* color) {
+    return MaterialDocument(std::string(R"(<standard_surface name="S" type="surfaceshader">
+      <input name="base" type="float" value="1" />
+      <input name="specular" type="float" value="0" />
+      <input name="base_color" type="color3" value=")") +
+                    color + R"(" /></standard_surface>)");
+  };
+  add("green", standard("0, 1, 0"));
+  add("red", standard("1, 0, 0"));
+  add("image", MaterialDocument(R"(<image name="I" type="color3">
+      <input name="file" type="filename" value="blue.png" /></image>
+    <open_pbr_surface name="S" type="surfaceshader">
+      <input name="base_color" type="color3" nodename="I" />
+      <input name="specular_weight" type="float" value="0" /></open_pbr_surface>)"));
+  add("broken", MaterialDocument(R"(<oren_nayar_diffuse_bsdf name="D" type="BSDF" />
+    <surface name="S" type="surfaceshader">
+      <input name="bsdf" type="BSDF" nodename="D" /></surface>)"));
+
+  RenderLight light;
+  light.type = RenderLight::Spot;
+  light.transform = glm::translate(glm::mat4(1), glm::vec3(0, 0, 2));
+  light.color = glm::vec3(0);
+  light.ambientColor = glm::vec3(1);
+  scene.lights["ambient"] = light;
+
+  ImageProvider images;
+  int decodes = 0;
+  images.decode = [&](const TextureBinding& binding, int) {
+    ++decodes;
+    if (binding.file != "blue.png" || binding.srgb)
+      Fail("unexpected texture " + binding.file + (binding.srgb ? " (sRGB)" : ""));
+    DecodedImage image;
+    image.bytes = {0, 0, 255, 255};
+    return image;
+  };
+  renderer->Sync(scene, images);
+
+  FrameRequest frame;
+  frame.camera = {0, 0, 2};
+  frame.view = glm::lookAtRH(frame.camera, glm::vec3(0, 0, .5f), glm::vec3(0, 1, 0));
+  frame.projection = OrthographicProjection(-1, 1, -1, 1, .1, 10);
+  frame.clearColor = {0, 0, 0, 1};
+  frame.enableSSAO = false;
+  for (int i = 0; i < kColumns; ++i) frame.visibleMeshes.insert(std::to_string(i));
+  std::array<std::shared_ptr<whzcore::Texture>, 4> textures;
+  const std::array<VkFormat, 4> formats{VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_D32_SFLOAT,
+                                        VK_FORMAT_R32_SINT, VK_FORMAT_R32_SINT};
+  for (int i = 0; i < 4; ++i) {
+    textures[i] = context->createTexture(
+        VK_IMAGE_TYPE_2D, formats[i], 0,
+        (i == 1 ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+                : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) |
+            VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        {kWidth, kHeight, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    frame.outputs[i] = {textures[i]->vkImage(), textures[i]->vkImageView(), formats[i],
+                        {kWidth, kHeight}, VK_IMAGE_LAYOUT_UNDEFINED};
+  }
+  auto pixels =
+      context->createReadbackBuffer(kWidth * kHeight * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+  auto render = [&] {
+    std::shared_ptr<void> lifetime;
+    submit([&](VkCommandBuffer cmd) {
+      for (int i = 0; i < 4; ++i) {
+        auto next = i == 1 ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                           : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        TransitionExternalImage(*context, cmd, frame.outputs[i], next);
+        frame.outputs[i].layout = next;
+      }
+      lifetime = renderer->Record(cmd, frame, 0).lifetime;
+      TransitionExternalImage(*context, cmd, frame.outputs[0],
+                              VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+      frame.outputs[0].layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+      VkBufferImageCopy copy{};
+      copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      copy.imageExtent = {kWidth, kHeight, 1};
+      context->vk().vkCmdCopyImageToBuffer(cmd, frame.outputs[0].image,
+                                           VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                           pixels->vkBuffer(), 1, &copy);
+    });
+    pixels->invalidate();
+  };
+  auto check = [&](const char* when, int column, glm::ivec3 expected) {
+    const auto* p = static_cast<const unsigned char*>(pixels->map()) +
+                    ((kHeight / 2) * kWidth + column * 8 + 4) * 4;
+    const glm::ivec3 actual(p[0], p[1], p[2]);
+    if (glm::any(glm::greaterThan(glm::abs(actual - expected), glm::ivec3(3))))
+      Fail(std::string(when) + ": " + materials[column] + " is " + std::to_string(actual.r) +
+           "," + std::to_string(actual.g) + "," + std::to_string(actual.b) + ", expected " +
+           std::to_string(expected.r) + "," + std::to_string(expected.g) + "," +
+           std::to_string(expected.b));
+  };
+  auto stat = [&](const char* name) {
+    const auto stats = renderer->GetStats();
+    const auto it = stats.find(name);
+    return it == stats.end() ? 0. : it->second;
+  };
+
+  // First frame: the default shader draws the header constants, unless a
+  // compile already finished (Record publishes those).
+  render();
+  if (stat("materialPipelines") == 0) {
+    for (int column = 0; column < kColumns; ++column) check("stand-in", column, {128, 128, 128});
+    std::cout << "first frame drew every material with the default shader\n";
+  } else {
+    std::cout << "a compile finished before the first frame; stand-in check skipped\n";
+  }
+
+  renderer->WaitForMaterialShaders();
+  render();
+  check("compiled", 0, {255, 0, 0});
+  check("compiled", 1, {0, 255, 0});
+  check("compiled", 2, {255, 0, 0});
+  check("compiled", 3, {0, 0, 255});
+  check("compiled", 4, {128, 128, 128});
+  if (stat("materialInstances") != 4 || stat("materialGenerateFailures") != 1 ||
+      stat("materialPipelines") != 3 || stat("materialShadersFailed") != 0 ||
+      stat("materialShadersPending") != 0 || decodes != 1)
+    Fail("stats: " + std::to_string(stat("materialInstances")) + " instances, " +
+         std::to_string(stat("materialGenerateFailures")) + " generation failures, " +
+         std::to_string(stat("materialPipelines")) + " pipelines, " +
+         std::to_string(stat("materialShadersFailed")) + " failed, " +
+         std::to_string(decodes) + " decodes");
+
+  // A value edit keeps the shader: no new pipeline, new color.
+  scene.materials["red"].mtlx = Source(standard("1, 1, 0"));
+  scene.materials["red"].revision = 2;
+  ++scene.materialVersion;
+  renderer->Sync(scene, images);
+  renderer->WaitForMaterialShaders();
+  render();
+  check("re-valued", 2, {255, 255, 0});
+  if (stat("materialPipelines") != 3 || stat("materialGenerations") != 5)
+    Fail("a value edit should regenerate one material and compile nothing");
+
+  // Removing the last user of a shape releases its pipeline.
+  scene.meshes.erase("3");
+  frame.visibleMeshes.erase("3");
+  ++scene.meshVersion;
+  renderer->Sync(scene, images);
+  render();
+  if (stat("materialPipelines") != 2 || stat("materialInstances") != 3)
+    Fail("removing the image material should release its pipeline and instance");
+
+  // glTF: the loader's gltf_pbr document. The quad is black with no
+  // specular and an sRGB emissive texture (0, 128, 255), which the shader
+  // decodes: 128 is 0.2158 linear (55). The stand-in is the header's white
+  // emission.
+  {
+    auto gltf = GLTFLoader().loadForRendering(argv[3]);
+    if (!gltf) {
+      Fail("cannot load " + std::string(argv[3]));
+    } else {
+      renderer = std::make_unique<Renderer>(info);
+      if (!gltf->scene.materials.at("0").mtlx) Fail("glTF material without a MaterialX document");
+      renderer->Sync(gltf->scene, gltf->images);
+      frame.visibleMeshes.clear();
+      for (const auto& [key, mesh] : gltf->scene.meshes) frame.visibleMeshes.insert(key);
+      render();
+      if (stat("materialPipelines") == 0) check("glTF stand-in", 2, {255, 255, 255});
+      renderer->WaitForMaterialShaders();
+      render();
+      check("glTF", 2, {0, 55, 255});
+      if (stat("materialPipelines") != 1 || stat("materialGenerateFailures") != 0)
+        Fail("the glTF material should compile one shader");
+    }
+  }
+
+  std::cout << "material shaders: " << stat("materialShaderCompileMs") << " ms Slang, "
+            << stat("materialPipelineMs") << " ms pipelines\n";
+  if (failures) return 1;
+  std::cout << "PASS: generated material shaders, stand-ins, sharing and release\n";
+  return 0;
+}

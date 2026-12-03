@@ -1,0 +1,94 @@
+#pragma once
+
+#include <BS_thread_pool.hpp>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "core/Pipeline.h"
+#include "engine/material/MaterialGenerator.h"
+
+namespace whzcore {
+class ShaderCompiler;
+}
+
+namespace whzengine {
+// G-buffer pipelines of generated material shaders, by shader key. Compiles
+// (Slang to SPIR-V, then the Vulkan pipeline) run on worker threads; the
+// render thread publishes finished ones with Collect, so a material draws
+// with the default pipeline until its own is ready, and with it for good if
+// its compile fails or the cache is full.
+class MaterialShaderCache {
+ public:
+  // Creates the pipeline from fragmentWithPicking SPIR-V. Called on workers.
+  using PipelineFactory = std::function<std::shared_ptr<whzcore::Pipeline>(
+      std::span<const uint32_t> fragment, const std::string& name)>;
+  struct Options {
+    std::string shaderDirectory;
+    size_t threads = 1;
+    // Distinct keys held at once; Request refuses new keys beyond it.
+    size_t maxShaders = 256;
+    // When set, each compiled module's source is written here as <key>.slang.
+    std::string dumpDirectory;
+  };
+  struct Stats {
+    size_t pending = 0, ready = 0, failed = 0, rejected = 0, published = 0;
+    double compileMs = 0, pipelineMs = 0;
+  };
+
+  MaterialShaderCache(Options options, PipelineFactory factory);
+  // Waits for running compiles.
+  ~MaterialShaderCache();
+  MaterialShaderCache(const MaterialShaderCache&) = delete;
+  MaterialShaderCache& operator=(const MaterialShaderCache&) = delete;
+
+  // Host thread. Queues the shader's compile unless its key is known. Returns
+  // false when the key is refused because the cache is full.
+  bool Request(const std::shared_ptr<const material::MaterialShader>& shader);
+  // Host thread. Forgets every key not in live; pipelines that recorded
+  // frames still use stay alive through those frames' references.
+  void Retain(const std::set<uint64_t>& live);
+  // Render thread. Publishes the compiles finished since the last call and
+  // returns how many.
+  size_t Collect();
+  // Blocks until every queued compile has finished, then collects.
+  size_t Wait();
+  // The published pipeline for key; null while pending, after a failure,
+  // and for unknown keys.
+  std::shared_ptr<whzcore::Pipeline> Find(uint64_t key) const;
+  // Compile diagnostics of a failed key.
+  std::string Error(uint64_t key) const;
+  Stats GetStats() const;
+
+ private:
+  enum class State { Pending, Ready, Failed };
+  struct Entry {
+    State state = State::Pending;
+    std::shared_ptr<whzcore::Pipeline> pipeline;
+    std::string error;
+  };
+  struct Result {
+    uint64_t key = 0;
+    std::shared_ptr<whzcore::Pipeline> pipeline;
+    std::string error;
+    double compileMs = 0, pipelineMs = 0;
+  };
+  void Compile(const std::shared_ptr<const material::MaterialShader>& shader);
+
+  Options _options;
+  PipelineFactory _factory;
+  std::map<uint64_t, Entry> _entries;
+  Stats _stats;
+  // Shared with workers.
+  std::mutex _mutex;
+  std::vector<Result> _done;
+  std::vector<std::unique_ptr<whzcore::ShaderCompiler>> _compilers;  // Idle ones
+  std::unique_ptr<BS::thread_pool<>> _pool;
+};
+}  // namespace whzengine

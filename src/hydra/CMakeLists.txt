@@ -147,6 +147,13 @@ install(IMPORTED_RUNTIME_ARTIFACTS slang::slang slang::slang-glslang
 
 add_dependencies(hdWolfi hdWolfiShaderResources)
 
+# Material shader generation links MaterialX dynamically (one registry shared
+# with hdMtlx); bundle the libraries the engine uses.
+install(IMPORTED_RUNTIME_ARTIFACTS
+        MaterialXCore MaterialXFormat MaterialXGenShader MaterialXGenHw MaterialXGenSlang
+    LIBRARY DESTINATION lib COMPONENT HdWolfiPlugin
+    RUNTIME DESTINATION bin COMPONENT HdWolfiPlugin)
+
 # MaterialX standard library and Wolfi's definitions (layout described in
 # src/engine/material/CMakeLists.txt). Code generation reads them at runtime.
 whazabi_material_library_target(hdWolfiMaterialXResources

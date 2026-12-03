@@ -151,6 +151,18 @@ add_test(NAME WhazabiMaterialGeneratorTest
         "${CMAKE_CURRENT_BINARY_DIR}/materialx-wolfi")
 set_tests_properties(WhazabiMaterialGeneratorTest PROPERTIES LABELS "engine;gpu" TIMEOUT 180)
 
+# M4: the renderer draws MaterialX materials with generated shaders.
+add_executable(WhazabiEngineMaterialXTest EngineMaterialXTest.cpp)
+target_include_directories(WhazabiEngineMaterialXTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(WhazabiEngineMaterialXTest PRIVATE whazabi_engine)
+add_dependencies(WhazabiEngineMaterialXTest WhazabiMaterialXTestLibraries)
+add_test(NAME WhazabiEngineMaterialXTest
+    COMMAND WhazabiEngineMaterialXTest
+        "${CMAKE_SOURCE_DIR}/src/engine/shaders"
+        "${CMAKE_CURRENT_BINARY_DIR}/materialx"
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/gltf/emissive_quad.gltf")
+set_tests_properties(WhazabiEngineMaterialXTest PROPERTIES LABELS "engine;gpu" TIMEOUT 120)
+
 add_executable(WhazabiShaderCompilerTest ShaderCompilerTest.cpp)
 target_include_directories(WhazabiShaderCompilerTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(WhazabiShaderCompilerTest PRIVATE whazabi_core)

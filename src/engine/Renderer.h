@@ -35,6 +35,18 @@ struct RendererCreateInfo {
   // record into its command buffer, avoiding a blocking submission. Larger
   // uploads are submitted from Sync in bounded chunks. Zero submits every copy.
   size_t deferredCopyBytes = 128ull << 20;
+  // MaterialX library root (<root>/libraries and <root>/wolfi, see
+  // material/MaterialLibrary.h), loaded on first use. Empty: MaterialX
+  // materials (SurfaceMaterial::mtlx) draw with their SurfaceMaterial
+  // constants.
+  std::string materialLibrary;
+  // Threads compiling material shaders off the host thread.
+  size_t materialShaderThreads = 1;
+  // Optional Vulkan pipeline cache file: loaded at creation, saved when the
+  // renderer is destroyed.
+  std::string pipelineCachePath;
+  // Optional: write every generated material module here (<key>.slang).
+  std::string materialDumpDirectory;
 };
 
 struct ExternalImageDesc {
@@ -115,6 +127,10 @@ class Renderer {
                             const std::set<std::string>& visible,
                             const glm::mat4* region = nullptr) const;
   std::map<std::string, double> GetStats() const;
+  // Host thread. Blocks until every queued material shader compile has
+  // finished; the next Record draws with them. Offline hosts call it after
+  // Sync so no frame shows the default shader's stand-in.
+  void WaitForMaterialShaders();
 
  private:
   struct Impl;

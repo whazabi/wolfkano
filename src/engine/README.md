@@ -98,6 +98,16 @@ color spaces (the shader decodes color spaces, so textures upload
 unconverted), and the primvars it reads. `GBufferModuleSource` makes the
 complete fragment module; generated modules include `material_prelude.slang`.
 
+The renderer draws scene materials that carry a MaterialX document
+(`SurfaceMaterial::mtlx`) with generated shaders. Set
+`RendererCreateInfo::materialLibrary` to a library root. Sync generates each
+material once per document; `MaterialShaderCache` compiles each shader key
+on worker threads and the next Record publishes it. Each bin of draws binds
+its shader's pipeline once ready; until then, or if generation or compilation
+fails, the default shader draws the material's `SurfaceMaterial` constants
+(the record header). `WaitForMaterialShaders` blocks until queued compiles
+finish. The glTF loader converts its materials to `gltf_pbr` documents.
+
 Other algorithms follow the original `examples/mesh/resources/shaders` sources:
 tangent-space normal reconstruction, metallic/roughness
 blue/green channels, emissive textures, velocity, spotlight cone/distance

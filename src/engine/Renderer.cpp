@@ -27,6 +27,10 @@
 #include "Skinning.h"
 #include "SkinningPass.h"
 #include "LightingPass.h"
+#include "MaterialShaderCache.h"
+#include "material/MaterialGenerator.h"
+#include "material/MaterialLibrary.h"
+#include "material/MaterialSource.h"
 #include "TAAPass.h"
 #include "SamplerTable.h"
 #include "SurfaceBatch.h"
@@ -376,6 +380,8 @@ struct TaaStillKey {
   // Scene versions and the number of completed texture loads.
   std::array<uint64_t, 6> versions{};
   double textureLoads = 0;
+  // Material shaders published so far: each changes the image.
+  size_t materialShaders = 0;
   bool operator==(const TaaStillKey&) const = default;
 };
 struct TargetSet {
@@ -529,6 +535,18 @@ struct Renderer::Impl {
   std::shared_ptr<whzcore::Context> context;
   std::vector<std::shared_ptr<FrameSlot>> slots;
   DeferredShading deferred, deferredShadow;
+  // MaterialX materials: the library and generator (created on first use),
+  // generated instances by source, and the compiled shaders. Declared after
+  // deferred, whose pipeline the compile workers use, so they stop first.
+  std::shared_ptr<const material::MaterialLibrary> materialLibrary;
+  std::string materialLibraryError;
+  std::unique_ptr<material::MaterialGenerator> materialGenerator;
+  struct GeneratedMaterial {
+    std::shared_ptr<const material::MaterialSource> source;  // Keeps the key's address
+    std::shared_ptr<const material::MaterialInstance> instance;
+  };
+  std::map<const material::MaterialSource*, GeneratedMaterial> generatedMaterials;
+  std::unique_ptr<MaterialShaderCache> materialShaders;
   LightingPass lighting;
   // Computed by the first frame recorded (brdfLutRecorded).
   std::shared_ptr<BrdfLut> brdfLut;
@@ -680,6 +698,9 @@ struct Renderer::Impl {
         return false;
       for (size_t t = 0; t < a.textures.size(); ++t)
         if (a.textures[t].texture != b.textures[t].texture) return false;
+      if (a.recordImages.size() != b.recordImages.size()) return false;
+      for (size_t t = 0; t < a.recordImages.size(); ++t)
+        if (a.recordImages[t].texture != b.recordImages[t].texture) return false;
       changed[i] = any = true;
     }
     if (!any) return true;
@@ -974,6 +995,147 @@ struct Renderer::Impl {
     stagingPool = std::make_shared<StagingPool>(context);
     stats["curveVertexUploads"] = 0;
     stats["textureWorkingBudgetBytes"] = 512ull * 1024 * 1024;
+    if (!info.pipelineCachePath.empty())
+      stats["pipelineCacheLoaded"] = context->loadPipelineCache(info.pipelineCachePath);
+  }
+  ~Impl() {
+    materialShaders.reset();  // Waits for running compiles
+    if (!info.pipelineCachePath.empty()) {
+      try {
+        context->savePipelineCache(info.pipelineCachePath);
+      } catch (const std::exception& e) {
+        std::cerr << "Wolfi: cannot save the pipeline cache: " << e.what() << "\n";
+      }
+    }
+  }
+  // Materials the scene's meshes and subsets draw with.
+  static std::set<std::string> UsedMaterials(const RenderScene& input) {
+    std::set<std::string> used, sources;
+    for (const auto& [key, m] : input.meshes)
+      if (m.geometry && !m.geometry->indices.empty()) {
+        used.insert(m.material);
+        sources.insert(m.source.empty() ? key : m.source);
+      }
+    for (const auto& [key, s] : input.subsets) {
+      auto slash = key.rfind('/');
+      if (sources.contains(key.substr(0, slash))) used.insert(s.material);
+    }
+    return used;
+  }
+  MaterialShaderCache& MaterialShaders() {
+    if (!materialShaders) {
+      if (!geometryPass) CreatePasses();
+      materialShaders = std::make_unique<MaterialShaderCache>(
+          MaterialShaderCache::Options{info.shaderDirectory,
+                                       std::max<size_t>(1, info.materialShaderThreads), 256,
+                                       info.materialDumpDirectory},
+          [this](std::span<const uint32_t> fragment, const std::string& name) {
+            return deferred.materialPipeline(fragment, name);
+          });
+    }
+    return *materialShaders;
+  }
+  // Generates the MaterialX materials in use (once per source) and drops
+  // the instances of sources no longer in the scene.
+  void GenerateMaterials(const RenderScene& input, const std::set<std::string>& used) {
+    std::set<const material::MaterialSource*> live;
+    const auto start = Clock::now();
+    for (const auto& key : used) {
+      const auto it = input.materials.find(key);
+      if (it == input.materials.end() || !it->second.mtlx) continue;
+      const auto& source = it->second.mtlx;
+      live.insert(source.get());
+      if (generatedMaterials.contains(source.get())) continue;
+      GeneratedMaterial& generated = generatedMaterials[source.get()];
+      generated.source = source;
+      if (!materialLibrary && materialLibraryError.empty()) {
+        if (info.materialLibrary.empty())
+          materialLibraryError = "no MaterialX library (RendererCreateInfo::materialLibrary)";
+        else
+          materialLibrary = material::MaterialLibrary::Load(info.materialLibrary,
+                                                            &materialLibraryError);
+        if (!materialLibrary)
+          std::cerr << "Wolfi: MaterialX materials draw with their fallback constants: "
+                    << materialLibraryError << "\n";
+      }
+      if (!materialLibrary) {
+        stats["materialGenerateFailures"]++;
+        continue;
+      }
+      if (!materialGenerator)
+        materialGenerator = std::make_unique<material::MaterialGenerator>(materialLibrary);
+      try {
+        const auto element = material::MaterialElement(*source);
+        if (!element)
+          throw std::runtime_error(source->element.empty() ? "no material in the document"
+                                                           : "no element " + source->element);
+        generated.instance = std::make_shared<const material::MaterialInstance>(
+            materialGenerator->Generate(element));
+        stats["materialGenerations"]++;
+      } catch (const std::exception& e) {
+        stats["materialGenerateFailures"]++;
+        std::cerr << "Wolfi: material " << key << " draws with its fallback constants: "
+                  << e.what() << "\n";
+      }
+    }
+    std::erase_if(generatedMaterials,
+                  [&](const auto& item) { return !live.contains(item.first); });
+    stats["materialGenerateMs"] += Ms(start);
+  }
+  const material::MaterialInstance* Instance(const SurfaceMaterial& material) const {
+    if (!material.mtlx) return nullptr;
+    const auto it = generatedMaterials.find(material.mtlx.get());
+    return it == generatedMaterials.end() ? nullptr : it->second.instance.get();
+  }
+  // A generated texture: uploaded unconverted, the shader decodes its color space.
+  static TextureBinding GeneratedTexture(const material::TextureBinding& texture) {
+    TextureBinding binding;
+    binding.file = texture.file;
+    binding.connected = true;
+    return binding;
+  }
+  // The mesh UV set feeding a generated material's texture coordinate 0: the
+  // primvar it names, or the first of the mesh's sets the default primvar
+  // table assigns to it ("st" when none does).
+  static std::string Texcoord0(const material::MaterialInstance& instance,
+                               const RenderGeometry* geometry) {
+    for (const auto& binding : instance.primvars)
+      if (binding.slot == material::VertexSlot::Texcoord0 && !binding.primvar.empty())
+        return binding.primvar;
+    static const auto slots = material::DefaultPrimvarSlots();
+    if (geometry && !geometry->cornerUvs.contains("st"))
+      for (const auto& [name, uvs] : geometry->cornerUvs)
+        if (auto it = slots.find(name); it != slots.end() &&
+                                        it->second == material::VertexSlot::Texcoord0)
+          return name;
+    return "st";
+  }
+  // A generated material's record: its parameter block, its textures, and
+  // the SurfaceMaterial constants in the header for the default shader.
+  detail::MaterialRecord GeneratedRecord(const SurfaceMaterial& material,
+                                         const material::MaterialInstance& instance,
+                                         glm::vec3 displayColor, std::vector<Image>& images,
+                                         const ImageProvider& provider) {
+    detail::MaterialRecord record;
+    record.header.baseColor =
+        glm::vec4(material.supported ? material.diffuse : displayColor, material.opacity);
+    record.header.emission = glm::vec4(material.emissive, material.metallic);
+    record.header.roughness = material.roughness;
+    record.header.flags = kMaterialFlagGeneratedParams;
+    record.shaderKey = instance.shader->key;
+    record.params = instance.params;
+    for (const auto& texture : instance.textures) {
+      if (texture.file.empty()) {  // No image: the shader reads zero
+        record.textures.push_back({VK_NULL_HANDLE, texture.offset});
+        continue;
+      }
+      Image image = Texture(GeneratedTexture(texture), 0, provider);
+      record.textures.push_back(
+          {image.texture ? image.texture->vkImageView() : VK_NULL_HANDLE, texture.offset});
+      images.push_back(std::move(image));
+    }
+    if (!MaterialShaders().Request(instance.shader)) stats["materialShadersRefused"]++;
+    return record;
   }
   bool CanGenerateMips(VkFormat format) {
     if (auto it = mipFormats.find(format); it != mipFormats.end()) return it->second;
@@ -1073,17 +1235,8 @@ struct Renderer::Impl {
     }
     return textures[key] = Upload(t, pixels);
   }
-  void Prefetch(const RenderScene& input, const ImageProvider& provider) {
-    std::set<std::string> used, sources;
-    for (const auto& [key, m] : input.meshes)
-      if (m.geometry && !m.geometry->indices.empty()) {
-        used.insert(m.material);
-        sources.insert(m.source.empty() ? key : m.source);
-      }
-    for (const auto& [key, s] : input.subsets) {
-      auto slash = key.rfind('/');
-      if (sources.contains(key.substr(0, slash))) used.insert(s.material);
-    }
+  void Prefetch(const RenderScene& input, const ImageProvider& provider,
+                const std::set<std::string>& used) {
     struct Target {
       std::string key;
       TextureBinding texture;
@@ -1100,10 +1253,17 @@ struct Renderer::Impl {
     auto start = Clock::now();
     for (const auto& key : used) {
       auto it = input.materials.find(key);
-      if (it == input.materials.end() || !it->second.supported) continue;
-      const auto material = ReferenceMaterial(it->second);
-      for (int slot = 0; slot < 6; ++slot) {
-        const auto& t = material.textures[slot];
+      if (it == input.materials.end()) continue;
+      // A generated material's textures, or the default shader's slots.
+      std::vector<std::pair<TextureBinding, int>> bindings;
+      if (const auto* instance = Instance(it->second)) {
+        for (const auto& texture : instance->textures)
+          bindings.emplace_back(GeneratedTexture(texture), 0);
+      } else if (it->second.supported) {
+        const auto material = ReferenceMaterial(it->second);
+        for (int slot = 0; slot < 6; ++slot) bindings.emplace_back(material.textures[slot], slot);
+      }
+      for (const auto& [t, slot] : bindings) {
         auto k = Key(t, slot);
         if (!t.file.empty() && !textures.contains(k) && pending.insert(k).second) {
           if (provider.decodeByFile) {
@@ -1707,7 +1867,9 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
     r.lightVersion = input.lightingVersion;
   }
   if (surfacesUnchanged) return;
-  r.Prefetch(input, images);
+  const auto used = Impl::UsedMaterials(input);
+  r.GenerateMaterials(input, used);
+  r.Prefetch(input, images, used);
   // Index subsets by their mesh path once, instead of scanning all subsets per mesh.
   std::map<std::string_view, std::vector<std::pair<const std::string*, const RenderSubset*>>>
       subsetsBySource;
@@ -1780,7 +1942,13 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
       group->material = materialKey;
       group->materialRevision = material.revision;
       group->materialSupported = material.supported;
+      const material::MaterialInstance* instance =
+          materialKey.empty() ? nullptr : [&]() -> const material::MaterialInstance* {
+        const auto it = input.materials.find(materialKey);
+        return it == input.materials.end() ? nullptr : r.Instance(it->second);
+      }();
       std::array uvNames{material.textures[0].uvName, material.textures[1].uvName};
+      if (instance) uvNames = {Impl::Texcoord0(*instance, mesh.geometry.get()), ""};
       if (mesh.skin && mesh.geometry) newSkins.emplace_back(group.get(), &mesh);
       auto geometryKey = Impl::CacheKey(mesh.geometry.get(), uvNames, list);
       if (auto hit = r.geometries.find(geometryKey); hit != r.geometries.end())
@@ -1801,6 +1969,13 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
       group->visible = mesh.visible;
       group->primId = mesh.primId;
       group->instanceId = mesh.instanceId;
+      if (instance) {
+        group->record = r.GeneratedRecord(material, *instance, mesh.displayColor,
+                                          group->recordImages, images);
+        next.push_back(group);
+        ++changedGroups;
+        continue;
+      }
       // Without a usable material, UsdPreviewSurface's fallbacks apply
       // (SurfaceMaterial's defaults) with displayColor as the diffuse color.
       for (int s = 0; s < 6; ++s)
@@ -1867,6 +2042,12 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
     }
   }
   r.groups = std::move(groups);
+  if (r.materialShaders) {
+    std::set<uint64_t> live;
+    for (const auto& group : r.groups)
+      if (group->record.shaderKey) live.insert(group->record.shaderKey);
+    r.materialShaders->Retain(live);
+  }
   std::erase_if(r.meshes, [&](const auto& item) {
     return !input.meshes.contains(item.first) || updates.contains(item.first);
   });
@@ -1903,6 +2084,8 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
     throw std::invalid_argument(
         "Engine frame depth output requires VK_FORMAT_D32_SFLOAT");
   r.PreparePasses(request.outputs[0].format);
+  // Material shaders compiled since the last frame draw from this one on.
+  if (r.materialShaders) r.materialShaders->Collect();
   if (!std::isfinite(request.lightDistanceScale) || request.lightDistanceScale <= 0)
     throw std::invalid_argument("Light distance scale must be finite and positive");
   if (!std::isfinite(request.ssaoDistance) || request.ssaoDistance <= 0)
@@ -2016,7 +2199,8 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
                     {r.scene.sceneVersion, r.scene.meshVersion, r.scene.materialVersion,
                      r.scene.subsetVersion, r.scene.lightingVersion,
                      r.scene.transformVersion},
-                    r.stats.contains("textureLoads") ? r.stats.at("textureLoads") : 0.};
+                    r.stats.contains("textureLoads") ? r.stats.at("textureLoads") : 0.,
+                    r.materialShaders ? r.materialShaders->GetStats().published : 0};
     taaStill = taaHistoryValid && key == r.taaKey;
     r.taaStillFrames = taaStill ? std::min(r.taaStillFrames + 1, TAAPass::stillSamples + 1)
                                 : 0;
@@ -2102,8 +2286,13 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
     if (request.enableCulling) bindless->boundsGeneration = r.drawDataGeneration;
   }
   stamp(1);
+  // Material pipelines this frame binds; the frame's lifetime keeps them.
+  std::vector<std::shared_ptr<whzcore::Pipeline>> materialPipelines;
   auto draw = [&](const std::shared_ptr<whzcore::Pipeline>& pass, bool shadows) {
     if (!bindless) return;
+    // Material pipelines share pass's layout, so bound sets and push
+    // constants survive switching between them.
+    const whzcore::Pipeline* bound = pass.get();
     const bool useCulled = !shadows && request.enableCulling;
     for (size_t i = 0; i < r.batches->size(); ++i) {
       const auto& batch = (*r.batches)[i];
@@ -2123,6 +2312,19 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
       for (size_t b = 0; b < batch.binKeys.size(); ++b) {
         const uint32_t first = batch.binFirst[b], count = batch.binFirst[b + 1] - first;
         if (!count) continue;
+        // A bin's own pipeline once compiled, the default shader until then.
+        std::shared_ptr<whzcore::Pipeline> pipeline;
+        if (batch.binKeys[b] && r.materialShaders)
+          pipeline = r.materialShaders->Find(batch.binKeys[b]);
+        const whzcore::Pipeline* use = pipeline ? pipeline.get() : pass.get();
+        if (use != bound) {
+          (pipeline ? pipeline : pass)->bind(cmd);
+          bound = use;
+        }
+        if (pipeline &&
+            std::find(materialPipelines.begin(), materialPipelines.end(), pipeline) ==
+                materialPipelines.end())
+          materialPipelines.push_back(std::move(pipeline));
         pass->updatePushConstants(cmd, VK_SHADER_STAGE_VERTEX_BIT, sizeof(first), &first);
         if (useCulled)
           v.vkCmdDrawIndexedIndirectCount(cmd, gpu.culled->vkBuffer(), first * stride,
@@ -2250,8 +2452,10 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
     std::vector<std::shared_ptr<whzcore::Buffer>> buffers;
     std::shared_ptr<FrameSlot> slot;
     std::shared_ptr<BindlessDescriptors> bindless;
+    std::vector<std::shared_ptr<whzcore::Pipeline>> pipelines;
   };
   auto lifetime = std::make_shared<Lifetime>();
+  lifetime->pipelines = std::move(materialPipelines);
   lifetime->slot = slot;
   lifetime->staging = std::move(deferredStaging);
   lifetime->bindless = bindless;
@@ -2426,7 +2630,22 @@ std::map<std::string, double> Renderer::GetStats() const {
     if (f->targets)
       for (const auto& image : f->targets->gbuffer)
         stats["gbufferBytes"] += image->vkDeviceSize();
+  stats["materialInstances"] = double(std::count_if(
+      impl->generatedMaterials.begin(), impl->generatedMaterials.end(),
+      [](const auto& item) { return item.second.instance != nullptr; }));
+  if (impl->materialShaders) {
+    const auto shaders = impl->materialShaders->GetStats();
+    stats["materialShadersPending"] = double(shaders.pending);
+    stats["materialPipelines"] = double(shaders.ready);
+    stats["materialShadersFailed"] = double(shaders.failed);
+    stats["materialShadersRejected"] = double(shaders.rejected);
+    stats["materialShaderCompileMs"] = shaders.compileMs;
+    stats["materialPipelineMs"] = shaders.pipelineMs;
+  }
   return stats;
+}
+void Renderer::WaitForMaterialShaders() {
+  if (impl->materialShaders) impl->materialShaders->Wait();
 }
 std::vector<PickHit> Renderer::Pick(const glm::vec3& origin, const glm::vec3& direction,
                                     const std::set<std::string>& visible,

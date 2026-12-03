@@ -26,7 +26,7 @@ Branch: `materialX`. Updated 2026-12-03.
 | M1 – Engine infrastructure | Done on Linux: source compilation, `layoutFrom`, pipeline cache, sampler table, mips, `file\|format` texture key, `MaterialHeader` records and binned draws/culling, all tested. Prefetch over material textures moves to M4/M5 |
 | M2 – G-buffer repack and BSDF | Done on Linux: positions reconstructed from depth, G-buffer repacked, `bsdf.slang` (coat, sheen, specular color, thin-walled transmission, energy compensation) with a GPU-computed lookup table; white furnace, lookup table and CPU coat/sheen/transmission references tested. All 20 tests pass |
 | M3 – Code-generation library | Done on Linux: `genwolfi` (a GenSlang subclass) generates a pattern-graph module per graph shape with every value in the material record; the 10 MaterialX examples and Wolfi's fixtures compile as G-buffer modules; key stability, parameter values, texture bindings and a GPU layout round trip tested. All 21 tests pass |
-| M4 – Runtime integration | Not started |
+| M4 – Runtime integration | Done on Linux: scene materials carry MaterialX documents; the renderer generates them in Sync, compiles shaders on worker threads, and draws each bin with its own pipeline once ready (the default shader draws the header constants until then); glTF materials become `gltf_pbr` documents. All 22 tests pass |
 | M5 – Hydra | Not started |
 | M6 – Extras | Not started |
 
@@ -161,6 +161,33 @@ Branch: `materialX`. Updated 2026-12-03.
 - **Validation:** `EngineRendererTest --validate` is clean with the split shaders. `MaterialGeneratorTest --validate` (new flag) reports no core-validation errors, but `Context` turns on GPU-assisted validation, which instruments the ~20 KB generated modules so heavily that a single round-trip dispatch exceeds the 4 s fence wait and the driver resets the device. Run it without `--validate`.
 - **Finding:** Slang warns that `fragmentMain` "implicitly upgrades" the SPIR-V 1.3 profile (sparse residency, min LOD, …) for generated modules and the default material alike. The emitted SPIR-V declares only `Shader`, `RuntimeDescriptorArray` and `ShaderNonUniform`; the list is the capability union of the bindless sampling intrinsics.
 - **M3 open items:** none.
+
+### M4 log
+- **Scene and renderer API, done** (`EngineMaterialXTest`):
+  - `SurfaceMaterial::mtlx` holds a `material::MaterialSource` (document plus element path, `material/MaterialSource.h`). The other `SurfaceMaterial` fields become the stand-in constants. `whazabi_engine` now links `whazabi_material`.
+  - `RendererCreateInfo`: `materialLibrary` (library root, loaded on first use), `materialShaderThreads`, `pipelineCachePath` (loaded at creation, saved at destruction), `materialDumpDirectory`. `Renderer::WaitForMaterialShaders()` blocks until queued compiles finish, for offline hosts and tests.
+  - Sync generates the instances of the materials in use, once per source object (`materialGenerateMs`, `materialGenerations`, `materialGenerateFailures`), and drops instances of sources that left the scene. Failures print one line and leave the material on the default path.
+  - A generated material's record: the instance's parameter block and textures, `shaderKey`, and a header with the `SurfaceMaterial` constants and the new flag `kMaterialFlagGeneratedParams`, which makes `material_default.slang` ignore the block. Textures upload unconverted (`|linear` cache key) and are prefetched from the instance. The mesh UV set is the primvar the instance reads for texcoord 0, else the first mesh set in `DefaultPrimvarSlots`, else `st`.
+- **`MaterialShaderCache`, done** (`src/engine/MaterialShaderCache.{h,cpp}`):
+  - Key → Pending/Ready/Failed. A `BS::thread_pool` runs Slang (`GBufferModuleSource`, `fragmentWithPicking`) and creates the pipeline on the worker (`DeferredShading::materialPipeline`: `gbuffer.slang`'s vertex stage, `layoutFrom` the G-buffer pipeline). Workers reuse idle `ShaderCompiler`s.
+  - Record calls `Collect()` at frame start. Stats: `materialPipelines`, `materialShadersPending`, `materialShadersFailed`, `materialShadersRejected`, `materialShaderCompileMs`, `materialPipelineMs`, `materialInstances`.
+  - At most 256 keys; further keys draw with the default pipeline (`materialShadersRefused`).
+- **Drawing, done:** each bin binds `Find(binKey)` or the default G-buffer pipeline. Sets and push constants stay bound because the layouts are shared. The frame's lifetime holds every material pipeline it bound. The TAA still-key includes the published-shader count, so a newly compiled shader restarts accumulation.
+- **glTF, done:** `GLTFLoader` builds a `gltf_pbr` document per material: `gltf_colorimage` (base color × factor, alpha), `gltf_image` + `separate3` + `multiply` (metallic, roughness, occlusion), `gltf_normalmap`, emissive × factor, sampler wrap/filter, `KHR_texture_transform`, texture coordinate set, and the factors of `KHR_materials_clearcoat`, `_sheen`, `_specular`, `_transmission`, `_volume` (thickness), `_ior` and `_emissive_strength`, plus alpha mode and cutoff. The parser now enables those extensions. Files are image indices, which the loader's provider decodes. The old texture slots stay filled as the fallback when no library is configured.
+- **Hosts:** the Hydra adapter passes `resources/materialx` and the plugin install bundles `libMaterialX{Core,Format,GenShader,GenHw,GenSlang}` (checked with `cmake --install`). The `Deferred` example stages and passes its own library. Hydra still sends no MaterialX documents (M5).
+- **Tests:** `WhazabiEngineMaterialXTest` (also clean with `--validate`):
+  - Five quads under ambient-only light. The first frame draws every quad 0.5 gray (the stand-in); after `WaitForMaterialShaders` they show unlit red, standard_surface green and red (one shared shader), open_pbr with a blue image, and a material whose generation fails stays gray. 4 instances, 3 pipelines, 1 generation failure, 1 texture decode.
+  - A value edit regenerates one instance and compiles nothing. Removing the only user of a graph shape releases its pipeline (`Retain`).
+  - A glTF fixture (`resources/gltf/emissive_quad.gltf`): white stand-in from the header, then (0, 55, 255) from the compiled shader, which checks the clamp/nearest sampler, the unconverted upload and the shader's sRGB decoding.
+  - Typical cost on this machine: 100–260 ms of Slang and 3–60 ms of pipeline creation per shader.
+- **Deviations:**
+  - No re-sort when a shader finishes: bins are keyed by shader from the start and the draw loop chooses each bin's pipeline, so publishing needs no batch rebuild. The default shader reads only the header for generated records (`kMaterialFlagGeneratedParams`).
+  - No refcounts: after each Sync the cache keeps only the keys groups use (`Retain`), and frames keep the pipelines they bound.
+  - Generation runs on the host thread in Sync (cached per source); only compiles are asynchronous.
+  - Hosts do not set `pipelineCachePath` yet.
+  - Geometry still carries one UV set and no vertex color: texcoord 1 repeats texcoord 0 and color 0 is white.
+  - glTF extension textures, `KHR_materials_unlit`, anisotropy, iridescence and dispersion are not converted.
+- **M4 open items:** none. Hydra documents and removing the old six-slot path are M5.
 
 ## Architecture in one paragraph
 

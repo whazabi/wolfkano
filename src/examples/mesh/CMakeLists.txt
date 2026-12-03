@@ -48,6 +48,10 @@ add_custom_target(DeferredShaderResources
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${engine_shader_dir}" "${deferred_shader_dir}"
     VERBATIM)
 add_dependencies(Deferred DeferredShaderResources)
+# MaterialX library for glTF materials (material/MaterialLibrary.h).
+whazabi_material_library_target(DeferredMaterialXResources
+    "$<TARGET_FILE_DIR:Deferred>/resources/materialx")
+add_dependencies(Deferred DeferredMaterialXResources)
 
 # All mesh example executables share their output directory in each configuration.
 set(model_dir "$<TARGET_FILE_DIR:Mesh>/resources/models")

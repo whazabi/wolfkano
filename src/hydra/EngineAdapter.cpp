@@ -144,14 +144,14 @@ whzengine::DecodedImage DecodeTexture(const whzengine::TextureBinding& t, int sl
   return result;
 }
 
-std::string ShaderDirectory() {
+std::filesystem::path ResourceDirectory() {
   std::string library;
-  if (!ArchGetAddressInfo(reinterpret_cast<void*>(&ShaderDirectory), &library, nullptr,
+  if (!ArchGetAddressInfo(reinterpret_cast<void*>(&ResourceDirectory), &library, nullptr,
                           nullptr, nullptr))
     throw std::runtime_error("Cannot locate WOLFI engine shader resources");
-  return (std::filesystem::path(library).parent_path() / "resources" / "engine-shaders")
-      .string();
+  return std::filesystem::path(library).parent_path() / "resources";
 }
+std::string ShaderDirectory() { return (ResourceDirectory() / "engine-shaders").string(); }
 }  // namespace
 HdWolfiEngineAdapter::HdWolfiEngineAdapter(Hgi* hgi) {
   std::vector<std::string> extensions;
@@ -191,6 +191,8 @@ HdWolfiEngineAdapter::HdWolfiEngineAdapter(Hgi* hgi) {
   const int requested = TfGetEnvSetting(HD_WOLFI_GEOMETRY_WORKERS);
   info.geometryWorkers = std::min<size_t>(hostLimit, requested > 0 ? requested : 8);
   info.shaderDirectory = ShaderDirectory();
+  // MaterialX standard library and Wolfi's definitions (hdWolfiMaterialXResources).
+  info.materialLibrary = (ResourceDirectory() / "materialx").string();
   info.submitImmediate = [this](const auto& record) { SubmitImmediate(record); };
   info.submitBufferCopies = [this](const auto& record) { SubmitImmediate(record, true); };
   _engine = std::make_unique<whzengine::Renderer>(std::move(info));

@@ -82,6 +82,9 @@ static_assert(sizeof(SurfaceDrawCommand) == 32 &&
 // constants every shader understands, so a material still draws plausibly
 // with the default shader while its own shader compiles.
 inline constexpr uint32_t kMaterialRecordAlignment = 16;
+// MaterialHeader::flags. GeneratedParams: the parameter block belongs to a
+// generated shader, so the default shader draws the header constants only.
+inline constexpr uint32_t kMaterialFlagGeneratedParams = 1u << 0;
 struct MaterialHeader {
   glm::vec4 baseColor{1};  // rgb; a: opacity
   glm::vec4 emission{0};   // rgb; a: metallic

@@ -82,6 +82,8 @@ int main(int argc, char** argv) {
   info.shaderDirectory =
       (utils::getExecutablePath().parent_path() / "resources" / "engine-shaders")
           .string();
+  info.materialLibrary =
+      (utils::getExecutablePath().parent_path() / "resources" / "materialx").string();
   info.frameSlots = 1;
   info.submitImmediate = [&](const std::function<void(VkCommandBuffer)>& record) {
     auto cmd = cmdMgr.getCmdBufferToBegin();

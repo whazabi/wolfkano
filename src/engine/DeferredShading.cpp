@@ -2,6 +2,8 @@
 #include "Depth.h"
 #include "SamplerTable.h"
 
+#include <stdexcept>
+
 namespace whzengine {
 void DeferredShading::initPipeline(whzcore::Context& context,
                                    const std::string& directory, VkFormat depth,
@@ -19,6 +21,10 @@ void DeferredShading::initPipeline(whzcore::Context& context,
   constexpr auto vertex = VK_SHADER_STAGE_VERTEX_BIT;
   constexpr auto fragment = VK_SHADER_STAGE_FRAGMENT_BIT;
   const auto vertexShader = context.createShaderModule(shader, vertex, "vertexMain");
+  _context = &context;
+  _vertexShader = shadow ? nullptr : vertexShader;
+  _formats = formats;
+  _depth = depth;
   const auto fragmentShader = context.createShaderModule(
       shader, fragment, shadow ? "fragmentMain" : "fragmentWithPicking");
 
@@ -48,5 +54,26 @@ void DeferredShading::initPipeline(whzcore::Context& context,
       .depthCompareOp = kDepthCompareOp,
       .descriptorSetMode = whzcore::Pipeline::DescriptorSetMode::Recyclable,
   });
+}
+
+std::shared_ptr<whzcore::Pipeline> DeferredShading::materialPipeline(
+    std::span<const uint32_t> fragment, const std::string& name) const {
+  if (!_vertexShader) throw std::logic_error("materialPipeline needs the G-buffer pipeline");
+  const auto fragmentShader =
+      _context->createShaderModule(fragment, VK_SHADER_STAGE_FRAGMENT_BIT, "fragmentWithPicking");
+  return _context->createGraphicsPipeline(
+      {
+          .vertexShader = _vertexShader,
+          .fragmentShader = fragmentShader,
+          .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR},
+          .colorTextureFormats = _formats,
+          .depthTextureFormat = _depth,
+          .cullMode = VK_CULL_MODE_NONE,
+          .depthTestEnabled = true,
+          .depthWriteEnabled = true,
+          .depthCompareOp = kDepthCompareOp,
+          .layoutFrom = _pipeline,
+      },
+      name);
 }
 }  // namespace whzengine

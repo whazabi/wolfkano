@@ -1,7 +1,8 @@
 // The default material: UsdPreviewSurface/glTF metal-rough constants from the
 // record header with optional base color, metallic-roughness, normal and
 // emissive textures (DefaultMaterialParams). It serves materials without a
-// generated shader, and every material until its shader is compiled.
+// generated shader, and draws the header constants of every generated
+// material until its shader is compiled (MATERIAL_FLAG_GENERATED_PARAMS).
 #include "material_prelude.slang"
 
 // Used when a draw passes materialId -1. PlanSurfaceBatches gives every draw
@@ -18,9 +19,15 @@ static float3 defaultEmission = float3(0.0);
 static WolfiVertexData defaultVertex;
 
 void wolfiLoadParams(MaterialHeader header) {
-  const DefaultMaterialParams params = LoadDefaultMaterialParams(header.paramOffset);
-  defaultTextures = params.textures;
-  defaultSamplers = params.samplers;
+  // A generated material's block has its own layout: draw the header only
+  // while its shader compiles.
+  if ((header.flags & MATERIAL_FLAG_GENERATED_PARAMS) != 0) {
+    defaultTextures = int4(-1);
+  } else {
+    const DefaultMaterialParams params = LoadDefaultMaterialParams(header.paramOffset);
+    defaultTextures = params.textures;
+    defaultSamplers = params.samplers;
+  }
   defaultMetallic = header.emission.a;
   defaultRoughness = header.roughness;
   defaultBaseColor = header.baseColor;
