@@ -9,7 +9,7 @@
 //   WolfiSurface wolfiEvaluate();                   returns the surface
 // Bump WOLFI_PRELUDE_VERSION when this file or material_surfaces.slang changes
 // what generated code means: it is part of every generated shader's key.
-#define WOLFI_PRELUDE_VERSION 2
+#define WOLFI_PRELUDE_VERSION 3
 
 #include "common.slang"
 #include "gbuffer_pack.slang"
@@ -30,6 +30,11 @@ struct WolfiVertexData {
   float3 viewPosition;  // Camera position
   float4 fragCoord;     // SV_Position
 };
+
+// The fragment's geometry for surface nodes with tangent-space inputs
+// (UsdPreviewSurface's normal); gbuffer_material.slang sets it before
+// wolfiEvaluate.
+static WolfiVertexData wolfiGeometry;
 
 // MaterialX's texture type (genslang's mx_texture.slang) over the bindless
 // tables: a batch-local image index (-1: none, reads as zero) and a

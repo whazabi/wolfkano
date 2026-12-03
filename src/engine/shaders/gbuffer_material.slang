@@ -81,7 +81,8 @@ FragmentOutput shadeGBuffer(FragmentInput input) {
   // PlanSurfaceBatches gives every draw a material record; -1 keeps the
   // material's own defaults.
   if (input.materialId != -1) wolfiLoadParams(LoadMaterialHeader(input.materialId));
-  wolfiSetVertexData(wolfiVertexData(input, n));
+  wolfiGeometry = wolfiVertexData(input, n);
+  wolfiSetVertexData(wolfiGeometry);
   GBufferSurface s = wolfiEvaluate();
   s.shadingNormal = wolfiNormalize(s.shadingNormal, n);
   s.coatNormal = wolfiNormalize(s.coatNormal, s.shadingNormal);
@@ -127,7 +128,8 @@ void fragmentShadow(FragmentInput input) {
   if ((header.flags & MATERIAL_FLAG_SHADOW_MASKED) == 0u) return;
   wolfiLoadParams(header);
   const float3 n = wolfiNormalize(input.normal, float3(0.0, 0.0, 1.0));
-  wolfiSetVertexData(wolfiVertexData(input, n));
+  wolfiGeometry = wolfiVertexData(input, n);
+  wolfiSetVertexData(wolfiGeometry);
   const GBufferSurface s = wolfiEvaluate();
   if (wolfiDitherDiscards(s.opacity, input.fragCoord.xy)) discard;
 }

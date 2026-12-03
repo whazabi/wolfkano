@@ -12,6 +12,7 @@
 //   same shader still does.
 // - Coat normal maps turn the coat highlight.
 // - UDIM textures sample the tile under each texture coordinate.
+// - UsdPreviewSurface's normal is in tangent space.
 // - The SPIR-V cache serves new renderers; hot reload recompiles after an
 //   engine shader edit and keeps working pipelines when the edit fails.
 #include <MaterialXFormat/XmlIo.h>
@@ -526,6 +527,73 @@ int main(int argc, char** argv) {
     if (stat("materialPipelines") != 1) Fail("both coats should share one shader");
     if (flat < 150 || tilted * 4 > flat)
       Fail("the coat highlight should follow the coat normal map");
+  }
+
+  // UsdPreviewSurface's normal input is a tangent-space normal, (0, 0, 1)
+  // by default. Two quads facing +Y, seen and lit from +Y: the default
+  // normal must follow the geometry (lit), and a normal tilted 45 degrees
+  // toward the tangent must dim the light. Read as world space, both would
+  // face +Z and stay black.
+  {
+    renderer = std::make_unique<Renderer>(info);
+    RenderScene walls;
+    walls.sceneVersion = walls.meshVersion = walls.materialVersion = walls.lightingVersion = 1;
+    for (const auto& [name, x] : {std::pair{"default", -.4f}, std::pair{"tilted", .4f}}) {
+      std::vector<Vertex> vertices;
+      for (const glm::vec2 corner : std::array<glm::vec2, 4>{
+               {{-.25f, -.5f}, {.25f, -.5f}, {.25f, .5f}, {-.25f, .5f}}}) {
+        Vertex vertex{};
+        vertex.position = glm::vec3(x + corner.x, 0, corner.y);
+        vertex.normal = glm::vec3(0, 1, 0);
+        vertex.tangent = glm::vec4(1, 0, 0, 1);
+        vertex.texCoord = glm::vec2(corner.x > 0, corner.y > 0);
+        vertices.push_back(vertex);
+      }
+      RenderMesh mesh;
+      mesh.geometry = MakeRenderGeometry(std::move(vertices), {0, 1, 2, 0, 2, 3});
+      mesh.revision = 1;
+      mesh.material = name;
+      walls.meshes.emplace(name, std::move(mesh));
+      SurfaceMaterial material;
+      material.supported = true;
+      material.revision = 1;
+      material.mtlx = Source(MaterialDocument(
+          std::string(R"(<UsdPreviewSurface name="S" type="surfaceshader">
+          <input name="diffuseColor" type="color3" value="0, 0.5, 0" />
+          <input name="roughness" type="float" value="1" />)") +
+          (std::string_view(name) == "tilted"
+               ? R"(<input name="normal" type="vector3" value="0.7071, 0, 0.7071" />)"
+               : "") +
+          "</UsdPreviewSurface>"));
+      walls.materials[name] = material;
+    }
+    RenderLight spot;
+    spot.type = RenderLight::Spot;
+    spot.transform = glm::inverse(
+        glm::lookAtRH(glm::vec3(0, 50, 0), glm::vec3(0), glm::vec3(0, 0, 1)));
+    spot.color = glm::vec3(5000);
+    spot.ambientColor = glm::vec3(0);
+    walls.lights["spot"] = spot;
+    renderer->Sync(walls, images);
+    renderer->WaitForMaterialShaders();
+    frame.visibleMeshes = {"default", "tilted"};
+    frame.enableShadows = false;
+    frame.camera = {0, 3, 0};
+    frame.view = glm::lookAtRH(frame.camera, glm::vec3(0), glm::vec3(0, 0, 1));
+    frame.projection = OrthographicProjection(-1, 1, -1, 1, .5, 10);
+    render();
+    auto green = [&](float x) {
+      const int column = std::clamp(int((x + 1) / 2 * kWidth), 0, kWidth - 1);
+      return int(static_cast<const unsigned char*>(pixels->map())[((kHeight / 2) * kWidth +
+                                                                   column) * 4 + 1]);
+    };
+    // Looking along -Y with +Z up, world +X is on the image's left.
+    const int flat = green(.4f), tilted = green(-.4f);
+    std::cout << "UsdPreviewSurface tangent-space normal: default " << flat << ", tilted "
+              << tilted << "\n";
+    if (flat < 50) Fail("UsdPreviewSurface's default normal should follow the geometry");
+    if (tilted > flat * 85 / 100 || tilted < flat / 2)
+      Fail("UsdPreviewSurface's normal should be tilted in tangent space");
   }
 
   // UDIM (M6): an unlit quad whose texture coordinates span tiles 1001,

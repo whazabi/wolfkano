@@ -250,7 +250,12 @@ struct wolfi_usd_preview_surface_inputs {
 };
 
 WolfiSurface wolfi_usd_preview_surface(wolfi_usd_preview_surface_inputs i) {
-  const float3 n = wolfiNormalize(i.normal, float3(0.0, 0.0, 1.0));
+  // normal is in tangent space, (0, 0, 1) the geometry's normal: the node
+  // definition's nodegraph decodes it with normalmap.
+  const float3 n = wolfiNormalize(i.normal.x * wolfiGeometry.tangent +
+                                      i.normal.y * wolfiGeometry.bitangent +
+                                      i.normal.z * wolfiGeometry.normal,
+                                  wolfiGeometry.normal);
   WolfiSurface s = defaultGBufferSurface(n);
   s.baseColor = i.diffuseColor;
   s.roughness = i.roughness;
