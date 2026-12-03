@@ -7,6 +7,7 @@
 // Slices rotate in a 4x4 pattern that the lighting composite averages away.
 #define FRAME_BINDING 4
 #include "frame.slang"
+#include "gbuffer_pack.slang"
 
 struct PushConstant {
   column_major float4x4 projection;
@@ -18,10 +19,10 @@ struct PushConstant {
 
 // Camera depth (reversed); world positions are reconstructed from it.
 [[vk::binding(0, 0)]] Sampler2D<float> gBufferDepth;
-[[vk::binding(1, 0)]] Sampler2D<float4> gBufferNormal;
+// G-buffer RT1: shading and geometric normals, octahedral.
+[[vk::binding(1, 0)]] Sampler2D<float4> gBufferNormals;
 // World-space bent normal and visibility. A zero normal means "use the surface normal".
 [[vk::binding(2, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> outputHorizon;
-[[vk::binding(3, 0)]] Sampler2D<float4> gBufferSpecular;
 [[vk::binding(5, 0)]] Sampler2D<float4> directRadiance;
 // Indirect diffuse radiance, cosine-weighted over the hemisphere like visibility.
 [[vk::binding(6, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> outputIndirect;
@@ -62,8 +63,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   // Background pixels keep the clear depth.
   if (worldPos.w == 0) return;
   // The geometric normal keeps normal maps from occluding their own surface.
-  const float3 worldNormal = normalize(float3(gBufferSpecular.SampleLevel(uv, 0).ba,
-                                              gBufferNormal.SampleLevel(uv, 0).a));
+  const float3 worldNormal = gbufferOctDecode(gBufferNormals.SampleLevel(uv, 0).zw);
   const float3x3 view3 = (float3x3)frame.view;
   const float3 P = mul(frame.view, worldPos).xyz;
   const float3 N = normalize(mul(view3, worldNormal));
@@ -117,7 +117,8 @@ void main(uint3 id : SV_DispatchThreadID) {
             lerp(limit, sign * acos(clamp(dot(delta / distance, V), -1.0, 1.0)), falloff);
         if (sign * angle >= sign * current) continue;
         // The occluder lights the arc it hides if it faces the receiver.
-        const float3 sampleNormal = gBufferNormal.SampleLevel(sampleUv, 0).xyz;
+        const float3 sampleNormal =
+            gbufferOctDecode(gBufferNormals.SampleLevel(sampleUv, 0).xy);
         if (dot(sampleNormal, worldPos.xyz - sampleWorld.xyz) > 0.0)
           gathered += directRadiance.SampleLevel(sampleUv, 0).rgb *
                       (arcIntegral(current, n) - arcIntegral(angle, n));

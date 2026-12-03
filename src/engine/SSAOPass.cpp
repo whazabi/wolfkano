@@ -11,9 +11,8 @@ void SSAOPass::initPipeline(whzcore::Context& context, const std::string& direct
       .sets = {{0,
                 {
                     {0, sampled, 1, compute},  // Camera depth
-                    {1, sampled, 1, compute},  // G-buffer normal
+                    {1, sampled, 1, compute},  // G-buffer RT1: shading and geometric normals
                     {2, storage, 1, compute},  // Bent normal and visibility
-                    {3, sampled, 1, compute},  // G-buffer specular (geometric normal XY)
                     {4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, compute},
                     {5, sampled, 1, compute},  // Direct radiance
                     {6, storage, 1, compute},  // Indirect diffuse radiance

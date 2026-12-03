@@ -3,21 +3,23 @@
 //   plus emission, which SSAO reads for indirect light.
 // - fragmentMain composites direct light with world (dome probe and ambient
 //   fill) and indirect light, occluded by SSAO.
-layout(set = 0, binding = 0) Sampler2D gBufferWorldNormal;
-layout(set = 0, binding = 1) Sampler2D gBufferSpecular;
+// G-buffer targets (gbuffer_pack.slang): RT1, RT3, RT0, camera depth, RT4.
+layout(set = 0, binding = 0) Sampler2D gBufferNormals;
+layout(set = 0, binding = 1) Sampler2D gBufferMaterial;
 layout(set = 0, binding = 2) Sampler2D gBufferBaseColor;
 // Camera depth (reversed); world positions are reconstructed from it.
 layout(set = 0, binding = 3) Sampler2D<float> gBufferDepth;
-layout(set = 0, binding = 4) Sampler2D gBufferPosition;  // Unused; removed with the repack
+layout(set = 0, binding = 4) Sampler2D<uint4> gBufferLayers;
 // SSAO: world-space bent normal (zero for the surface normal) and visibility.
 layout(set = 0, binding = 5) Sampler2D ambientOcclusion;
 
 layout(set = 0, binding = 6) Sampler2DArrayShadow shadowMap;
-layout(set = 0, binding = 7) Sampler2D emissive;
+layout(set = 0, binding = 7) Sampler2D gBufferEmission;  // RT2
 
 #define FRAME_BINDING 8
 #include "frame.slang"
 #include "dome.slang"
+#include "gbuffer_pack.slang"
 
 // Dome light image as a mipmapped cube in dome space, shown behind geometry.
 layout(set = 0, binding = 9) SamplerCube domeBackground;
@@ -33,6 +35,23 @@ layout(set = 0, binding = 13) Sampler2DArray<float> shadowDepth;
 struct FragmentInput {
   float2 texCoord : TEXCOORD0;
 };
+
+// Pixel-center UV of a camera pixel. The G-buffer is read with nearest
+// samplers at this UV, like the other full-resolution inputs.
+float2 pixelUv(int2 pixel) {
+  float2 size;
+  gBufferDepth.GetDimensions(size.x, size.y);
+  return (float2(pixel) + 0.5) / size;
+}
+
+GBufferSurface loadSurface(int2 pixel) {
+  const float2 uv = pixelUv(pixel);
+  return unpackGBuffer(gBufferBaseColor.SampleLevel(uv, 0.0),
+                       gBufferNormals.SampleLevel(uv, 0.0),
+                       gBufferEmission.SampleLevel(uv, 0.0),
+                       gBufferMaterial.SampleLevel(uv, 0.0),
+                       gBufferLayers.SampleLevel(uv, 0.0));
+}
 
 // World position of a pixel's surface; w is 0 for background pixels.
 float4 surfacePosition(int2 pixel) {
@@ -368,7 +387,7 @@ HorizonResult resolveHorizon(int2 pixel, float3 position, float3 normal) {
       float2 uv = (float2(samplePixel) + 0.5) / size;
       float4 samplePosition = surfacePosition(samplePixel);
       if (samplePosition.w == 0.0) continue;
-      float3 sampleNormal = normalize(gBufferWorldNormal.SampleLevel(uv, 0.0).xyz);
+      float3 sampleNormal = gbufferOctDecode(gBufferNormals.SampleLevel(uv, 0.0).xy);
       float plane = abs(dot(normal, samplePosition.xyz - position)) / tolerance;
       float weight = x == 0 && y == 0
           ? 1.0
@@ -387,18 +406,17 @@ HorizonResult resolveHorizon(int2 pixel, float3 position, float3 normal) {
 }
 
 // Direct light of scene lights and dome suns, plus emission. Background is black.
-float3 shadeDirect(float2 texCoord, float4 worldPos, float2 pixel) {
+float3 shadeDirect(float4 worldPos, float2 pixel) {
   if (worldPos.w == 0.0) return float3(0.0);
-  float3 basecolor = gBufferBaseColor.Sample(texCoord).rgb;
-  float3 finalColor = emissive.Sample(texCoord).rgb;
-  float4 specularData = gBufferSpecular.Sample(texCoord);
-  float4 normalData = gBufferWorldNormal.Sample(texCoord);
-  float3 geometricNormal = float3(specularData.ba, normalData.a);
-  float3 N = normalize(normalData.xyz);
+  const GBufferSurface s = loadSurface(int2(pixel));
+  float3 basecolor = s.baseColor;
+  float3 finalColor = s.emission;
+  float3 geometricNormal = s.geometricNormal;
+  float3 N = s.shadingNormal;
   float3 V = normalize(frame.camera.xyz - worldPos.xyz);
   float NdotV = saturate(dot(N, V));
-  float3 F0 = lerp(float3(0.04), basecolor, specularData.r);
-  float roughness = max(specularData.g, 0.04);
+  float3 F0 = lerp(float3(s.specularF0), basecolor, s.metallic);
+  float roughness = max(s.roughness, 0.04);
 
   for (int i = 0; i < int(frame.ambientCount.w); ++i) {
     Lights light = frame.lights[i];
@@ -440,21 +458,21 @@ float3 shadeDirect(float2 texCoord, float4 worldPos, float2 pixel) {
 }
 
 float4 shade(FragmentInput input, int2 pixel, float4 worldPos, float3 background) {
-  float3 basecolor = gBufferBaseColor.Sample(input.texCoord).rgb;
   if (worldPos.w == 0.0) {
     if (frame.dome.flags.x != 0.0) return float4(background, 1.0);
-    return float4(basecolor, 1.0);
+    // The base color target keeps the clear color.
+    return float4(gBufferBaseColor.SampleLevel(pixelUv(pixel), 0.0).rgb, 1.0);
   }
-  float3 finalColor = directRadiance.SampleLevel(input.texCoord, 0.0).rgb;
-  float4 specularData = gBufferSpecular.Sample(input.texCoord);
-  float4 normalData = gBufferWorldNormal.Sample(input.texCoord);
-  float3 geometricNormal = normalize(float3(specularData.ba, normalData.a));
-  float3 N = normalize(normalData.xyz);
+  const GBufferSurface s = loadSurface(pixel);
+  float3 basecolor = s.baseColor;
+  float3 finalColor = directRadiance.SampleLevel(pixelUv(pixel), 0.0).rgb;
+  float3 geometricNormal = s.geometricNormal;
+  float3 N = s.shadingNormal;
   float3 V = normalize(frame.camera.xyz - worldPos.xyz);
   float NdotV = saturate(dot(N, V));
-  float metallic = specularData.r;
-  float3 F0 = lerp(float3(0.04), basecolor, metallic);
-  float roughness = max(specularData.g, 0.04);
+  float metallic = s.metallic;
+  float3 F0 = lerp(float3(s.specularF0), basecolor, metallic);
+  float roughness = max(s.roughness, 0.04);
 
   HorizonResult h = resolveHorizon(pixel, worldPos.xyz, N);
   // Bend the shading normal as the scan bent the geometric normal.
@@ -484,7 +502,7 @@ float4 shade(FragmentInput input, int2 pixel, float4 worldPos, float3 background
 [shader("fragment")]
 float4 fragmentDirect(FragmentInput input, float4 position : SV_Position) : SV_Target {
   return float4(
-      shadeDirect(input.texCoord, surfacePosition(int2(position.xy)), position.xy), 1.0);
+      shadeDirect(surfacePosition(int2(position.xy)), position.xy), 1.0);
 }
 
 struct FragmentOutput {

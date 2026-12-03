@@ -1,4 +1,5 @@
 #include "common.slang"
+#include "gbuffer_pack.slang"
 
 struct VSOutput {
   [[vk::location(0)]]
@@ -79,27 +80,29 @@ struct FragmentInput {
   float4 clipPos : POSITION2;
   [[vk::location(7)]]
   float4 prevClipPos : POSITION3;
+  float4 fragCoord : SV_Position;
 };
 
 struct FragmentOutput {
   [[vk::location(0)]]
-  float4 baseColor : SV_Target0;
+  float4 rt0 : SV_Target0;
   [[vk::location(1)]]
-  float4 worldNormal : SV_Target1;
+  float4 rt1 : SV_Target1;
   [[vk::location(2)]]
-  float4 emissive : SV_Target2;
+  float4 rt2 : SV_Target2;
   [[vk::location(3)]]
-  float4 specular : SV_Target3;
+  float4 rt3 : SV_Target3;
   [[vk::location(4)]]
-  float4 position : SV_Target4;
+  uint4 rt4 : SV_Target4;
   [[vk::location(5)]]
   float2 velocity : SV_Target5;
 };
 
-FragmentOutput shadeGBuffer(FragmentInput input) {
-  // Differentiate the interpolant while all fragment invocations agree on
-  // control flow. The plane is independent of normal maps and smooth shading.
-  float3 faceNormal = cross(ddx(input.modelPos), ddy(input.modelPos));
+// The default material: UsdPreviewSurface/glTF metal-rough constants from the
+// record header with optional base color, metallic-roughness, normal and
+// emissive textures (DefaultMaterialParams).
+GBufferSurface evaluateDefaultMaterial(FragmentInput input, float3 n,
+                                       float3 geometricNormal) {
   int basecolorIndex = -1;
   int normalIndex = -1;
   int metallicRoughnessIndex = -1;
@@ -132,73 +135,77 @@ FragmentOutput shadeGBuffer(FragmentInput input) {
     emissiveFactor = header.emission.rgb;
   }
 
-  FragmentOutput output;
+  GBufferSurface s = defaultGBufferSurface(n);
+  s.geometricNormal = geometricNormal;
+  s.opacity = baseColorFactor.a;
 
-  // Base Color
   if (basecolorIndex != -1) {
     Texture2D tex = BindlessImage2D[NonUniformResourceIndex(basecolorIndex)];
     SamplerState textureSampler = BindlessSampler[NonUniformResourceIndex(samplers.x)];
-    output.baseColor = tex.Sample(textureSampler, input.texCoord) * baseColorFactor;
+    s.baseColor = tex.Sample(textureSampler, input.texCoord).rgb * baseColorFactor.rgb;
   } else {
-    output.baseColor = baseColorFactor;
+    s.baseColor = baseColorFactor.rgb;
   }
 
-  // Normal Mapping
-  float3 n = normalize(input.normal);
-  float3 t = normalize(input.tangent.xyz);
-  float3 b = normalize(cross(n, t) * input.tangent.w);
-
   if (normalIndex != -1) {
+    float3 t = normalize(input.tangent.xyz);
+    float3 b = normalize(cross(n, t) * input.tangent.w);
     Texture2D tex = BindlessImage2D[NonUniformResourceIndex(normalIndex)];
     SamplerState textureSampler = BindlessSampler[NonUniformResourceIndex(samplers.z)];
-    float4 normalTexSampled = tex.Sample(textureSampler, input.texCoord);
-
-    float3 normalTan = normalTexSampled.xyz;
+    float3 normalTan = tex.Sample(textureSampler, input.texCoord).xyz;
     normalTan.y = 1.0f - normalTan.y;
     normalTan.xy = normalTan.xy * 2.0f - float2(1.0f);
     normalTan.z = sqrt(max(0.0f, 1.0f - dot(normalTan.xy, normalTan.xy)));
-
-    // Transform Tangent Space -> World Space (Manual matrix multiply)
-    output.worldNormal.rgb =
-        normalize(t * normalTan.x + b * normalTan.y + n * normalTan.z);
-  } else {
-    output.worldNormal.rgb = n;
+    s.shadingNormal = normalize(t * normalTan.x + b * normalTan.y + n * normalTan.z);
+    s.coatNormal = s.shadingNormal;
   }
-  // Pack the geometric normal's XYZ into unused G-buffer channels.
-  float normalLength = length(faceNormal);
-  float3 geometricNormal = normalLength > 0.0 ? faceNormal / normalLength : n;
-  if (dot(geometricNormal, n) < 0.0) geometricNormal = -geometricNormal;
-  output.worldNormal.a = geometricNormal.z;
 
-  // Metallic / Roughness
+  // Metallic in blue, roughness in green (glTF).
+  s.metallic = metallicFactor;
+  s.roughness = roughnessFactor;
   if (metallicRoughnessIndex != -1) {
     Texture2D tex = BindlessImage2D[NonUniformResourceIndex(metallicRoughnessIndex)];
     SamplerState textureSampler = BindlessSampler[NonUniformResourceIndex(samplers.y)];
     float4 mrSample = tex.Sample(textureSampler, input.texCoord);
-
-    float specular = mrSample.b;
-    float roughness = mrSample.g;
-
-    output.specular.r = specular * metallicFactor;
-    output.specular.g = roughness * roughnessFactor;
-  } else {
-    output.specular.r = metallicFactor;
-    output.specular.g = roughnessFactor;
+    s.metallic *= mrSample.b;
+    s.roughness *= mrSample.g;
   }
-  output.specular.ba = geometricNormal.xy;
 
-  // Emissive
   if (emissiveIndex != -1) {
     Texture2D tex = BindlessImage2D[NonUniformResourceIndex(emissiveIndex)];
     SamplerState textureSampler = BindlessSampler[NonUniformResourceIndex(samplers.w)];
-    float4 emissiveSample = tex.Sample(textureSampler, input.texCoord);
-    output.emissive = float4(emissiveSample.rgb, 1.0);
+    s.emission = tex.Sample(textureSampler, input.texCoord).rgb;
   } else {
-    output.emissive = float4(emissiveFactor, 1.0);
+    s.emission = emissiveFactor;
+  }
+  return s;
+}
+
+FragmentOutput shadeGBuffer(FragmentInput input) {
+  // Differentiate the interpolant while all fragment invocations agree on
+  // control flow. The plane is independent of normal maps and smooth shading.
+  float3 faceNormal = cross(ddx(input.modelPos), ddy(input.modelPos));
+  float3 n = normalize(input.normal);
+  float normalLength = length(faceNormal);
+  float3 geometricNormal = normalLength > 0.0 ? faceNormal / normalLength : n;
+  if (dot(geometricNormal, n) < 0.0) geometricNormal = -geometricNormal;
+
+  GBufferSurface s = evaluateDefaultMaterial(input, n, geometricNormal);
+
+  // Partial opacity: a screen-space dither that TAA resolves.
+  if (s.opacity < 1.0) {
+    const float noise =
+        frac(52.9829189 * frac(dot(input.fragCoord.xy, float2(0.06711056, 0.00583715))));
+    if (s.opacity <= noise) discard;
   }
 
-  // Position
-  output.position = float4(input.modelPos, 1.0);
+  const GBufferTargets packed = packGBuffer(s);
+  FragmentOutput output;
+  output.rt0 = packed.rt0;
+  output.rt1 = packed.rt1;
+  output.rt2 = packed.rt2;
+  output.rt3 = packed.rt3;
+  output.rt4 = packed.rt4;
 
   // Velocity
   {
@@ -223,11 +230,11 @@ FragmentOutput fragmentMain(FragmentInput input) {
 [[vk::binding(1, 3)]] StructuredBuffer<int2> pickingIds;
 
 struct PickingOutput {
-  float4 baseColor : SV_Target0;
-  float4 worldNormal : SV_Target1;
-  float4 emissive : SV_Target2;
-  float4 specular : SV_Target3;
-  float4 position : SV_Target4;
+  float4 rt0 : SV_Target0;
+  float4 rt1 : SV_Target1;
+  float4 rt2 : SV_Target2;
+  float4 rt3 : SV_Target3;
+  uint4 rt4 : SV_Target4;
   float2 velocity : SV_Target5;
   int primId : SV_Target6;
   int instanceId : SV_Target7;
@@ -242,11 +249,11 @@ PickingOutput fragmentWithPicking(FragmentInput input) {
   // The mesh ID stays with the draw record when culling compacts the draw list.
   int2 ids = pickingIds[input.meshId];
   PickingOutput output;
-  output.baseColor = surface.baseColor;
-  output.worldNormal = surface.worldNormal;
-  output.emissive = surface.emissive;
-  output.specular = surface.specular;
-  output.position = surface.position;
+  output.rt0 = surface.rt0;
+  output.rt1 = surface.rt1;
+  output.rt2 = surface.rt2;
+  output.rt3 = surface.rt3;
+  output.rt4 = surface.rt4;
   output.velocity = surface.velocity;
   output.primId = ids.x;
   output.instanceId = ids.y;

@@ -215,14 +215,17 @@ def check(compiler, directory):
                 if module == 'gbuffer' and name.startswith('fragment'):
                     outputs = 8 if name == 'fragmentWithPicking' else 6
                     assert [f['binding']['index'] for f in entry['result']['type']['fields']] == list(range(outputs))
+                    # RT4 is the packed integer target (gbuffer_pack.slang).
+                    rt4 = entry['result']['type']['fields'][4]['type']
+                    assert rt4['elementType']['scalarType'] == 'uint32' and rt4['elementCount'] == 4, rt4
                 if module == 'gbuffer' and name == 'fragmentWithPicking':
                     binding = parameters['pickingIds']['binding']
                     assert (binding['space'], binding['index']) == (3, 1)
                 if module == 'lighting' and name == 'fragmentMain':
                     assert [parameters[p]['binding']['index'] for p in (
-                        'gBufferWorldNormal', 'gBufferSpecular', 'gBufferBaseColor',
-                        'gBufferDepth', 'gBufferPosition', 'ambientOcclusion',
-                        'shadowMap', 'emissive', 'frame', 'domeBackground',
+                        'gBufferNormals', 'gBufferMaterial', 'gBufferBaseColor',
+                        'gBufferDepth', 'gBufferLayers', 'ambientOcclusion',
+                        'shadowMap', 'gBufferEmission', 'frame', 'domeBackground',
                         'indirectDiffuse', 'directRadiance', 'worldProbe',
                         'shadowDepth')] == list(range(14))
                     # OpExecutionMode, DepthReplacing
@@ -247,11 +250,10 @@ def check(compiler, directory):
                 if module == 'ssao':
                     assert parameters['pushConstant']['type']['elementVarLayout']['binding']['size'] == 80
                     assert {p: parameters[p]['binding']['index'] for p in (
-                        'gBufferDepth', 'gBufferNormal', 'outputHorizon', 'gBufferSpecular',
+                        'gBufferDepth', 'gBufferNormals', 'outputHorizon',
                         'frame', 'directRadiance', 'outputIndirect')} == {
-                        'gBufferDepth': 0, 'gBufferNormal': 1, 'outputHorizon': 2,
-                        'gBufferSpecular': 3, 'frame': 4, 'directRadiance': 5,
-                        'outputIndirect': 6}
+                        'gBufferDepth': 0, 'gBufferNormals': 1, 'outputHorizon': 2,
+                        'frame': 4, 'directRadiance': 5, 'outputIndirect': 6}
                 if module == 'culling':
                     buffers = ('meshBboxDatas', 'inputIndirectDraws', 'outputIndirectDraws',
                                'outputDrawCount', 'viewData')

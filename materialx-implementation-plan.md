@@ -24,7 +24,7 @@ Branch: `materialX`. Updated 2026-12-03.
 |---|---|
 | M0 – Toolchain | Done on Linux (Windows not checked). All 19 tests pass |
 | M1 – Engine infrastructure | Done on Linux: source compilation, `layoutFrom`, pipeline cache, sampler table, mips, `file\|format` texture key, `MaterialHeader` records and binned draws/culling, all tested. Prefetch over material textures moves to M4/M5 |
-| M2 – G-buffer repack and BSDF | In progress: positions reconstructed from depth (tested); repack, BSDF and LUT open |
+| M2 – G-buffer repack and BSDF | In progress: positions reconstructed from depth and G-buffer repacked (tested); BSDF, LUT and furnace test open |
 | M3 – Code-generation library | Not started |
 | M4 – Runtime integration | Not started |
 | M5 – Hydra | Not started |
@@ -110,6 +110,12 @@ Branch: `materialX`. Updated 2026-12-03.
   - `lighting.slang` (`shadeDirect`, `shade`, `resolveHorizon`) and `ssao.slang` read camera depth instead of the position target. SSAO binding 0 is now the camera depth (read-only depth layout). The position target is still written and still bound at lighting binding 4, unused, until the repack.
   - Tests: the lighting and SSAO fixtures now pass depth maps plus matching camera matrices (an orthographic camera at (0, 0, 2) whose depth 0.25 is the old fixture plane; the SSAO position grids projected through their cameras), and every earlier expectation still holds. New fixture: the G-buffer rendered through a jittered perspective camera, reconstructed on the GPU through `frame.slang` and compared with the stored position target; it fails without the jitter correction (0.11 off).
   - Finding: on the 4×4 fixture the stored attribute and the reconstruction differ by about 1e-3 world units, because vertices snap to 1/256 pixel and one pixel spans about 0.4 units there. At real resolutions this is far below a pixel.
+- **G-buffer repack, done and tested** (`EngineShaderReferenceTest`, `SlangShaderInterfaceTest`, `EngineRendererTest --validate` clean; lighting unchanged):
+  - New `gbuffer_pack.slang`: `GBufferSurface` (every lobe parameter), `defaultGBufferSurface()`, `packGBuffer`/`unpackGBuffer`, `iorToF0`. Layout as in the M2 table, with RT4 = RGBA32_UINT. The position target is gone; memory stays 56 bytes/pixel.
+  - Deviation: coat F0 is a unorm16, not a half. `f32tof16` makes Slang declare the Float16 and Int16 capabilities, which the device does not enable (the validation layer reports it).
+  - `gbuffer.slang`: `evaluateDefaultMaterial()` fills a `GBufferSurface` from the record (the seam M3's generated code replaces); `shadeGBuffer` adds the opacity dither (screen-space interleaved gradient noise, `discard`) and packs. Opacity comes from the header's base color alpha (1 today), so nothing is cut out yet.
+  - `lighting.slang` reads through `loadSurface(pixel)` (nearest samples at the pixel-center UV, as before, so the fixtures' 1×1 inputs keep working); bindings keep their numbers with new names (`gBufferNormals`, `gBufferMaterial`, `gBufferLayers`, `gBufferEmission`). F0 now comes from the surface's dielectric F0 (0.04 by default). SSAO reads both normals from RT1 and lost its RT3 binding (3).
+  - Tests: the reference fixtures pass packed texels (C++ mirrors of the octahedral encoding); the G-buffer fixture checks RT0–RT3 and the RT4 defaults; the reconstruction fixture compares with the analytic ray/quad intersection; the interface test checks RT4 is `uint4`.
 
 ## Architecture in one paragraph
 

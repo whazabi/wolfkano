@@ -6,11 +6,12 @@ namespace whzengine {
 void DeferredShading::initPipeline(whzcore::Context& context,
                                    const std::string& directory, VkFormat depth,
                                    uint32_t textureCapacity, bool shadow) {
+  // Packing in gbuffer_pack.slang.
   const std::vector<VkFormat> formats{VK_FORMAT_R16G16B16A16_SFLOAT,
                                       VK_FORMAT_R16G16B16A16_SFLOAT,
                                       VK_FORMAT_R16G16B16A16_SFLOAT,
                                       VK_FORMAT_R16G16B16A16_SFLOAT,
-                                      VK_FORMAT_R32G32B32A32_SFLOAT,
+                                      VK_FORMAT_R32G32B32A32_UINT,
                                       VK_FORMAT_R32G32_SFLOAT,
                                       VK_FORMAT_R32_SINT,
                                       VK_FORMAT_R32_SINT};

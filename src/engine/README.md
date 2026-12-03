@@ -59,8 +59,15 @@ enable `dynamicRendering`, `multiDrawIndirect`,
 `shaderSampledImageArrayNonUniformIndexing` at device creation. Context creation
 throws if no physical device supports these features.
 
-The algorithms follow the original `examples/mesh/resources/shaders` sources:
-six G-buffer outputs, tangent-space normal reconstruction, metallic/roughness
+The G-buffer is packed by `gbuffer_pack.slang`: base color and specular
+weight; octahedral shading and geometric normals; emission and coat roughness;
+metallic, roughness, dielectric F0 and coat weight; an RGBA32_UINT target with
+specular color, model flags, sheen, coat normal, transmission, opacity and coat
+F0; velocity. No target stores positions: lighting and SSAO reconstruct them
+from the camera depth (`frame.slang`, which removes the TAA jitter). Materials
+fill a `GBufferSurface`; partial opacity is a screen-space dither that TAA
+resolves. The algorithms follow the original `examples/mesh/resources/shaders` sources:
+tangent-space normal reconstruction, metallic/roughness
 blue/green channels, emissive textures, velocity, spotlight BRDF/cone/distance
 calculations and 16-tap PCF. SSAO is a horizon scan (below).
 Primitive/instance IDs occupy color attachments seven/eight. Devices must support
@@ -173,8 +180,8 @@ Lighting runs in three passes after the G-buffer, without ray tracing:
 `FrameRequest.lightDistanceScale` converts scene distances to meters. The native
 default is .001 for the original example, and Hydra defaults to 1.
 
-SSAO adapts the world-space G-buffer into RH view space through frame
-binding 4. UV Y flips for the negative viewport, and orthographic projections use
+SSAO reconstructs world positions from the camera depth and adapts them into RH
+view space through frame binding 4. UV Y flips for the negative viewport, and orthographic projections use
 a constant view vector. Its noise is stable from frame to frame and resolved
 spatially, so it needs no history images.
 

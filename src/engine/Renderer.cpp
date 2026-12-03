@@ -957,7 +957,7 @@ struct Renderer::Impl {
         VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
         VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, 0, true, kDepthCompareOp, "shadow PCF");
     for (auto format : {VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT,
-                        VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R32_SINT}) {
+                        VK_FORMAT_R32G32B32A32_UINT, VK_FORMAT_R32_SINT}) {
       VkFormatProperties properties{};
       context->instanceVk().vkGetPhysicalDeviceFormatProperties(
           context->physicalDevice().vkPhysicalDevice(), format, &properties);
@@ -1500,7 +1500,7 @@ struct Renderer::Impl {
     for (int i = 0; i < 6; ++i)
       t->gbuffer[i] = context->createTexture(
           VK_IMAGE_TYPE_2D,
-          i == 4   ? VK_FORMAT_R32G32B32A32_SFLOAT
+          i == 4   ? VK_FORMAT_R32G32B32A32_UINT  // gbuffer_pack.slang
           : i == 5 ? VK_FORMAT_R32G32_SFLOAT
                    : VK_FORMAT_R16G16B16A16_SFLOAT,
           0, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
@@ -1589,8 +1589,6 @@ struct Renderer::Impl {
                                        nearest->vkSampler());
     ssaoPass->updateImageDescriptor(t->ssaoSet, 2, storage, *t->ao,
                                        VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);
-    ssaoPass->updateImageDescriptor(t->ssaoSet, 3, sampled, *t->gbuffer[3],
-                                       nearest->vkSampler());
     ssaoPass->updateBufferDescriptor(t->ssaoSet, 4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
                                         *slot.uniform);
     ssaoPass->updateImageDescriptor(t->ssaoSet, 5, sampled, *t->radiance,

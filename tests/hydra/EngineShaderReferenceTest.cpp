@@ -128,6 +128,22 @@ int main(int argc, char**) {
         throw std::runtime_error("Shader differs from reference fixture");
       }
   };
+  // gbuffer_pack.slang: octahedral normals, RT1 (shading, geometric) and RT3
+  // (metallic, roughness, dielectric F0, coat weight).
+  auto octEncode = [](glm::vec3 v) {
+    v /= std::abs(v.x) + std::abs(v.y) + std::abs(v.z);
+    glm::vec2 p(v);
+    if (v.z < 0)
+      p = (1.f - glm::abs(glm::vec2(p.y, p.x))) *
+          glm::vec2(p.x >= 0 ? 1.f : -1.f, p.y >= 0 ? 1.f : -1.f);
+    return p;
+  };
+  auto normalsTexel = [&](glm::vec3 shading, glm::vec3 geometric) {
+    return glm::vec4(octEncode(glm::normalize(shading)), octEncode(glm::normalize(geometric)));
+  };
+  auto materialTexel = [](float metallic, float roughness) {
+    return glm::vec4(metallic, roughness, .04f, 0);
+  };
   whzengine::detail::FrameData frame;
   frame.settings.y = 1.f;
   frame.settings.w = .001f;
@@ -193,8 +209,10 @@ int main(int argc, char**) {
   auto material = buffer(&surface, sizeof(surface), storage);
   constexpr auto vertexStage = VK_SHADER_STAGE_VERTEX_BIT;
   constexpr auto fragmentStage = VK_SHADER_STAGE_FRAGMENT_BIT;
-  // Keep full precision for the numerical G-buffer and lighting assertions.
-  std::vector<VkFormat> formats(5, VK_FORMAT_R32G32B32A32_SFLOAT);
+  // Keep full precision for the numerical G-buffer and lighting assertions;
+  // RT4 is the packed integer target.
+  std::vector<VkFormat> formats(4, VK_FORMAT_R32G32B32A32_SFLOAT);
+  formats.push_back(VK_FORMAT_R32G32B32A32_UINT);
   formats.insert(formats.end(),
                  {VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R32_SINT, VK_FORMAT_R32_SINT});
   const std::string shaders = ENGINE_TEST_SHADERS;
@@ -301,14 +319,29 @@ int main(int argc, char**) {
   constexpr size_t pixel = 2 * 4 + 2;
   const glm::vec3 normal(.2f, .4f, std::sqrt(.8f));
   const glm::vec3 position(.25f, -.25f, .5f);
-  std::array<glm::vec4, 5> expected{{texels[0],
-                                     glm::vec4(normal, 1),
-                                     glm::vec4(glm::vec3(texels[3]), 1),
-                                     {.24f, .35f, 0, 0},
-                                     glm::vec4(position, 1)}};
-  for (int i = 0; i < 5; ++i) {
+  const glm::vec3 faceNormal(0, 0, 1);
+  // Base color and specular weight, normals, emission and coat roughness,
+  // metallic/roughness/F0/coat weight.
+  std::array<glm::vec4, 4> expected{{glm::vec4(glm::vec3(texels[0]), 1),
+                                     normalsTexel(normal, faceNormal),
+                                     glm::vec4(glm::vec3(texels[3]), 0),
+                                     materialTexel(.24f, .35f)}};
+  for (int i = 0; i < 4; ++i) {
     auto result = read(*outputs[i], 16 * 16);
     expect(static_cast<const glm::vec4*>(result->map())[pixel], expected[i], "G-buffer");
+  }
+  {
+    // RT4 defaults: white specular color, no flags, no sheen (roughness
+    // 0.3, 76 / 255), the shading normal as coat normal, no transmission, opaque,
+    // coat F0 0.04 as unorm16.
+    auto result = read(*outputs[4], 16 * 16);
+    const glm::uvec4 layers = static_cast<const glm::uvec4*>(result->map())[pixel];
+    auto snorm16 = [](uint32_t bits) { return std::max(float(int16_t(bits)) / 32767.f, -1.f); };
+    const glm::vec2 coat(snorm16(layers.z & 0xffff), snorm16(layers.z >> 16));
+    if (layers.x != 0x00ffffffu || layers.y != (76u << 24) || (layers.w & 0xffffu) != 0xff00u ||
+        std::abs(float(layers.w >> 16) / 65535.f - .04f) > 1e-4f ||
+        glm::length(coat - octEncode(normal)) > 1e-4f)
+      throw std::runtime_error("G-buffer RT4 defaults differ");
   }
   auto velocity = read(*outputs[5], 16 * 8);
   expect(glm::vec4(static_cast<const glm::vec2*>(velocity->map())[pixel], 0, 0),
@@ -431,7 +464,7 @@ int main(int argc, char**) {
     return read(*lit, 16 * 16);
   };
   const auto referenceFrame = frame;
-  glm::vec4 zeroRoughness(.24f, 0, 0, 1);
+  glm::vec4 zeroRoughness = materialTexel(.24f, 0);
   auto zeroRoughMap = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &zeroRoughness, 16);
   for (int scenario = 0; scenario < 5; ++scenario) {
     if (scenario == 1) light.direction = {0, 0, -1, 0};
@@ -620,8 +653,8 @@ int main(int argc, char**) {
   // in both UV axes. Its own depth texels should leave it fully lit.
   frame = referenceFrame;
   const auto receiverNormal = glm::normalize(glm::vec3(-.25f, .125f, 1.f));
-  const glm::vec4 packedNormal(normal, receiverNormal.z);
-  const glm::vec4 packedSurface(.24f, .35f, receiverNormal.x, receiverNormal.y);
+  const glm::vec4 packedNormal = normalsTexel(normal, receiverNormal);
+  const glm::vec4 packedSurface = materialTexel(.24f, .35f);
   auto slopedNormals = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &packedNormal, 16);
   auto slopedSurface = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &packedSurface, 16);
   lighting->updateImageDescriptor(lightSet, 0, sampled, *slopedNormals, nearest->vkSampler());
@@ -701,7 +734,8 @@ int main(int argc, char**) {
   {
     const float edge = 2.f * (position.x * .5f + .5f - .003f) - 1.f;
     // A receiver facing the light: its depth is the same across the map.
-    const glm::vec4 facingNormal(normal, 1), facingSurface(.24f, .35f, 0, 0);
+    const glm::vec4 facingNormal = normalsTexel(normal, faceNormal),
+                    facingSurface = materialTexel(.24f, .35f);
     auto facingNormals = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &facingNormal, 16);
     auto facingSurfaces = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &facingSurface, 16);
     lighting->updateImageDescriptor(lightSet, 0, sampled, *facingNormals, nearest->vkSampler());
@@ -743,7 +777,7 @@ int main(int argc, char**) {
       quadPositions.push_back({(x + .5f) / 2 - 1, 1 - (y + .5f) / 2, .5f, 1});
   auto quadDepth = depthOf(quadPositions, 4, flatProjection, flatView);
   auto emptyScanDepth = depthOf(std::vector<glm::vec4>(16), 4, flatProjection, flatView);
-  glm::vec4 flatNormal(0, 0, 1, 1), background(0);
+  glm::vec4 flatNormal = normalsTexel(faceNormal, faceNormal), background(0);
   auto normals = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &flatNormal, 16);
   auto dark = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &background, 16);
   auto scanTarget = [&](uint32_t size) {
@@ -756,7 +790,6 @@ int main(int argc, char**) {
   auto scan = ssaoPass.pipeline();
   auto scanSet = scan->allocateDescriptorSet();
   scan->updateImageDescriptor(scanSet, 1, sampled, *normals, nearest->vkSampler());
-  scan->updateImageDescriptor(scanSet, 3, sampled, *outputs[3], nearest->vkSampler());
   scan->updateBufferDescriptor(scanSet, 4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, *uniform);
   scan->updateImageDescriptor(scanSet, 5, sampled, *dark, nearest->vkSampler());
   struct SSAOConstants {
@@ -842,11 +875,9 @@ int main(int argc, char**) {
         positions[y * 32 + x] = world * glm::vec4(px * spread, py * spread, z, 1);
       }
     const glm::vec3 planeNormal = glm::normalize(glm::vec3(slopedPlane ? 1.f : 0.f, 0, 1));
-    glm::vec4 transformedNormal = world * glm::vec4(planeNormal, 0);
-    const glm::vec4 packedSpecular(0, 0, transformedNormal.x, transformedNormal.y);
-    transformedNormal.w = transformedNormal.z;
-    auto normalsMap = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &transformedNormal, 16);
-    auto specularMap = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &packedSpecular, 16);
+    const glm::vec3 transformedNormal(world * glm::vec4(planeNormal, 0));
+    const glm::vec4 packedNormals = normalsTexel(transformedNormal, transformedNormal);
+    auto normalsMap = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &packedNormals, 16);
     SSAOConstants constants;
     constants.resolution = {32, 32};
     if (perspective)
@@ -860,7 +891,6 @@ int main(int argc, char**) {
     scan->updateImageDescriptor(scanSet, 0, sampled, *positionsDepth, nearest->vkSampler(),
                                 depthReadOnly);
     scan->updateImageDescriptor(scanSet, 1, sampled, *normalsMap, nearest->vkSampler());
-    scan->updateImageDescriptor(scanSet, 3, sampled, *specularMap, nearest->vkSampler());
     const auto [horizon, indirect] = runScan(constants);
     auto at = [](const std::vector<glm::vec4>& values, int x, int y) {
       return values[y * 32 + x];
@@ -888,7 +918,7 @@ int main(int argc, char**) {
         for (int i = 0; i < 32 * 32; ++i) {
           const bool raised = i / 32 < 16;
           emitted[i] = raised ? glm::vec4(1, .5f, .25f, 1) : glm::vec4(0);
-          facing[i] = raised ? glm::vec4(0, -1, 0, 1) : glm::vec4(0, 0, 1, 1);
+          facing[i] = normalsTexel(raised ? glm::vec3(0, -1, 0) : faceNormal, faceNormal);
         }
         auto emittedMap = image(VK_FORMAT_R32G32B32A32_SFLOAT, 32, 32, emitted.data(),
                                 emitted.size() * sizeof(glm::vec4));
@@ -923,16 +953,18 @@ int main(int argc, char**) {
   drawBuffer->upload();
   drawGeometry();
   std::array<glm::vec4, 4> fallback{
-      {{.5f, .5f, .5f, 1}, {0, 0, 1, 1}, {0, 0, 0, 1}, {1, 1, 0, 0}}};
+      {{.5f, .5f, .5f, 1}, normalsTexel(faceNormal, faceNormal), {0, 0, 0, 0},
+       materialTexel(1, 1)}};
   for (int i = 0; i < 4; ++i) {
     auto result = read(*outputs[i], 16 * 16);
     expect(static_cast<const glm::vec4*>(result->map())[pixel], fallback[i],
            "Reference material fallback");
   }
 
-  // Depth reconstruction (frame.slang) returns the positions the G-buffer
-  // rasterized, through a perspective camera with a TAA jitter of a fraction
-  // of a pixel; background pixels keep the clear depth.
+  // Depth reconstruction (frame.slang) returns where each pixel's jittered
+  // ray meets the rasterized quad (z = 0.5, |x|, |y| <= 1), through a
+  // perspective camera with a TAA jitter of a fraction of a pixel; background
+  // pixels keep the clear depth.
   {
     const glm::mat4 projection = whzengine::PerspectiveProjection(glm::radians(50.0), 1, .2, 50);
     const glm::mat4 view = glm::lookAtRH(glm::vec3(.6f, .5f, 2.2f), glm::vec3(1, 1, .5f),
@@ -1002,22 +1034,33 @@ void main(uint3 id : SV_DispatchThreadID) {
                                      0, nullptr);
     });
     reconstructed->invalidate();
-    auto stored = read(*outputs[4], 16 * 16);
-    const auto* expectedPositions = static_cast<const glm::vec4*>(stored->map());
+    const glm::dmat4 inverseJittered =
+        glm::inverse(glm::dmat4(jitter * projection) * glm::dmat4(view));
+    auto unproject = [&](glm::dvec2 ndc, double depth) {
+      const glm::dvec4 p = inverseJittered * glm::dvec4(ndc, depth, 1);
+      return glm::dvec3(p) / p.w;
+    };
     const auto* actualPositions = static_cast<const glm::vec4*>(reconstructed->map());
     int covered = 0;
     for (int i = 0; i < 16; ++i) {
-      covered += expectedPositions[i].w != 0;
+      const glm::dvec2 ndc((i % 4 + .5) / 2 - 1, 1 - (i / 4 + .5) / 2);
+      const glm::dvec3 nearPoint = unproject(ndc, 1), farPoint = unproject(ndc, .5);
+      const glm::dvec3 hit =
+          nearPoint + (farPoint - nearPoint) * ((.5 - nearPoint.z) / (farPoint.z - nearPoint.z));
+      const double edge = std::max(std::abs(hit.x), std::abs(hit.y));
+      if (std::abs(edge - 1) < .02) continue;  // Too close to the quad's border to tell
+      const glm::vec4 expectedPosition = edge < 1 ? glm::vec4(glm::vec3(hit), 1) : glm::vec4(0);
+      covered += edge < 1;
       // Rasterization snaps vertices to 1/256 pixel, and a pixel of this 4x4
       // target spans about 0.4 units on the quad, so the rasterized surface
       // departs from the camera's exact plane by about 1e-3. A missing or
       // inverted jitter would be off by about 0.1.
-      expect(actualPositions[i], expectedPositions[i], "Reconstructed position", 2e-3f);
+      expect(actualPositions[i], expectedPosition, "Reconstructed position", 2e-3f);
     }
     if (covered < 4 || covered == 16)
       throw std::runtime_error("Reconstruction fixture must mix surface and background");
     reconstruct->freeDescriptorSet(set);
-    std::cout << "PASS: jittered perspective depth reconstruction matches stored positions\n";
+    std::cout << "PASS: jittered perspective depth reconstruction\n";
   }
   lighting->freeDescriptorSet(lightSet);
   for (auto set : geometrySets) geometry->freeDescriptorSet(set);
