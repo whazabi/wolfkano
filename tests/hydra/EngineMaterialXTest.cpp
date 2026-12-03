@@ -10,6 +10,7 @@
 // - Stats: three pipelines for four MaterialX materials, one failure.
 // - Shadows: a masked material (opacity 0) casts none; an opaque one of the
 //   same shader still does.
+// - Coat normal maps turn the coat highlight.
 #include <MaterialXFormat/XmlIo.h>
 
 #include <algorithm>
@@ -360,6 +361,83 @@ int main(int argc, char** argv) {
       Fail("the opaque occluder of a masked bin should cast its shadow");
     if (cutout < lit * 6 / 10 || below < lit * 6 / 10)
       Fail("a cutout (opacity 0) should cast no shadow");
+  }
+
+  // Coat normal maps (M6): black, non-specular quads with a smooth coat whose
+  // normal comes from a normal map, lit and seen from straight above. A flat
+  // map mirrors the light into the camera; a map tilted 45 degrees about the
+  // tangent's normal turns the coat highlight away. One graph shape, so the
+  // textures alone differ.
+  {
+    renderer = std::make_unique<Renderer>(info);
+    RenderScene coats;
+    coats.sceneVersion = coats.meshVersion = coats.materialVersion = coats.lightingVersion = 1;
+    for (const auto& [name, x] : {std::pair{"flat", -.3f}, std::pair{"tilted", .3f}}) {
+      std::vector<Vertex> vertices;
+      for (const glm::vec2 corner : std::array<glm::vec2, 4>{
+               {{-.15f, -.4f}, {.15f, -.4f}, {.15f, .4f}, {-.15f, .4f}}}) {
+        Vertex vertex{};
+        vertex.position = glm::vec3(x + corner.x, corner.y, 0);
+        vertex.normal = glm::vec3(0, 0, 1);
+        vertex.tangent = glm::vec4(1, 0, 0, 1);
+        vertex.texCoord = glm::vec2(corner.x > 0, corner.y > 0);
+        vertices.push_back(vertex);
+      }
+      RenderMesh mesh;
+      mesh.geometry = MakeRenderGeometry(std::move(vertices), {0, 1, 2, 0, 2, 3});
+      mesh.revision = 1;
+      mesh.material = name;
+      coats.meshes.emplace(name, std::move(mesh));
+      SurfaceMaterial material;
+      material.supported = true;
+      material.revision = 1;
+      material.mtlx = Source(MaterialDocument(std::string(R"(
+        <image name="I" type="vector3"><input name="file" type="filename" value=")") +
+                                              name + R"(.png" /></image>
+        <normalmap name="N" type="vector3"><input name="in" type="vector3" nodename="I" />
+        </normalmap>
+        <standard_surface name="S" type="surfaceshader">
+          <input name="base_color" type="color3" value="0, 0, 0" />
+          <input name="specular" type="float" value="0" />
+          <input name="coat" type="float" value="1" />
+          <input name="coat_roughness" type="float" value="0.15" />
+          <input name="coat_normal" type="vector3" nodename="N" /></standard_surface>)"));
+      coats.materials[name] = material;
+    }
+    RenderLight spot;
+    spot.type = RenderLight::Spot;
+    // Far above, so light and view are nearly vertical over both quads.
+    spot.transform = glm::translate(glm::mat4(1), glm::vec3(0, 0, 100));
+    spot.color = glm::vec3(2e4f);
+    spot.ambientColor = glm::vec3(0);
+    coats.lights["spot"] = spot;
+    ImageProvider normals;
+    normals.decode = [&](const TextureBinding& binding, int) {
+      DecodedImage image;
+      // Tangent-space normals: (0, 0, 1), and 45 degrees toward the tangent.
+      image.bytes = binding.file == "flat.png" ? std::vector<uint8_t>{128, 128, 255, 255}
+                                               : std::vector<uint8_t>{218, 128, 218, 255};
+      return image;
+    };
+    renderer->Sync(coats, normals);
+    renderer->WaitForMaterialShaders();
+    frame.visibleMeshes = {"flat", "tilted"};
+    frame.enableShadows = false;
+    frame.camera = {0, 0, 100};
+    frame.view = glm::lookAtRH(frame.camera, glm::vec3(0), glm::vec3(0, 1, 0));
+    frame.projection = OrthographicProjection(-1, 1, -1, 1, 1, 200);
+    render();
+    auto luminance = [&](float x) {
+      const int column = std::clamp(int((x + 1) / 2 * kWidth), 0, kWidth - 1);
+      const auto* p = static_cast<const unsigned char*>(pixels->map()) +
+                      ((kHeight / 2) * kWidth + column) * 4;
+      return int(p[0]) + p[1] + p[2];
+    };
+    const int flat = luminance(-.3f), tilted = luminance(.3f);
+    std::cout << "coat normal maps: flat " << flat << ", tilted " << tilted << "\n";
+    if (stat("materialPipelines") != 1) Fail("both coats should share one shader");
+    if (flat < 150 || tilted * 4 > flat)
+      Fail("the coat highlight should follow the coat normal map");
   }
 
   std::cout << "material shaders: " << stat("materialShaderCompileMs") << " ms Slang, "
