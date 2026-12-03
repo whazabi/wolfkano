@@ -13,8 +13,19 @@ CMAKE ?= cmake
 CTEST ?= ctest
 BUILD_DIR ?= build
 JOBS ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
-# vcpkg can build dependencies during CMake configuration.
-export VCPKG_MAX_CONCURRENCY ?= $(JOBS)
+# vcpkg can build dependencies during CMake configuration. Debug OpenUSD
+# translation units need up to ~3.5 GB each, so one job per core exhausts
+# memory (the kernel OOM killer stops the build). Cap the jobs by memory:
+# (MemTotal - VCPKG_MEM_RESERVE_MB) / VCPKG_MEM_PER_JOB_MB, at least 1 and at
+# most JOBS. Without /proc/meminfo the cap is JOBS.
+VCPKG_MEM_PER_JOB_MB ?= 4096
+VCPKG_MEM_RESERVE_MB ?= 8192
+VCPKG_MEM_JOBS := $(shell awk -v per=$(VCPKG_MEM_PER_JOB_MB) -v reserve=$(VCPKG_MEM_RESERVE_MB) \
+	'/^MemTotal:/ { n = int(($$2 / 1024 - reserve) / per); print (n < 1 ? 1 : n) }' \
+	/proc/meminfo 2>/dev/null)
+VCPKG_MEM_JOBS := $(or $(VCPKG_MEM_JOBS),$(JOBS))
+export VCPKG_MAX_CONCURRENCY ?= $(shell if [ $(JOBS) -lt $(VCPKG_MEM_JOBS) ]; \
+	then echo $(JOBS); else echo $(VCPKG_MEM_JOBS); fi)
 CMAKE_ARGS ?=
 CTEST_ARGS ?=
 
@@ -114,5 +125,5 @@ help:
 	@echo "Configuration: CONFIG=Debug|Release (default: Debug)"
 	@echo "Unix: GENERATOR=auto|ninja|make (or a full CMake generator name)"
 	@echo "Unix: BUILD_DIR=build, JOBS=<cores>, VCPKG_ROOT=<path>"
-	@echo "Unix: VCPKG_MAX_CONCURRENCY defaults to JOBS for vcpkg dependencies"
+	@echo "Unix: VCPKG_MAX_CONCURRENCY defaults to min(JOBS, (RAM - VCPKG_MEM_RESERVE_MB) / VCPKG_MEM_PER_JOB_MB)"
 	@echo "Unix: CMAKE_ARGS, CTEST_ARGS, INSTALL_ARGS pass extra tool arguments"

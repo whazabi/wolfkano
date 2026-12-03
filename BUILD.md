@@ -234,6 +234,7 @@ the install prefix. Build-tree examples stage the local model automatically.
 
 - **VCPKG_ROOT not set**: On Windows, the build system auto-detects vcpkg from Visual Studio Build Tools. On Linux, ensure the VCPKG_ROOT environment variable points to your vcpkg installation
 - **Missing packages**: vcpkg automatically installs required packages during configuration  
+- **Dependency build killed (out of memory)**: debug OpenUSD files need up to ~3.5 GB each to compile. On Linux the Makefile limits vcpkg to `min(JOBS, (RAM - 8 GB) / 4 GB)` jobs. Lower it with `VCPKG_MEM_PER_JOB_MB=6144 make configure` or set `VCPKG_MAX_CONCURRENCY` directly
 - **Build errors**: Clean build directory: `make clean` (Linux) or `.\make.ps1 clean` (Windows)
 - **Debug vs Release**: Use `.\make.ps1 debug` or `.\make.ps1 release` to build specific configurations
 - **Linking errors**: If you encounter runtime library mismatches, ensure you're using the correct build configuration and clean the build directory
