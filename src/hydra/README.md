@@ -251,7 +251,8 @@ Compiled material shaders persist across sessions in `HD_WOLFI_SHADER_CACHE`
 the Vulkan pipeline cache in `pipelines.bin`. A warm cache turns a material
 shader's ~100–300 ms of Slang into about a millisecond. The CTest Hydra tests
 use a cache in the build tree.
-`HD_WOLFI_WATCH_SHADERS=1` recompiles material shaders when the bundle's
+MaterialX `filename` inputs with `<UDIM>` load the tiles 1001 to 1100 found
+next to the first one. `HD_WOLFI_WATCH_SHADERS=1` recompiles material shaders when the bundle's
 `resources/engine-shaders` change (for example `material_surfaces.slang`),
 at the next redraw; failed edits keep the previous shaders and print Slang's
 diagnostics. Lighting and the other fixed passes do not reload.
@@ -310,9 +311,10 @@ Geometry, textures and lights:
   shows as the background.
   Meshes without a supported material use their displayColor.
 - Partial opacity is a screen-space dither in the G-buffer pass (color, depth
-  and IDs) that TAA resolves; shadow maps stay opaque. CPU picking is geometric.
+  and IDs) that TAA resolves; shadow maps cut out MaterialX materials whose
+  opacity is connected or below 1 with the same dither. CPU picking is geometric.
 
-Displacement, UDIMs, filtered transparent compositing,
+Displacement, filtered transparent compositing,
 light linking, area integration, dome `poleAxis`, mirrored-ball
 or cube-map dome formats and multiple simultaneous domes are not implemented. SSAO and scene-light shadows are enabled by default.
 Unsupported surface/node

@@ -11,6 +11,7 @@
 // - Shadows: a masked material (opacity 0) casts none; an opaque one of the
 //   same shader still does.
 // - Coat normal maps turn the coat highlight.
+// - UDIM textures sample the tile under each texture coordinate.
 // - The SPIR-V cache serves new renderers; hot reload recompiles after an
 //   engine shader edit and keeps working pipelines when the edit fails.
 #include <MaterialXFormat/XmlIo.h>
@@ -23,6 +24,7 @@
 #include <thread>
 #include <glm/gtc/matrix_transform.hpp>
 #include <iostream>
+#include <map>
 #include <string_view>
 
 #include "core/Texture.h"
@@ -524,6 +526,86 @@ int main(int argc, char** argv) {
     if (stat("materialPipelines") != 1) Fail("both coats should share one shader");
     if (flat < 150 || tilted * 4 > flat)
       Fail("the coat highlight should follow the coat normal map");
+  }
+
+  // UDIM (M6): an unlit quad whose texture coordinates span tiles 1001,
+  // 1002, 1011 and 1012. The first three tiles exist (red, green, blue); the
+  // missing one reads as black.
+  {
+    const auto tiles = std::filesystem::temp_directory_path() /
+                       ("wolfi-udim-test-" +
+                        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(tiles);
+    const std::map<std::string, std::vector<uint8_t>> colors{
+        {"1001", {255, 0, 0, 255}}, {"1002", {0, 255, 0, 255}}, {"1011", {0, 0, 255, 255}}};
+    for (const auto& [tile, color] : colors)
+      std::ofstream(tiles / ("tile." + tile + ".png")) << "stand-in";  // Decoded below
+    renderer = std::make_unique<Renderer>(info);
+    RenderScene udim;
+    udim.sceneVersion = udim.meshVersion = udim.materialVersion = udim.lightingVersion = 1;
+    std::vector<Vertex> vertices;
+    for (const glm::vec2 st : std::array<glm::vec2, 4>{{{0, 0}, {2, 0}, {2, 2}, {0, 2}}}) {
+      Vertex vertex{};
+      vertex.position = glm::vec3(st * .8f - .8f, 0);
+      vertex.normal = glm::vec3(0, 0, 1);
+      vertex.tangent = glm::vec4(1, 0, 0, 1);
+      vertex.texCoord = glm::vec2(st.x, 1 - st.y);  // Engine convention: origin top left
+      vertices.push_back(vertex);
+    }
+    RenderMesh mesh;
+    mesh.geometry = MakeRenderGeometry(std::move(vertices), {0, 1, 2, 0, 2, 3});
+    mesh.revision = 1;
+    mesh.material = "udim";
+    udim.meshes.emplace("udim", std::move(mesh));
+    SurfaceMaterial material;
+    material.supported = true;
+    material.revision = 1;
+    material.mtlx = Source(MaterialDocument(R"(
+        <image name="I" type="color3"><input name="file" type="filename" value=")" +
+                                            (tiles / "tile.<UDIM>.png").string() + R"(" />
+        </image>
+        <surface_unlit name="S" type="surfaceshader">
+          <input name="emission_color" type="color3" nodename="I" /></surface_unlit>)"));
+    udim.materials["udim"] = material;
+    ImageProvider provider;
+    provider.decode = [&](const TextureBinding& binding, int) {
+      DecodedImage image;
+      for (const auto& [tile, color] : colors)
+        if (binding.file.find("tile." + tile + ".") != std::string::npos) image.bytes = color;
+      if (image.bytes.empty()) Fail("unexpected UDIM tile " + binding.file);
+      return image;
+    };
+    renderer->Sync(udim, provider);
+    renderer->WaitForMaterialShaders();
+    frame.visibleMeshes = {"udim"};
+    frame.enableShadows = false;
+    frame.camera = {0, 0, 10};
+    frame.view = glm::lookAtRH(frame.camera, glm::vec3(0), glm::vec3(0, 1, 0));
+    frame.projection = OrthographicProjection(-1, 1, -1, 1, 1, 20);
+    render();
+    auto color = [&](float x, float y) {
+      const int column = std::clamp(int((x + 1) / 2 * kWidth), 0, kWidth - 1);
+      const int row = std::clamp(int((1 - y) / 2 * kHeight), 0, kHeight - 1);
+      const auto* p =
+          static_cast<const unsigned char*>(pixels->map()) + (row * kWidth + column) * 4;
+      return glm::ivec3(p[0], p[1], p[2]);
+    };
+    auto dominant = [](glm::ivec3 c, int channel) {
+      return c[channel] > 60 && c[channel] > 3 * c[(channel + 1) % 3] &&
+             c[channel] > 3 * c[(channel + 2) % 3];
+    };
+    const auto t1001 = color(-.4f, -.4f), t1002 = color(.4f, -.4f), t1011 = color(-.4f, .4f),
+               t1012 = color(.4f, .4f);
+    std::cout << "UDIM: 1001 " << t1001.r << "," << t1001.g << "," << t1001.b << "; 1002 "
+              << t1002.r << "," << t1002.g << "," << t1002.b << "; 1011 " << t1011.r << ","
+              << t1011.g << "," << t1011.b << "; 1012 (missing) " << t1012.r << ","
+              << t1012.g << "," << t1012.b << "\n";
+    if (stat("materialUdimTextures") < 1) Fail("the material should have a UDIM texture");
+    if (stat("materialPipelines") != 1) Fail("the UDIM material should get its shader");
+    if (!dominant(t1001, 0) || !dominant(t1002, 1) || !dominant(t1011, 2))
+      Fail("each UDIM tile should show its own image");
+    if (t1012.r + t1012.g + t1012.b > 30) Fail("a missing UDIM tile should read as black");
+    std::filesystem::remove_all(tiles);
   }
 
   std::cout << "material shaders: " << stat("materialShaderCompileMs") << " ms Slang, "

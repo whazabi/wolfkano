@@ -9,7 +9,7 @@
 //   WolfiSurface wolfiEvaluate();                   returns the surface
 // Bump WOLFI_PRELUDE_VERSION when this file or material_surfaces.slang changes
 // what generated code means: it is part of every generated shader's key.
-#define WOLFI_PRELUDE_VERSION 1
+#define WOLFI_PRELUDE_VERSION 2
 
 #include "common.slang"
 #include "gbuffer_pack.slang"
@@ -33,10 +33,13 @@ struct WolfiVertexData {
 
 // MaterialX's texture type (genslang's mx_texture.slang) over the bindless
 // tables: a batch-local image index (-1: none, reads as zero) and a
-// sampler-table index (SamplerTable.h).
+// sampler-table index (SamplerTable.h). A UDIM texture also has the address
+// of its tile table: 100 image indices, tiles 1001 to 1100 (ten per row),
+// -1 for missing tiles; image is then tile 1001's, for the size queries.
 struct SamplerTexture2D {
   int image;
   int sampler;
+  int udim;  // Tile table address, or -1
 
   int get_width(int mipLevel = 0) {
     uint width, height, levels;
@@ -60,22 +63,43 @@ struct SamplerTexture2D {
   }
 };
 
+uint wolfiLoadWord(uint address);
+
+// UDIM: picks the tile under uv (image space, origin top left, so tile rows
+// go up as v goes down) and returns its image, -1 outside 1001 to 1100 or
+// for a missing tile; uv becomes the position within the tile.
+int wolfiUdimTile(SamplerTexture2D t, inout float2 uv) {
+  const float2 st = float2(uv.x, 1.0 - uv.y);
+  const float2 tile = floor(st);
+  const float2 local = st - tile;
+  uv = float2(local.x, 1.0 - local.y);
+  if (any(tile < 0.0) || any(tile > 9.0)) return -1;
+  return int(wolfiLoadWord(uint(t.udim) + 4u * uint(tile.y * 10.0 + tile.x)));
+}
+
+// The UDIM paths sample with the gradients of the continuous coordinates, so
+// tile seams do not select the smallest mip.
+float4 textureGrad(SamplerTexture2D t, float2 uv, float2 ddx_, float2 ddy_) {
+  int image = t.image;
+  if (t.udim >= 0) image = wolfiUdimTile(t, uv);
+  if (image < 0) return float4(0.0);
+  return BindlessImage2D[NonUniformResourceIndex(image)].SampleGrad(
+      BindlessSampler[NonUniformResourceIndex(t.sampler)], uv, ddx_, ddy_);
+}
+
 float4 texture(SamplerTexture2D t, float2 uv) {
+  if (t.udim >= 0) return textureGrad(t, uv, ddx(uv), ddy(uv));
   if (t.image < 0) return float4(0.0);
   return BindlessImage2D[NonUniformResourceIndex(t.image)].Sample(
       BindlessSampler[NonUniformResourceIndex(t.sampler)], uv);
 }
 
 float4 textureLod(SamplerTexture2D t, float2 uv, float lod) {
-  if (t.image < 0) return float4(0.0);
-  return BindlessImage2D[NonUniformResourceIndex(t.image)].SampleLevel(
+  int image = t.image;
+  if (t.udim >= 0) image = wolfiUdimTile(t, uv);
+  if (image < 0) return float4(0.0);
+  return BindlessImage2D[NonUniformResourceIndex(image)].SampleLevel(
       BindlessSampler[NonUniformResourceIndex(t.sampler)], uv, lod);
-}
-
-float4 textureGrad(SamplerTexture2D t, float2 uv, float2 ddx_, float2 ddy_) {
-  if (t.image < 0) return float4(0.0);
-  return BindlessImage2D[NonUniformResourceIndex(t.image)].SampleGrad(
-      BindlessSampler[NonUniformResourceIndex(t.sampler)], uv, ddx_, ddy_);
 }
 
 int2 textureSize(SamplerTexture2D t, int mipLevel) {
@@ -111,6 +135,11 @@ SamplerTexture2D wolfiLoadTexture(uint address) {
   SamplerTexture2D t;
   t.image = wolfiLoadInt(address);
   t.sampler = wolfiLoadInt(address + 4);
+  t.udim = -1;
+  if (t.image <= -2) {  // UDIM: -2 minus the tile table's distance in words
+    t.udim = int(address) + 4 * (-2 - t.image);
+    t.image = wolfiLoadInt(uint(t.udim));
+  }
   return t;
 }
 

@@ -28,7 +28,7 @@ Branch: `materialX`. Updated 2026-12-03.
 | M3 – Code-generation library | Done on Linux: `genwolfi` (a GenSlang subclass) generates a pattern-graph module per graph shape with every value in the material record; the 10 MaterialX examples and Wolfi's fixtures compile as G-buffer modules; key stability, parameter values, texture bindings and a GPU layout round trip tested. All 21 tests pass |
 | M4 – Runtime integration | Done on Linux: scene materials carry MaterialX documents; the renderer generates them in Sync, compiles shaders on worker threads, and draws each bin with its own pipeline once ready (the default shader draws the header constants until then); glTF materials become `gltf_pbr` documents. All 22 tests pass |
 | M5 – Hydra | Done on Linux: hdWolfi asks for `mtlx` networks, converts them (and UsdPreviewSurface networks) with hdMtlx, and the engine draws them with generated shaders; renders stay unconverged while shaders compile. All 23 tests pass, and in a rebuilt MaterialX-enabled usdview (`tools/build-usdview-host.sh`) so do `UsdviewSurfaceTest` and `UsdviewBistroMaterialTest`; Bistro's 132 materials generate into 2 shaders, without hdMtlx warnings |
-| M6 – Extras | In progress: masked shadows, direct-light transmission, coat normal maps, the on-disk SPIR-V cache and hot reload of material shaders done |
+| M6 – Extras | Done: masked shadows, direct-light transmission, coat normal maps, the on-disk SPIR-V cache, hot reload of material shaders and UDIM textures. Open: seeing geometry through transmission, thick refraction, reloading the fixed passes |
 
 ### M0 log
 - **Verified:** MaterialX 1.39.5 contains `source/MaterialXGenSlang`, and `MATERIALX_BUILD_GEN_SLANG` defaults to ON. The genslang target is defined in `libraries/targets/genslangl.mtlx` (that is the real file name) as `<targetdef name="genslang" inherit="genglsl"/>`. Most genslang implementations reuse the genglsl sources (`file="../genglsl/..."`). The vcpkg port's SHA512 matches the upstream v1.39.5 tarball.
@@ -265,7 +265,14 @@ Branch: `materialX`. Updated 2026-12-03.
   - Stats `materialShaderReloads`, `materialShaderReloadFailures`.
   - Test: a renderer watching a copy of the shader directory. Editing `gbuffer_material.slang` to swap emission's red and blue turns the unlit red quad blue after the next Sync, and the green standard_surface stays green. Appending a line that does not compile keeps the blue pipelines (2 failed recompiles kept).
   - Scope: material modules only. The fixed passes (lighting, SSAO, TAA, the default material) keep the shaders they were created with; reloading them would mean recreating passes and per-slot targets.
-  - The pre-existing renderer watch runs in Sync, so Hydra applies edits at the next redraw.
+  - The watch runs in Sync, so Hydra applies edits at the next redraw.
+- **UDIM textures, done and tested** (`EngineMaterialXTest`, also clean with `--validate`):
+  - A texture file containing `<UDIM>` expands to the tiles 1001–1100 that exist on disk (`GeneratedImages`, also used by Prefetch). The record appends a 100-entry table of batch-local image indices after the parameter block (-1 for missing tiles), each patched like any texture index. The field's image word holds -2 minus the table's distance in words, and its sampler is forced to clamp so filtering stays inside a tile. Stat `materialUdimTextures`.
+  - `material_prelude.slang` (version 2, so every shader key changes): `SamplerTexture2D` gains `udim`, the table address; `wolfiLoadTexture` decodes it. `texture`, `textureLod` and `textureGrad` pick the tile from the MaterialX coordinate (bottom-left origin), sample the position within it, and use the continuous coordinates' gradients so seams do not drop to the smallest mip. Outside the 10 × 10 tiles, or for a missing tile, they read zero. Size queries report tile 1001.
+  - Fixed on the way: a texture binding without a file pushed no image, so the batch's per-record image list (indexed in parallel with the record's textures) fell out of step for later textures of that material.
+  - Hydra: UsdImaging resolves `<UDIM>` asset paths keeping the token, and they reach the engine unchanged.
+  - Test: an unlit quad over tiles 1001, 1002, 1011 and 1012 with the first three on disk shows red, green and blue in the matching quadrants and black for the missing one.
+  - Not done: seams are not filtered across tiles (clamping shows a faint edge at magnification), and tiles load at Sync without a per-tile budget.
 
 ## Architecture in one paragraph
 

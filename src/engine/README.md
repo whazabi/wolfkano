@@ -122,6 +122,14 @@ written atomically; unreadable ones are recompiled and rewritten. Stats:
 `materialSpirvCacheHits`, `materialSpirvCacheWrites`. `pipelineCachePath`
 keeps the Vulkan pipeline cache.
 
+UDIM textures: a file name containing `<UDIM>` loads the tiles 1001 to 1100
+that exist on disk. The record gets a table of their image indices after the
+parameter block (-1 for missing tiles), and the texture field points at it
+(`wolfiLoadTexture` in `material_prelude.slang`). Sampling picks the tile under
+the texture coordinate, clamps within it and samples with the continuous
+coordinates' gradients; coordinates outside the 10 × 10 tiles and missing
+tiles read as zero. Stat: `materialUdimTextures`.
+
 Hot reload: `Renderer::ReloadMaterialShaders()`, or
 `RendererCreateInfo::watchShaderSources` (Sync checks the shader directory's
 `.slang` names, times and sizes at most twice a second), recompiles every

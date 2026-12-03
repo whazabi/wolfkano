@@ -60,7 +60,7 @@ class WolfiShaderGenerator : public MaterialX::SlangShaderGenerator {
   // generated code changes for the same input.
   static const std::string VERSION;
   // material_prelude.slang's WOLFI_PRELUDE_VERSION this generator expects.
-  static constexpr int kPreludeVersion = 1;
+  static constexpr int kPreludeVersion = 2;
 
   explicit WolfiShaderGenerator(MaterialX::TypeSystemPtr typeSystem);
   static MaterialX::ShaderGeneratorPtr create() {

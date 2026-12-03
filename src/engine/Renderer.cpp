@@ -1097,11 +1097,33 @@ struct Renderer::Impl {
     return it == generatedMaterials.end() ? nullptr : it->second.instance.get();
   }
   // A generated texture: uploaded unconverted, the shader decodes its color space.
+  // UDIM tiles 1001 to 1100: ten columns by ten rows.
+  static constexpr uint32_t kUdimTiles = 100;
+  static void Store(std::vector<std::byte>& bytes, uint32_t offset, int32_t value) {
+    std::memcpy(bytes.data() + offset, &value, sizeof(value));
+  }
   static TextureBinding GeneratedTexture(const material::TextureBinding& texture) {
     TextureBinding binding;
     binding.file = texture.file;
     binding.connected = true;
     return binding;
+  }
+  // The images of a generated texture: itself (tile 0), or for a file name
+  // with a <UDIM> token the tiles 1001 to 1100 that exist on disk.
+  static std::vector<std::pair<int, TextureBinding>> GeneratedImages(
+      const material::TextureBinding& texture) {
+    static const std::string token = "<UDIM>";
+    const auto at = texture.file.find(token);
+    if (at == std::string::npos) return {{0, GeneratedTexture(texture)}};
+    std::vector<std::pair<int, TextureBinding>> tiles;
+    for (int tile = 1001; tile <= 1100; ++tile) {
+      material::TextureBinding one = texture;
+      one.file.replace(at, token.size(), std::to_string(tile));
+      std::error_code error;
+      if (std::filesystem::is_regular_file(one.file, error))
+        tiles.emplace_back(tile, GeneratedTexture(one));
+    }
+    return tiles;
   }
   // The mesh UV set feeding a generated material's texture coordinate 0: the
   // primvar it names, or the first of the mesh's sets the default primvar
@@ -1134,15 +1156,35 @@ struct Renderer::Impl {
     if (instance.masked) record.header.flags |= kMaterialFlagShadowMasked;
     record.shaderKey = instance.shader->key;
     record.params = instance.params;
+    // images parallels record.textures: batches look images up by index.
+    auto add = [&](Image image, uint32_t offset) {
+      record.textures.push_back(
+          {image.texture ? image.texture->vkImageView() : VK_NULL_HANDLE, offset});
+      images.push_back(std::move(image));
+    };
     for (const auto& texture : instance.textures) {
       if (texture.file.empty()) {  // No image: the shader reads zero
-        record.textures.push_back({VK_NULL_HANDLE, texture.offset});
+        add({}, texture.offset);
         continue;
       }
-      Image image = Texture(GeneratedTexture(texture), 0, provider);
-      record.textures.push_back(
-          {image.texture ? image.texture->vkImageView() : VK_NULL_HANDLE, texture.offset});
-      images.push_back(std::move(image));
+      if (texture.file.find("<UDIM>") == std::string::npos) {
+        add(Texture(GeneratedTexture(texture), 0, provider), texture.offset);
+        continue;
+      }
+      // UDIM: a table of the tiles' images (1001 to 1100, -1 where missing)
+      // after the parameter block. The field's image holds -2 minus the
+      // table's distance in words (material_prelude.slang), and its sampler
+      // clamps, so filtering stays within each tile.
+      const auto table = uint32_t(record.params.size());
+      record.params.resize(table + kUdimTiles * sizeof(int32_t));
+      for (uint32_t tile = 0; tile < kUdimTiles; ++tile)
+        Store(record.params, table + tile * 4, int32_t(-1));
+      Store(record.params, texture.offset, int32_t(-2 - int32_t((table - texture.offset) / 4)));
+      Store(record.params, texture.offset + 4,
+            int32_t(SamplerIndex(SamplerAddress::Clamp, SamplerAddress::Clamp)));
+      for (auto& [tile, binding] : GeneratedImages(texture))
+        add(Texture(binding, 0, provider), table + uint32_t(tile - 1001) * 4);
+      stats["materialUdimTextures"]++;
     }
     if (!MaterialShaders().Request(instance.shader)) stats["materialShadersRefused"]++;
     return record;
@@ -1268,7 +1310,8 @@ struct Renderer::Impl {
       std::vector<std::pair<TextureBinding, int>> bindings;
       if (const auto* instance = Instance(it->second)) {
         for (const auto& texture : instance->textures)
-          bindings.emplace_back(GeneratedTexture(texture), 0);
+          for (auto& [tile, binding] : GeneratedImages(texture))
+            bindings.emplace_back(std::move(binding), 0);
       } else if (it->second.supported) {
         const auto material = ReferenceMaterial(it->second);
         for (int slot = 0; slot < 6; ++slot) bindings.emplace_back(material.textures[slot], slot);
