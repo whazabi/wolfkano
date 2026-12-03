@@ -166,6 +166,11 @@ std::set<TfToken> PrepareNetwork(HdMaterialNetworkInterface& network, const TfTo
   for (const TfToken& node : network.GetNodeNames()) {
     for (const TfToken& name : network.GetAuthoredNodeParameterNames(node)) {
       const VtValue value = network.GetNodeParameterValue(node, name);
+      // Inputs declared without a value: hdMtlx cannot write them.
+      if (value.IsEmpty()) {
+        network.DeleteNodeParameter(node, name);
+        continue;
+      }
       if (!value.IsHolding<SdfAssetPath>()) continue;
       const auto& asset = value.UncheckedGet<SdfAssetPath>();
       if (!asset.GetResolvedPath().empty())
@@ -184,8 +189,66 @@ std::set<TfToken> PrepareNetwork(HdMaterialNetworkInterface& network, const TfTo
         StringValue(network.GetNodeParameterValue(node, TfToken("sourceColorSpace")));
     if (space == "sRGB" || ((space.empty() || space == "auto") && colorTextures.contains(node)))
       srgb.insert(node);
+    // Not an input of ND_UsdUVTexture_23; the caller sets the file's colorspace.
+    network.DeleteNodeParameter(node, TfToken("sourceColorSpace"));
   }
   return srgb;
+}
+
+// hdMtlx writes every authored parameter, typed by its USD value type when it
+// has one. Bistro-style networks author inputs the definition lacks
+// (UsdPreviewSurface "specular", connected) or types that differ from it
+// (float4 scale for a color4 input), and each such document then fails
+// MaterialX validation with a warning. Drop undeclared parameters and
+// connections, let hdMtlx take declared parameters' types from the
+// definition, and convert connections whose types differ. Nodes without a
+// definition are left alone.
+void MatchDefinitions(HdMaterialNetworkInterface& network, const mx::DocumentPtr& definitions) {
+  for (const TfToken& node : network.GetNodeNames()) {
+    const mx::NodeDefPtr def = definitions->getNodeDef(network.GetNodeType(node).GetString());
+    if (!def) continue;
+    for (const TfToken& name : network.GetAuthoredNodeParameterNames(node)) {
+      if (name.GetString().find(':') != std::string::npos) continue;  // colorSpace:, typeName:
+      if (!def->getActiveInput(name.GetString())) {
+        network.DeleteNodeParameter(node, name);
+        continue;
+      }
+      auto data = network.GetNodeParameterData(node, name);
+      if (data.typeName.IsEmpty()) continue;
+      data.typeName = TfToken();
+      network.SetNodeParameterData(node, name, data);
+    }
+    for (const TfToken& name : network.GetNodeInputConnectionNames(node)) {
+      const mx::InputPtr input = def->getActiveInput(name.GetString());
+      if (!input) {
+        network.DeleteNodeInputConnection(node, name);
+        continue;
+      }
+      // hdMtlx types a connected input after its upstream output: a texture's
+      // color3 into UsdPreviewSurface's vector3 normal matches no definition.
+      // Route such connections through the standard library's convert node.
+      auto connections = network.GetNodeInputConnection(node, name);
+      bool converted = false;
+      for (auto& connection : connections) {
+        const mx::NodeDefPtr upstream = definitions->getNodeDef(
+            network.GetNodeType(connection.upstreamNodeName).GetString());
+        const mx::OutputPtr output =
+            upstream ? upstream->getActiveOutput(connection.upstreamOutputName.GetString())
+                     : nullptr;
+        if (!output || output->getType() == input->getType()) continue;
+        const std::string convert = "ND_convert_" + output->getType() + "_" + input->getType();
+        if (!definitions->getNodeDef(convert)) continue;
+        const TfToken convertNode(connection.upstreamNodeName.GetString() + "_" +
+                                  connection.upstreamOutputName.GetString() + "_to_" +
+                                  input->getType());
+        network.SetNodeType(convertNode, TfToken(convert));
+        network.SetNodeInputConnection(convertNode, TfToken("in"), {connection});
+        connection = {convertNode, TfToken("out")};
+        converted = true;
+      }
+      if (converted) network.SetNodeInputConnection(node, name, connections);
+    }
+  }
 }
 
 std::string FileName(const SdfPath& path) {
@@ -216,6 +279,7 @@ HdWolfiMaterialData HdWolfiConvertMaterial(const SdfPath& materialPath,
   const std::string type = interface.GetNodeType(surface).GetString();
   data.supported = true;
   const auto library = Library();
+  if (library) MatchDefinitions(interface, library->Definitions());
   const mx::NodeDefPtr def = library ? library->Definitions()->getNodeDef(type) : nullptr;
   StandIn(type, SurfaceInputs(interface, surface, def), data);
   if (!library) return data;

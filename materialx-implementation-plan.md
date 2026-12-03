@@ -27,7 +27,7 @@ Branch: `materialX`. Updated 2026-12-03.
 | M2 – G-buffer repack and BSDF | Done on Linux: positions reconstructed from depth, G-buffer repacked, `bsdf.slang` (coat, sheen, specular color, thin-walled transmission, energy compensation) with a GPU-computed lookup table; white furnace, lookup table and CPU coat/sheen/transmission references tested. All 20 tests pass |
 | M3 – Code-generation library | Done on Linux: `genwolfi` (a GenSlang subclass) generates a pattern-graph module per graph shape with every value in the material record; the 10 MaterialX examples and Wolfi's fixtures compile as G-buffer modules; key stability, parameter values, texture bindings and a GPU layout round trip tested. All 21 tests pass |
 | M4 – Runtime integration | Done on Linux: scene materials carry MaterialX documents; the renderer generates them in Sync, compiles shaders on worker threads, and draws each bin with its own pipeline once ready (the default shader draws the header constants until then); glTF materials become `gltf_pbr` documents. All 22 tests pass |
-| M5 – Hydra | Done on Linux: hdWolfi asks for `mtlx` networks, converts them (and UsdPreviewSurface networks) with hdMtlx, and the engine draws them with generated shaders; renders stay unconverged while shaders compile. All 23 tests pass; Bistro's 132 materials generate into 2 shaders. The usdview tests need a USD built with MaterialX |
+| M5 – Hydra | Done on Linux: hdWolfi asks for `mtlx` networks, converts them (and UsdPreviewSurface networks) with hdMtlx, and the engine draws them with generated shaders; renders stay unconverged while shaders compile. All 23 tests pass, and in a rebuilt MaterialX-enabled usdview (`tools/build-usdview-host.sh`) so do `UsdviewSurfaceTest` and `UsdviewBistroMaterialTest`; Bistro's 132 materials generate into 2 shaders, without hdMtlx warnings |
 | M6 – Extras | Not started |
 
 ### M0 log
@@ -209,12 +209,34 @@ Branch: `materialX`. Updated 2026-12-03.
   - a `surface_unlit` referenced from `yellow_unlit.mtlx` through usdMtlx.
 
   A frame drawn with stand-ins is not converged. After convergence the colors are exact (blue ±20 for the tilted preview quad), with 4 materials over 3 shaders.
-- **Bistro** (`~/3d_stuff/Bistro_USD/Bistro.usdc`, through the same test binary): all 132 materials generate, into **2 shaders** (189 ms of Slang, 39 ms of pipelines). Generation takes 2.4 s on the host thread (~18 ms per material). No visual check: the usdview Bistro test needs a MaterialX-enabled usdview.
+- **Bistro** (`~/3d_stuff/Bistro_USD/Bistro.usdc`, through the same test binary): all 132 materials generate, into **2 shaders** (189 ms of Slang, 39 ms of pipelines). Generation takes 2.4 s on the host thread (~18 ms per material). Checked visually in usdview after the host rebuild (below).
 - **Deviations:**
   - The engine's six-slot default path (`ReferenceMaterial`, `SurfaceMaterial::textures`) stays. It serves hosts without a MaterialX library, the glTF fallback and `EngineRendererTest`; Hydra no longer fills it. `TextureBinding` also remains, because the image provider and dome lights use it.
-  - Not run: `UsdviewSurfaceTest.py` and `UsdviewBistroMaterialTest.py` (no MaterialX-enabled usdview here).
+  - `UsdviewSurfaceTest.py` and `UsdviewBistroMaterialTest.py` first ran after the host rebuild below.
   - Material generation is synchronous in Sync. For large scenes it is the dominant material cost; moving it to the compile workers is a candidate for M6.
-- **M5 open items:** rebuild the host USD with MaterialX and run the usdview tests; the Windows check (M0).
+- **MaterialX-enabled usdview host (2026-12-03):** `tools/build-usdview-host.sh` rebuilds OpenUSD 26.08 the way the `/opt/openusd/26.08` install was built (vcpkg's usd port patches, Debug `-O0 -g1`, Python, usdview, GL and Vulkan) and adds `PXR_ENABLE_MATERIALX_SUPPORT`.
+  - It links the renderer's vcpkg tree, so hdMtlx and the plugin share the one shared MaterialX 1.39.5.
+  - It reuses the bundled Python 3.12/PySide6 runtime, with a `pyside6-uic` wrapper (CMake otherwise found `~/.local/bin/pyside6-uic`, which runs under the system Python).
+  - It then builds and installs the plugin into the same prefix, rewrites run paths relative to it, and writes launchers that set `PXR_MTLX_STDLIB_SEARCH_PATHS`.
+  - Installed to `~/opt/openusd/26.08-mtlx` (`/opt` needs root; the prefix is relocatable, so `sudo cp -a` installs it there).
+- **usdview results:**
+  - `UsdviewSurfaceTest.py` passes. Its assertions described the pre-MaterialX reference contract and were updated:
+    - texture scale now applies (HDR 110 → 255);
+    - constant colors apply;
+    - opacity 0 cuts the surface away (usdview's background shows);
+    - gray stays neutral. Its blue-tint expectation was already stale since `6fba6eb` (before M0) replaced the blue ambient color.
+  - `UsdviewBistroMaterialTest.py` passes: 132 materials, 2 pipelines, none failed. A captured viewport shows the textured scene.
+  - The M5 fixture in usdview renders all four materials as expected.
+- **hdMtlx validation warnings fixed:** the first usdview Bistro run printed 669 hdMtlx warnings. `MatchDefinitions` (MaterialNetwork.cpp) now prepares each network before conversion:
+  - drops empty parameters (the "Unsupported Parameter Type 'void'" warnings);
+  - drops `sourceColorSpace`, which is already applied as the file's colorspace;
+  - drops undeclared parameters and connections (UsdPreviewSurface `specular`);
+  - clears USD type names, so declared parameters take the definition's type (`float4` scale → `color4`);
+  - routes connections whose upstream output type differs from the input through `ND_convert_<from>_<to>` (texture `color3` → `vector3` normal).
+
+  Bistro then prints none. The normalizer's loose matching from M5 remains as a fallback for documents from other sources.
+- **Pre-existing, not fixed:** when a `testusdview` script fails, the process segfaults at exit. Python finalization destroys the renderer after Qt closed the X display, and `HdWolfiGLContext::WithCurrent` (`GLContext.cpp:96`, unchanged on this branch) calls GLX on it. Storm exits cleanly in the same case. Passing runs exit normally.
+- **M5 open items:** the Windows check (M0). Installing the rebuilt host into `/opt` is the user's step (root).
 
 ## Architecture in one paragraph
 

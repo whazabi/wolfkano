@@ -227,14 +227,17 @@ view space through frame binding 4. UV Y flips for the negative viewport, and or
 a constant view vector. Its noise is stable from frame to frame and resolved
 spatially, so it needs no history images.
 
-Materials intentionally follow the example contract. The constant diffuse color
-multiplies the base-color texture (glTF semantics); a mesh without a usable
-material uses its displayColor with metallic 0 and roughness 0.5. Constant
-emissive colors, texture scale/bias and opacity/cutout inputs do not affect
-shading; geometry and shadows remain opaque. Combined
-metallic/roughness textures must share source, UV, wrapping and color space, with
-green roughness and blue metallic channels. Otherwise scalar factors are used,
-without decoding the incompatible textures or baking. Authored tangents are kept;
+Without a MaterialX library (or before a material's generated shader is
+ready) materials use the default shader, which follows the older example
+contract. The constant diffuse color multiplies the base-color texture (glTF
+semantics); a mesh without a usable material uses its displayColor with
+metallic 0 and roughness 0.5. Constant emissive colors, texture scale/bias and
+opacity/cutout inputs do not affect that shader. Combined metallic/roughness
+textures must share source, UV, wrapping and color space, with green roughness
+and blue metallic channels. Otherwise scalar factors are used, without
+decoding the incompatible textures or baking. Generated MaterialX shaders
+evaluate the whole graph, including scale, constants and opacity (a
+screen-space dither that TAA resolves); shadow maps stay opaque. Authored tangents are kept;
 missing tangents are generated from geometry/UVs.
 
 The six internal G-buffer images total 56 bytes/pixel per frame slot, excluding
