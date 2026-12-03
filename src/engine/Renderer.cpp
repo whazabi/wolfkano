@@ -18,6 +18,7 @@
 #include <tuple>
 #include <type_traits>
 
+#include "BrdfLut.h"
 #include "CullingComputePass.h"
 #include "DeferredShading.h"
 #include "EnvironmentPass.h"
@@ -388,6 +389,7 @@ struct TargetSet {
   std::shared_ptr<whzcore::Texture> sceneColor;
   std::shared_ptr<whzcore::Texture> cameraDepth, shadow;
   std::shared_ptr<EnvironmentPass::Environment> environment;
+  std::shared_ptr<BrdfLut> brdfLut;
   VkDescriptorSet lightingSet = VK_NULL_HANDLE, ssaoSet = VK_NULL_HANDLE,
                   selectionSet = VK_NULL_HANDLE, displaySet = VK_NULL_HANDLE;
   // TAA history these sets were built against (null until TAA first runs).
@@ -528,6 +530,9 @@ struct Renderer::Impl {
   std::vector<std::shared_ptr<FrameSlot>> slots;
   DeferredShading deferred, deferredShadow;
   LightingPass lighting;
+  // Computed by the first frame recorded (brdfLutRecorded).
+  std::shared_ptr<BrdfLut> brdfLut;
+  bool brdfLutRecorded = false;
   SSAOPass ssao;
   CullingComputePass culling;
   SkinningPass skinning;
@@ -1191,6 +1196,8 @@ struct Renderer::Impl {
     lighting.initPipeline(*context, info.shaderDirectory, kSceneColorFormat, kDepthFormat);
     lightingPass = lighting.pipeline();
     directLightingPass = lighting.directPipeline();
+    brdfLut = std::make_shared<BrdfLut>();
+    brdfLut->init(*context, info.shaderDirectory);
     deferredShadow.initPipeline(*context, info.shaderDirectory, kDepthFormat, textureCapacity,
                                 true);
     shadowPass = deferredShadow.pipeline();
@@ -1565,6 +1572,10 @@ struct Renderer::Impl {
         std::span(&shadowDepth, 1));
     lightingPass->updateDescriptorSets(lightingWrites);
     t->environment = environment;
+    t->brdfLut = brdfLut;
+    lightingPass->updateImageDescriptor(t->lightingSet, 14,
+                                        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                        *brdfLut->texture(), brdfLut->sampler());
     constexpr auto readOnly = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     // Dome background, indirect diffuse, direct radiance and world probe.
     const std::array<VkDescriptorImageInfo, 4> extraImages{{
@@ -1923,6 +1934,10 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
       data.dome.irradiance[k] = glm::vec4(environment->lighting.irradiance[k], 0);
   std::vector<std::shared_ptr<whzcore::Buffer>> environmentUploads;
   r.environmentPass.record(cmd, *environment, environmentUploads);
+  if (!r.brdfLutRecorded) {
+    r.brdfLut->record(cmd);
+    r.brdfLutRecorded = true;
+  }
   std::vector<std::shared_ptr<const void>> deferredStaging;
   r.RecordDeferredCopies(cmd, deferredStaging);
   r.RecordSkinning(cmd, f);

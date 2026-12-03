@@ -24,7 +24,7 @@ Branch: `materialX`. Updated 2026-12-03.
 |---|---|
 | M0 – Toolchain | Done on Linux (Windows not checked). All 19 tests pass |
 | M1 – Engine infrastructure | Done on Linux: source compilation, `layoutFrom`, pipeline cache, sampler table, mips, `file\|format` texture key, `MaterialHeader` records and binned draws/culling, all tested. Prefetch over material textures moves to M4/M5 |
-| M2 – G-buffer repack and BSDF | In progress: positions reconstructed from depth and G-buffer repacked (tested); BSDF, LUT and furnace test open |
+| M2 – G-buffer repack and BSDF | Done on Linux: positions reconstructed from depth, G-buffer repacked, `bsdf.slang` (coat, sheen, specular color, thin-walled transmission, energy compensation) with a GPU-computed lookup table; white furnace, lookup table and CPU coat/sheen/transmission references tested. All 20 tests pass |
 | M3 – Code-generation library | Not started |
 | M4 – Runtime integration | Not started |
 | M5 – Hydra | Not started |
@@ -116,6 +116,24 @@ Branch: `materialX`. Updated 2026-12-03.
   - `gbuffer.slang`: `evaluateDefaultMaterial()` fills a `GBufferSurface` from the record (the seam M3's generated code replaces); `shadeGBuffer` adds the opacity dither (screen-space interleaved gradient noise, `discard`) and packs. Opacity comes from the header's base color alpha (1 today), so nothing is cut out yet.
   - `lighting.slang` reads through `loadSurface(pixel)` (nearest samples at the pixel-center UV, as before, so the fixtures' 1×1 inputs keep working); bindings keep their numbers with new names (`gBufferNormals`, `gBufferMaterial`, `gBufferLayers`, `gBufferEmission`). F0 now comes from the surface's dielectric F0 (0.04 by default). SSAO reads both normals from RT1 and lost its RT3 binding (3).
   - Tests: the reference fixtures pass packed texels (C++ mirrors of the octahedral encoding); the G-buffer fixture checks RT0–RT3 and the RT4 defaults; the reconstruction fixture compares with the analytic ray/quad intersection; the interface test checks RT4 is `uint4`.
+- **BSDF and lookup table, done and tested** (`EngineShaderReferenceTest`, `SlangShaderInterfaceTest`; `EngineShaderReferenceTest validate` and `EngineRendererTest --validate` clean):
+  - New `bsdf.slang`, used by `shadeDirect` and `shade`:
+    - Base: GGX with height-correlated Smith visibility and Schlick Fresnel. F0 = lerp(specularWeight · specularF0 · specularColor, specularWeight · baseColor, metallic), F90 = specularWeight.
+    - Multiple-scattering compensation 1 + F0 (1/(A+B) − 1) on every specular lobe.
+    - Below the dielectric specular: (1 − metallic) · base · (1 − E_spec), split between Lambert diffuse and thin-walled transmission.
+    - Sheen: Charlie D with Neubelt V, scaling the base by 1 − max(sheenColor) · E_sheen.
+    - Coat: GGX on its own normal and roughness with F90 = 1, scaling everything below by 1 − coatWeight · E_coat.
+    - `setupBsdf(surface, V, lut)` computes the per-pixel terms once; `evaluateBsdf(b, L)` serves each light; `evaluateAmbient` combines prefiltered radiance along the base and coat reflections, the probe straight through the surface (transmission), and diffuse radiance (diffuse and sheen).
+  - New `BrdfLut` / `brdf_lut.slang`: a 128² RGBA16F table (A, B, sheen albedo) over (NdotV, perceptual roughness), with 4096 Hammersley samples per texel. The renderer computes it in the first recorded frame; lighting binding 14 samples it linearly, clamped. It replaces Karis' analytic `environmentBrdf`. The old Schlick-GGX `geometrySmith` (k from (r+1)/2) is gone.
+  - Finding: Charlie with Neubelt visibility reflects more than 1 at grazing views of smooth sheen (2.45 at NdotV 0.04, roughness 0.07). The table clamps the sheen albedo to 1 so the base's scaling stays non-negative.
+  - Behavior change: diffuse is now base · (1 − E_spec(F0)) instead of base · (1 − F(VdotH)), and IBL Fresnel comes from the table instead of Karis' roughness-dependent Schlick. The ambient fill light (`frame.ambientCount`) stays material-independent. Transmission sees only the dome probe: without a dome it adds nothing.
+  - Tests:
+    - CPU port of `bsdf.slang` (`CpuBsdf`) over the GPU table read back. The spotlight and dome references use it; it replaces the old analytic BRDF in `cpuLight` and the dome expectation.
+    - Two packed layered surfaces against the port under the spotlight and the dome: coat (tilted normal, F0 0.06), sheen and specular color; and 60 % thin-walled transmission. Breaking the sheen scaling in the shader fails the test.
+    - Table texels against a double-precision midpoint integration over light directions: within 5e-3. Exceptions: the smoothest row (checks A + B ≈ 1 and sheen), and one grazing texel whose lobe the grid cannot resolve.
+    - White furnace on the GPU: white metal, a white dielectric, and that dielectric under white sheen, coat, or both, at roughness 0.25–1 and NdotV 0.2–0.95. Direct integration of `evaluateBsdf` gives 1 ± 0.012; `evaluateAmbient` in a uniform environment gives 1 ± 1e-4.
+  - No golden images exist in ctest, so nothing needed re-baselining.
+- **M2 open items:** none. The coat normal map and opacity cutout in shadow pipelines stay in M6.
 
 ## Architecture in one paragraph
 

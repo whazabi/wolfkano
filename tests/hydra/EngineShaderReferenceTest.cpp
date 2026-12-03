@@ -18,6 +18,7 @@
 #include "core/ShaderCompiler.h"
 #include "core/Sampler.h"
 #include "core/Texture.h"
+#include "engine/BrdfLut.h"
 #include "engine/Camera.h"
 #include "engine/EnvironmentPass.h"
 #include "engine/FrameData.h"
@@ -27,6 +28,215 @@
 #include "engine/SSAOPass.h"
 #include "engine/SamplerTable.h"
 #include "engine/SurfaceVertex.h"
+
+namespace {
+// A CPU port of bsdf.slang over the lookup table the GPU computed.
+constexpr float kPi = 3.14159265359f;
+
+struct BsdfTable {
+  int size = 0;
+  std::vector<glm::vec4> texels;  // Rows of roughness, columns of NdotV
+  // Bilinear and clamped to the edge, like the lighting pass's sampler.
+  glm::vec3 operator()(float NdotV, float roughness) const {
+    auto at = [&](int i, int j) {
+      return glm::vec3(texels[size_t(std::clamp(j, 0, size - 1)) * size +
+                              std::clamp(i, 0, size - 1)]);
+    };
+    const float x = NdotV * size - .5f, y = roughness * size - .5f;
+    const int i = int(std::floor(x)), j = int(std::floor(y));
+    const float tx = x - i, ty = y - j;
+    return glm::mix(glm::mix(at(i, j), at(i + 1, j), tx),
+                    glm::mix(at(i, j + 1), at(i + 1, j + 1), tx), ty);
+  }
+};
+
+// GBufferSurface (gbuffer_pack.slang), without the fields lighting ignores.
+struct CpuSurface {
+  glm::vec3 baseColor{.8f};
+  float specularWeight = 1;
+  glm::vec3 specularColor{1};
+  float specularF0 = .04f;
+  float metallic = 0, roughness = .5f;
+  glm::vec3 normal{0, 0, 1};
+  float coatWeight = 0, coatRoughness = 0, coatF0 = .04f;
+  glm::vec3 coatNormal{0, 0, 1};
+  glm::vec3 sheenColor{0};
+  float sheenRoughness = .3f, transmission = 0;
+};
+
+float DGgx(float nh, float alpha) {
+  const float a2 = alpha * alpha, d = nh * nh * (a2 - 1) + 1;
+  return a2 / (kPi * d * d);
+}
+float VSmithCorrelated(float nv, float nl, float alpha) {
+  const float a2 = alpha * alpha;
+  const float lambdaV = nl * std::sqrt(nv * nv * (1 - a2) + a2);
+  const float lambdaL = nv * std::sqrt(nl * nl * (1 - a2) + a2);
+  return .5f / std::max(lambdaV + lambdaL, 1e-7f);
+}
+glm::vec3 FSchlick(glm::vec3 f0, float f90, float vh) {
+  return f0 + (f90 - f0) * std::pow(1 - vh, 5.f);
+}
+float DCharlie(float nh, float sheenRoughness) {
+  const float invAlpha = 1 / (sheenRoughness * sheenRoughness);
+  const float sin2h = std::max(1 - nh * nh, .0078125f);
+  return (2 + invAlpha) * std::pow(sin2h, invAlpha * .5f) / (2 * kPi);
+}
+float VNeubelt(float nv, float nl) { return 1 / (4 * std::max(nl + nv - nl * nv, 1e-7f)); }
+glm::vec3 SpecularAlbedo(glm::vec3 f0, float f90, glm::vec2 ab) {
+  return (f0 * ab.x + f90 * ab.y) * (1.f + f0 * (1 / std::max(ab.x + ab.y, 1e-4f) - 1));
+}
+
+struct CpuBsdf {
+  CpuSurface s;
+  glm::vec3 V, f0, compensation, diffuse, transmission, specular, sheenAlbedo;
+  float nv, alpha, sheenRoughness, sheenScaling, coatNv, coatAlpha, coatCompensation,
+      coatAlbedo, coatScaling;
+
+  CpuBsdf(const CpuSurface& surface, glm::vec3 view, const BsdfTable& table)
+      : s(surface), V(view) {
+    nv = std::max(glm::dot(s.normal, V), 1e-4f);
+    const float roughness = std::max(s.roughness, .04f);
+    alpha = roughness * roughness;
+    const glm::vec2 ab(table(nv, roughness));
+    const glm::vec3 dielectricF0 = s.specularWeight * s.specularF0 * s.specularColor;
+    f0 = glm::mix(dielectricF0, s.specularWeight * s.baseColor, s.metallic);
+    compensation = 1.f + f0 * (1 / std::max(ab.x + ab.y, 1e-4f) - 1);
+    specular = SpecularAlbedo(f0, s.specularWeight, ab);
+    const glm::vec3 under = (1 - s.metallic) * s.baseColor *
+                            (1.f - SpecularAlbedo(dielectricF0, s.specularWeight, ab));
+    diffuse = under * (1 - s.transmission);
+    transmission = under * s.transmission;
+    sheenRoughness = std::max(s.sheenRoughness, .07f);
+    const float sheenE = table(nv, sheenRoughness).z;
+    sheenAlbedo = s.sheenColor * sheenE;
+    sheenScaling = 1 - glm::compMax(s.sheenColor) * sheenE;
+    coatNv = std::max(glm::dot(s.coatNormal, V), 1e-4f);
+    const float coatRoughness = std::max(s.coatRoughness, .04f);
+    coatAlpha = coatRoughness * coatRoughness;
+    const glm::vec2 coatAb(table(coatNv, coatRoughness));
+    coatCompensation = 1 + s.coatF0 * (1 / std::max(coatAb.x + coatAb.y, 1e-4f) - 1);
+    coatAlbedo = s.coatWeight * SpecularAlbedo(glm::vec3(s.coatF0), 1, coatAb).x;
+    coatScaling = 1 - coatAlbedo;
+  }
+
+  // Reflected radiance per unit incident radiance from L, with the cosine.
+  glm::vec3 operator()(glm::vec3 L) const {
+    const glm::vec3 H = glm::normalize(V + L);
+    const float vh = std::clamp(glm::dot(V, H), 0.f, 1.f);
+    glm::vec3 result(0);
+    const float nl = std::clamp(glm::dot(s.normal, L), 0.f, 1.f);
+    if (nl > 0) {
+      const float nh = std::clamp(glm::dot(s.normal, H), 0.f, 1.f);
+      const glm::vec3 base = DGgx(nh, alpha) * VSmithCorrelated(nv, nl, alpha) *
+                                 FSchlick(f0, s.specularWeight, vh) * compensation +
+                             diffuse / kPi;
+      const glm::vec3 sheen =
+          s.sheenColor * DCharlie(nh, sheenRoughness) * VNeubelt(nv, nl);
+      result = (base * sheenScaling + sheen) * nl;
+    }
+    result *= coatScaling;
+    const float coatNl = std::clamp(glm::dot(s.coatNormal, L), 0.f, 1.f);
+    if (s.coatWeight > 0 && coatNl > 0) {
+      const float coatNh = std::clamp(glm::dot(s.coatNormal, H), 0.f, 1.f);
+      result += s.coatWeight * DGgx(coatNh, coatAlpha) *
+                VSmithCorrelated(coatNv, coatNl, coatAlpha) *
+                FSchlick(glm::vec3(s.coatF0), 1, vh).x * coatCompensation * coatNl;
+    }
+    return result;
+  }
+
+  glm::vec3 Ambient(glm::vec3 specularRadiance, glm::vec3 coatRadiance,
+                    glm::vec3 transmittedRadiance, glm::vec3 diffuseRadiance,
+                    float specularOcclusion) const {
+    const glm::vec3 base = specular * specularRadiance * specularOcclusion +
+                           diffuse * diffuseRadiance + transmission * transmittedRadiance;
+    return (base * sheenScaling + sheenAlbedo * diffuseRadiance) * coatScaling +
+           coatAlbedo * coatRadiance * specularOcclusion;
+  }
+};
+
+// The lookup table's texel at (NdotV, roughness), integrated in double with
+// the midpoint rule over the directions of light rather than by sampling
+// like brdf_lut.slang.
+glm::dvec3 IntegrateBsdfTable(double nv, double roughness) {
+  constexpr int thetaSteps = 512, phiSteps = 1024;
+  constexpr double pi = 3.14159265358979323846;
+  constexpr double dTheta = pi / 2 / thetaSteps, dPhi = 2 * pi / phiSteps;
+  const glm::dvec3 V(std::sqrt(1 - nv * nv), 0, nv);
+  const double a2 = std::pow(roughness, 4);
+  const double sheenRoughness = std::max(roughness, .07);
+  const double invAlpha = 1 / (sheenRoughness * sheenRoughness);
+  double a = 0, b = 0, e = 0;
+  for (int i = 0; i < thetaSteps; ++i) {
+    const double theta = (i + .5) * dTheta, nl = std::cos(theta);
+    const double solidAngle = std::sin(theta) * dTheta * dPhi;
+    for (int j = 0; j < phiSteps; ++j) {
+      const double phi = (j + .5) * dPhi;
+      const glm::dvec3 L(std::sin(theta) * std::cos(phi), std::sin(theta) * std::sin(phi), nl);
+      const glm::dvec3 H = glm::normalize(V + L);
+      const double nh = H.z, vh = std::clamp(glm::dot(V, H), 0., 1.);
+      const double d = nh * nh * (a2 - 1) + 1;
+      const double ggx = a2 / (pi * d * d) * .5 /
+                         (nl * std::sqrt(nv * nv * (1 - a2) + a2) +
+                          nv * std::sqrt(nl * nl * (1 - a2) + a2)) *
+                         nl * solidAngle;
+      const double fc = std::pow(1 - vh, 5);
+      a += (1 - fc) * ggx;
+      b += fc * ggx;
+      const double charlie = (2 + invAlpha) *
+                             std::pow(std::max(1 - nh * nh, .0078125), invAlpha * .5) / (2 * pi);
+      e += charlie / (4 * (nl + nv - nl * nv)) * nl * solidAngle;
+    }
+  }
+  return {a, b, std::min(e, 1.)};
+}
+
+// A surface packed into the G-buffer's RT2, RT3 and RT4 (gbuffer_pack.slang),
+// with its fields quantized as lighting decodes them.
+struct PackedSurface {
+  CpuSurface s;
+  glm::vec4 rt2, rt3;
+  glm::uvec4 rt4;
+};
+
+PackedSurface PackSurface(CpuSurface s, glm::vec3 emission) {
+  auto oct = [](glm::vec3 v) {
+    v /= std::abs(v.x) + std::abs(v.y) + std::abs(v.z);
+    glm::vec2 p(v);
+    if (v.z < 0)
+      p = (1.f - glm::abs(glm::vec2(p.y, p.x))) *
+          glm::vec2(p.x >= 0 ? 1.f : -1.f, p.y >= 0 ? 1.f : -1.f);
+    return p;
+  };
+  auto unorm8 = [](glm::vec3 rgb, float a) {
+    const glm::uvec4 v(glm::round(glm::clamp(glm::vec4(rgb, a), 0.f, 1.f) * 255.f));
+    return v.x | v.y << 8 | v.z << 16 | v.w << 24;
+  };
+  auto quantize8 = [](glm::vec3 v) { return glm::round(v * 255.f) / 255.f; };
+  const glm::ivec2 coat(glm::round(oct(glm::normalize(s.coatNormal)) * 32767.f));
+  PackedSurface p;
+  p.rt2 = glm::vec4(emission, s.coatRoughness);
+  p.rt3 = glm::vec4(s.metallic, s.roughness, s.specularF0, s.coatWeight);
+  const uint32_t coatF0 = uint32_t(std::round(s.coatF0 * 65535.f));
+  p.rt4 = {unorm8(s.specularColor, 0), unorm8(s.sheenColor, s.sheenRoughness),
+           (uint32_t(coat.x) & 0xffffu) | uint32_t(coat.y) << 16,
+           uint32_t(std::round(s.transmission * 255.f)) | 255u << 8 | coatF0 << 16};
+  s.specularColor = quantize8(s.specularColor);
+  s.sheenColor = quantize8(s.sheenColor);
+  s.sheenRoughness = std::round(s.sheenRoughness * 255.f) / 255.f;
+  s.transmission = std::round(s.transmission * 255.f) / 255.f;
+  s.coatF0 = coatF0 / 65535.f;
+  glm::vec3 n(glm::vec2(coat) / 32767.f, 0);
+  n.z = 1 - std::abs(n.x) - std::abs(n.y);
+  const float t = std::max(-n.z, 0.f);
+  n.x += n.x >= 0 ? -t : t;
+  n.y += n.y >= 0 ? -t : t;
+  s.coatNormal = glm::normalize(n);
+  p.s = s;
+  return p;
+}
+}  // namespace
 
 // Numerical fixtures use the original examples' equations and explicitly chosen
 // inputs, so resource/matrix adapters cannot hide behind a successful compile.
@@ -386,6 +596,23 @@ int main(int argc, char**) {
   lighting->updateBufferDescriptor(lightSet, 8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, *uniform);
   lighting->updateImageDescriptor(lightSet, 13, sampled, *shadow, nearest->vkSampler(),
                                   VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+  // The BSDF's lookup table, and its texels for the CPU references.
+  whzengine::BrdfLut brdfLut;
+  brdfLut.init(*ctx, shaders);
+  submit([&](VkCommandBuffer cmd) { brdfLut.record(cmd); });
+  lighting->updateImageDescriptor(lightSet, 14, sampled, *brdfLut.texture(), brdfLut.sampler());
+  BsdfTable table;
+  {
+    constexpr int size = whzengine::BrdfLut::size;
+    auto texels = read(*brdfLut.texture(), size * size * 4 * sizeof(uint16_t));
+    const auto* halves = static_cast<const uint16_t*>(texels->map());
+    table.size = size;
+    for (int i = 0; i < size * size; ++i) {
+      glm::vec4 texel;
+      for (int c = 0; c < 4; ++c) texel[c] = glm::unpackHalf1x16(halves[i * 4 + c]);
+      table.texels.push_back(texel);
+    }
+  }
   // A constant dome image for the background and world probe.
   whzengine::EnvironmentPass environmentPass;
   environmentPass.init(ctx, shaders);
@@ -414,26 +641,25 @@ int main(int argc, char**) {
     return glm::clamp(glm::max(glm::vec3(visibility), ((visibility * a + b) * visibility + c) * visibility),
                       0.f, 1.f);
   };
-  auto cpuLight = [&](float visibility = .75f) {
-    const glm::vec3 base(texels[0]), emissive(texels[3]);
-    glm::vec3 V = glm::normalize(glm::vec3(0, 0, 2) - position);
-    glm::vec3 L = glm::normalize(glm::vec3(light.position) - position),
-              H = glm::normalize(V + L);
-    auto dot = [](glm::vec3 a, glm::vec3 b) { return std::max(glm::dot(a, b), 0.f); };
-    float nv = dot(normal, V), nl = dot(normal, L), nh = dot(normal, H), vh = dot(V, H);
-    glm::vec3 f0 = glm::mix(glm::vec3(.04f), base, .24f);
-    glm::vec3 F = f0 + (1.f - f0) * std::pow(1 - vh, 5.f);
-    float a2 = std::pow(.35f, 4), denom = nh * nh * (a2 - 1) + 1;
-    float D = a2 / (3.14159265359f * denom * denom);
-    float r2 = std::pow((.35f + 1) * .5f, 2);
-    float G = nv / (nv * (1 - r2) + r2) * nl / (nl * (1 - r2) + r2);
-    glm::vec3 specular = D * G * F / (4 * nv * nl + .0001f);
-    glm::vec3 diffuse = (1.f - F) * base / 3.14159265359f;
+  // The G-buffer fixture's surface as lighting decodes it: RT4 defaults
+  // quantized (sheen roughness 76 / 255, coat F0 as unorm16).
+  CpuSurface referenceSurface;
+  referenceSurface.baseColor = glm::vec3(texels[0]);
+  referenceSurface.metallic = .24f;
+  referenceSurface.roughness = .35f;
+  referenceSurface.normal = referenceSurface.coatNormal = normal;
+  referenceSurface.sheenRoughness = 76.f / 255.f;
+  referenceSurface.coatF0 = std::round(.04f * 65535.f) / 65535.f;
+  auto cpuLight = [&](float visibility = .75f, const CpuSurface* surface = nullptr) {
+    const CpuSurface& s = surface ? *surface : referenceSurface;
+    const glm::vec3 base(s.baseColor), emissive(texels[3]);
+    const glm::vec3 V = glm::normalize(glm::vec3(0, 0, 2) - position);
+    const glm::vec3 L = glm::normalize(glm::vec3(light.position) - position);
     float distance = glm::length(glm::vec3(light.position) - position) * frame.settings.w;
     float cone = glm::smoothstep(light.cone.x, light.cone.y,
                                  glm::dot(glm::normalize(glm::vec3(light.direction)), L));
-    glm::vec3 direct = nl * cone / (distance * distance + .0001f) *
-                       glm::vec3(light.color) * (diffuse + specular);
+    glm::vec3 direct = cone / (distance * distance + .0001f) * glm::vec3(light.color) *
+                       CpuBsdf(s, V, table)(L);
     // At this pixel the 4x4 PCF's horizontal bilinear comparisons are
     // 0.25, 0.75, 1, 1, repeated across four rows: fractional visibility 0.75.
     // Horizon visibility (0.4) occludes only the ambient fill.
@@ -495,6 +721,39 @@ int main(int argc, char**) {
   std::cout << "PASS: spotlight BRDF, cone rejection, distance scaling, "
                "ambient/emissive/AO and fractional PCF\n";
 
+  // Coat over sheen over a tinted dielectric/metal base, and thin-walled
+  // transmission, on the reference surface's base color and normal.
+  std::vector<PackedSurface> layered;
+  {
+    CpuSurface coated = referenceSurface;
+    coated.specularColor = {1, .8f, .6f};
+    coated.coatWeight = .8f;
+    coated.coatRoughness = .2f;
+    coated.coatF0 = .06f;
+    coated.coatNormal = glm::normalize(glm::vec3(.1f, -.2f, 1));
+    coated.sheenColor = {.5f, .3f, .2f};
+    coated.sheenRoughness = .4f;
+    layered.push_back(PackSurface(coated, glm::vec3(texels[3])));
+    CpuSurface thin = referenceSurface;
+    thin.metallic = 0;
+    thin.transmission = .6f;
+    layered.push_back(PackSurface(thin, glm::vec3(texels[3])));
+  }
+  std::vector<std::shared_ptr<whzcore::Texture>> layeredMaps;
+  for (const auto& p : layered) {
+    layeredMaps.push_back(image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &p.rt2, 16));
+    layeredMaps.push_back(image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &p.rt3, 16));
+    layeredMaps.push_back(image(VK_FORMAT_R32G32B32A32_UINT, 1, 1, &p.rt4, 16));
+  }
+  // Binds layered surface i, or the G-buffer fixture's targets for -1.
+  auto bindLayered = [&](int i) {
+    std::array<whzcore::Texture*, 3> maps{outputs[2].get(), outputs[3].get(), outputs[4].get()};
+    if (i >= 0)
+      for (int k = 0; k < 3; ++k) maps[k] = layeredMaps[i * 3 + k].get();
+    lighting->updateImageDescriptor(lightSet, 7, sampled, *maps[0], nearest->vkSampler());
+    lighting->updateImageDescriptor(lightSet, 1, sampled, *maps[1], nearest->vkSampler());
+    lighting->updateImageDescriptor(lightSet, 4, sampled, *maps[2], nearest->vkSampler());
+  };
   {
     using whzengine::EnvironmentPass;
     // A constant dome has no suns; all of it lights through the world probe.
@@ -579,28 +838,38 @@ int main(int argc, char**) {
     frame.dome.rotation = glm::rotate(glm::mat4(1), .7f, glm::vec3(0, 1, 0));
     for (int k = 0; k < 9; ++k) frame.dome.irradiance[k] = glm::vec4(uniformDome.irradiance[k], 0);
     const glm::vec3 base(texels[0]), emissive(texels[3]);
-    const float metallic = .24f, roughness = .35f;
+    const float roughness = .35f;
     const glm::vec3 V = glm::normalize(glm::vec3(0, 0, 2) - position);
-    const float NdotV = std::max(glm::dot(normal, V), 0.f);
-    const glm::vec3 F0 = glm::mix(glm::vec3(.04f), base, metallic);
-    const glm::vec3 F =
-        F0 + (glm::max(glm::vec3(1 - roughness), F0) - F0) * std::pow(1 - NdotV, 5.f);
+    const CpuBsdf bsdf(referenceSurface, V, table);
     const glm::vec3 radiance = glm::vec3(sky) * 2.f;
     const glm::vec3 world =
         2.f * EnvironmentPass::Irradiance(uniformDome, glm::mat3(frame.dome.rotation) * normal) /
         glm::pi<float>();
-    const glm::vec4 r = roughness * glm::vec4(-1, -.0275f, -.572f, .022f) +
-                        glm::vec4(1, .0425f, 1.04f, -.04f);
-    const float a004 = std::min(r.x * r.x, std::exp2(-9.28f * NdotV)) * r.x + r.y;
-    const glm::vec2 ab = glm::vec2(-1.04f, 1.04f) * a004 + glm::vec2(r.z, r.w);
     const float specularOcclusion = std::clamp(
-        std::pow(NdotV + ao.w, std::exp2(-16 * roughness - 1)) - 1 + ao.w, 0.f, 1.f);
+        std::pow(bsdf.nv + ao.w, std::exp2(-16 * roughness - 1)) - 1 + ao.w, 0.f, 1.f);
     const glm::vec3 dome =
-        (1.f - F) * (1 - metallic) * base * (world * multiBounce(ao.w, base) + glm::vec3(bounce)) +
-        radiance * (F0 * ab.x + ab.y) * specularOcclusion;
+        bsdf.Ambient(radiance, glm::vec3(0), glm::vec3(0),
+                     world * multiBounce(ao.w, base) + glm::vec3(bounce), specularOcclusion);
     auto result = drawLighting();
     expect(static_cast<const glm::vec4*>(result->map())[pixel], glm::vec4(dome + emissive, 1),
            "Dome world lighting", 2e-3f);
+    // The uniform probe sends the same radiance along the coat's reflection
+    // and through thin-walled surfaces.
+    for (int i = 0; i < int(layered.size()); ++i) {
+      bindLayered(i);
+      const CpuBsdf layeredBsdf(layered[i].s, V, table);
+      const float occlusion = std::clamp(
+          std::pow(layeredBsdf.nv + ao.w, std::exp2(-16 * roughness - 1)) - 1 + ao.w, 0.f, 1.f);
+      const glm::vec3 expected = layeredBsdf.Ambient(
+          radiance, radiance, radiance, world * multiBounce(ao.w, base) + glm::vec3(bounce),
+          occlusion);
+      auto layeredResult = drawLighting();
+      expect(static_cast<const glm::vec4*>(layeredResult->map())[pixel],
+             glm::vec4(expected + emissive, 1),
+             i == 0 ? "Dome lighting of coat and sheen" : "Dome lighting of transmission",
+             2e-3f);
+    }
+    bindLayered(-1);
     lighting->updateImageDescriptor(lightSet, 10, sampled, *indirectMap, nearest->vkSampler());
 
     // Background pixels show the dome image along the view ray.
@@ -649,6 +918,119 @@ int main(int argc, char**) {
                                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
   }
   std::cout << "PASS: dome sun extraction, energy split, world probe lighting and background\n";
+  frame = referenceFrame;
+  for (int i = 0; i < int(layered.size()); ++i) {
+    bindLayered(i);
+    auto result = drawLighting();
+    const glm::vec4 expected = cpuLight(.75f, &layered[i].s);
+    expect(static_cast<const glm::vec4*>(result->map())[pixel], expected,
+           i == 0 ? "Spotlight on coat and sheen" : "Spotlight on transmission",
+           halfTolerance(expected));
+  }
+  bindLayered(-1);
+  std::cout << "PASS: coat, sheen, specular color and transmission against the CPU BSDF\n";
+  {
+    // The table against a dense double-precision integration. The grid
+    // resolves GGX lobes from roughness 0.16; smoother ones reflect nearly
+    // everything, so A + B is about 1 (0.99 at grazing views, from masking).
+    for (int j : {8, 20, 40, 80, 127})
+      for (int i : {4, 32, 70, 127}) {
+        // There the lobe lies on the horizon, beyond the grid's resolution.
+        if (j == 20 && i == 4) continue;
+        const double nv = (i + .5) / table.size, roughness = (j + .5) / table.size;
+        glm::vec3 reference(IntegrateBsdfTable(nv, roughness));
+        glm::vec3 texel(table.texels[size_t(j) * table.size + i]);
+        if (j == 8) {
+          texel = {texel.x + texel.y, 0, texel.z};
+          reference = {1, 0, reference.z};
+        }
+        // The table's importance samples converge slowest at grazing views.
+        expect(glm::vec4(texel, 1), glm::vec4(reference, 1), "BRDF lookup table",
+               j == 8 ? 1.5e-2f : 5e-3f);
+      }
+    // White furnace: white lobes reflect all the energy of a uniform
+    // environment, directly integrated and through the ambient path.
+    whzcore::ShaderCompiler compiler({shaders});
+    const auto spirv = compiler.compile("furnace_test", R"(
+#include "bsdf.slang"
+[[vk::binding(0, 0)]] Sampler2D brdfLut;
+[[vk::binding(1, 0)]] RWStructuredBuffer<float2> energy;
+// x: roughness, y: NdotV, z: white metal, dielectric, dielectric under
+// sheen, under coat, and under both.
+[shader("compute")]
+[numthreads(4, 4, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+  const float roughness = 0.25 + 0.25 * float(id.x);
+  const float NdotV = 0.2 + 0.25 * float(id.y);
+  GBufferSurface s = defaultGBufferSurface(float3(0.0, 0.0, 1.0));
+  s.baseColor = float3(1.0);
+  s.roughness = roughness;
+  if (id.z == 0) s.metallic = 1.0;
+  if (id.z == 2 || id.z == 4) {
+    s.sheenColor = float3(1.0);
+    s.sheenRoughness = roughness;
+  }
+  if (id.z >= 3) {
+    s.coatWeight = 1.0;
+    s.coatRoughness = roughness;
+  }
+  const float3 V = float3(sqrt(1.0 - NdotV * NdotV), 0.0, NdotV);
+  const BsdfSetup b = setupBsdf(s, V, brdfLut);
+  const uint thetaSteps = 256, phiSteps = 512;
+  const float dTheta = 0.5 * bsdfPi / float(thetaSteps), dPhi = 2.0 * bsdfPi / float(phiSteps);
+  float sum = 0.0;
+  for (uint i = 0; i < thetaSteps; ++i) {
+    const float theta = (float(i) + 0.5) * dTheta;
+    float row = 0.0;
+    for (uint j = 0; j < phiSteps; ++j) {
+      const float phi = (float(j) + 0.5) * dPhi;
+      row += evaluateBsdf(b, float3(sin(theta) * cos(phi), sin(theta) * sin(phi), cos(theta))).r;
+    }
+    sum += row * sin(theta);
+  }
+  energy[(id.z * 4 + id.y) * 4 + id.x] = float2(
+      sum * dTheta * dPhi, evaluateAmbient(b, float3(1.0), float3(1.0), float3(1.0),
+                                           float3(1.0), 1.0).r);
+}
+)", "main");
+    constexpr auto computeStage = VK_SHADER_STAGE_COMPUTE_BIT;
+    auto furnace = ctx->createComputePipeline({
+        .sets = {{0,
+                  {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, computeStage},
+                   {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, computeStage}}}},
+        .computeShader = ctx->createShaderModule(spirv, computeStage, "main"),
+        .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
+    });
+    constexpr int cases = 4 * 4 * 5;
+    auto energy = ctx->createReadbackBuffer(cases * sizeof(glm::vec2),
+                                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    auto set = furnace->allocateDescriptorSet(0);
+    furnace->updateImageDescriptor(set, 0, sampled, *brdfLut.texture(), brdfLut.sampler());
+    furnace->updateBufferDescriptor(set, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, *energy);
+    submit([&](VkCommandBuffer cmd) {
+      furnace->bind(cmd);
+      furnace->bindDescriptorSets(cmd, std::span(&set, 1));
+      ctx->vk().vkCmdDispatch(cmd, 1, 1, 5);
+      VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+      barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+      barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+      ctx->vk().vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                     VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, nullptr,
+                                     0, nullptr);
+    });
+    energy->invalidate();
+    const auto* energies = static_cast<const glm::vec2*>(energy->map());
+    float worst = 0;
+    for (int k = 0; k < cases; ++k) {
+      expect(glm::vec4(energies[k], 0, 0), glm::vec4(1, 1, 0, 0), "White furnace", .03f);
+      expect(glm::vec4(0, energies[k].y, 0, 0), glm::vec4(0, 1, 0, 0),
+             "White furnace (ambient)", 1e-4f);
+      worst = std::max(worst, std::abs(energies[k].x - 1));
+    }
+    furnace->freeDescriptorSet(set);
+    std::cout << "PASS: BRDF lookup table and white furnace (largest direct deviation "
+              << worst << ")\n";
+  }
   // The receiver passes through the reference pixel with a light-space slope
   // in both UV axes. Its own depth texels should leave it fully lit.
   frame = referenceFrame;

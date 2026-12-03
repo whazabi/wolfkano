@@ -66,9 +66,22 @@ specular color, model flags, sheen, coat normal, transmission, opacity and coat
 F0; velocity. No target stores positions: lighting and SSAO reconstruct them
 from the camera depth (`frame.slang`, which removes the TAA jitter). Materials
 fill a `GBufferSurface`; partial opacity is a screen-space dither that TAA
-resolves. The algorithms follow the original `examples/mesh/resources/shaders` sources:
+resolves.
+
+Direct and image-based lighting share one surface model, `bsdf.slang`: a GGX
+coat over Charlie sheen over a metal/dielectric base (GGX specular with
+height-correlated Smith visibility and specular color, Lambert diffuse,
+thin-walled transmission seen through the world probe). Layers pass on what
+the layer above leaves of its directional albedo, and specular lobes carry
+Fdez-Agüera's multiple-scattering energy compensation, so white materials
+reflect all the energy of a uniform environment. The directional albedos come
+from a 128² table (`BrdfLut`, `brdf_lut.slang`: split-sum A and B, sheen
+albedo) that the first recorded frame computes; lighting samples it at
+binding 14.
+
+Other algorithms follow the original `examples/mesh/resources/shaders` sources:
 tangent-space normal reconstruction, metallic/roughness
-blue/green channels, emissive textures, velocity, spotlight BRDF/cone/distance
+blue/green channels, emissive textures, velocity, spotlight cone/distance
 calculations and 16-tap PCF. SSAO is a horizon scan (below).
 Primitive/instance IDs occupy color attachments seven/eight. Devices must support
 eight fragment color outputs and 32 samplers per stage and set. Selection is drawn as a separate Slang overlay.
@@ -105,7 +118,7 @@ white. Like EEVEE's world lighting, `EnvironmentPass` splits the image when
 - World probe: the remaining residual image becomes band-two spherical
   harmonics of its irradiance (computed on the CPU, passed in the frame data)
   for diffuse light, and a 128-pixel cube prefiltered for six GGX roughness
-  levels for specular light, with Karis' analytic environment BRDF.
+  levels for specular light, weighted by the BSDF's lookup table.
 - Background: like Storm's skydome, the full image becomes a half-float cube
   whose faces are a quarter of the image width (at most 2048) with a full mip
   chain. It is sampled trilinearly with the hardware-selected mip, so detail

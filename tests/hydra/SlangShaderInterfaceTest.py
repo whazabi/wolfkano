@@ -167,6 +167,7 @@ def check(compiler, directory):
         'ssao': ('main',), 'culling': ('main',),
         'hierarchicaldepthgen': ('main',),
         'environment': ('equirectToCube', 'prefilterGGX'),
+        'brdf_lut': ('main',),
     }
     with tempfile.TemporaryDirectory(prefix='wolfi-slang-') as work:
         work = Path(work)
@@ -227,13 +228,14 @@ def check(compiler, directory):
                         'gBufferDepth', 'gBufferLayers', 'ambientOcclusion',
                         'shadowMap', 'gBufferEmission', 'frame', 'domeBackground',
                         'indirectDiffuse', 'directRadiance', 'worldProbe',
-                        'shadowDepth')] == list(range(14))
+                        'shadowDepth', 'brdfLut')] == list(range(15))
                     # OpExecutionMode, DepthReplacing
                     assert any(opcode == 16 and args[1] == 12 for opcode, args in instructions)
                 if module == 'lighting' and name == 'fragmentDirect':
                     # Shares the composite's layout but writes no depth.
                     assert parameters['shadowMap']['binding']['index'] == 6
                     assert parameters['shadowDepth']['binding']['index'] == 13
+                    assert parameters['brdfLut']['binding']['index'] == 14
                     assert not any(opcode == 16 and args[1] == 12 for opcode, args in instructions)
                 if module == 'display':
                     assert descriptor_bindings(parameters) == {'sceneColor': (0, 0)}
@@ -244,6 +246,10 @@ def check(compiler, directory):
                             'prefilterGGX': {'environment': 1, 'outputCube': 2}}[name]
                     bindings = descriptor_bindings(parameters)
                     assert all(bindings[p] == (0, i) for p, i in used.items()), bindings
+                    assert entry['threadGroupSize'] == [8, 8, 1]
+                elif module == 'brdf_lut':
+                    # BrdfLut.cpp: one storage image, 8x8 groups.
+                    assert descriptor_bindings(parameters) == {'lut': (0, 0)}
                     assert entry['threadGroupSize'] == [8, 8, 1]
                 elif 'threadGroupSize' in entry:
                     assert entry['threadGroupSize'] == ([256, 1, 1] if module.startswith('culling') else [16, 16, 1])

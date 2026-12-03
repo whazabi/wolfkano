@@ -19,7 +19,7 @@ layout(set = 0, binding = 7) Sampler2D gBufferEmission;  // RT2
 #define FRAME_BINDING 8
 #include "frame.slang"
 #include "dome.slang"
-#include "gbuffer_pack.slang"
+#include "bsdf.slang"
 
 // Dome light image as a mipmapped cube in dome space, shown behind geometry.
 layout(set = 0, binding = 9) SamplerCube domeBackground;
@@ -31,6 +31,8 @@ layout(set = 0, binding = 11) Sampler2D directRadiance;
 layout(set = 0, binding = 12) SamplerCube worldProbe;
 // The shadow maps without depth comparison, for the PCSS blocker search.
 layout(set = 0, binding = 13) Sampler2DArray<float> shadowDepth;
+// Directional albedos of the BSDF lobes (brdf_lut.slang), linear and clamped.
+layout(set = 0, binding = 14) Sampler2D brdfLut;
 
 struct FragmentInput {
   float2 texCoord : TEXCOORD0;
@@ -61,44 +63,6 @@ float4 surfacePosition(int2 pixel) {
   const float depth = gBufferDepth.Load(int3(pixel, 0));
   if (isBackgroundDepth(depth)) return float4(0.0);
   return float4(worldPositionFromDepth((float2(pixel) + 0.5) / size, depth), 1.0);
-}
-
-// BRDF Functions
-// Calculates Fresnel-Schlick approximation.
-// Determines how much light is reflected vs refracted based on the view angle.
-float3 fresnelSchlick(float cosTheta, float3 F0) {
-  return F0 + (1.0 - F0) * pow(1.0 - cosTheta, 5.0);
-}
-
-// GGX/Trowbridge-Reitz
-// Determines the distribution of microfacets on the surface.
-// It models how rough or smooth a surface appears.
-float distributionGGX(float NdotH, float roughness) {
-  float a = roughness * roughness;
-  float a2 = a * a;
-  float NdotH2 = NdotH * NdotH;
-
-  float nom = a2;
-  float denom = (NdotH2 * (a2 - 1.0) + 1.0);
-  denom = 3.14159265359 * denom * denom;
-
-  return nom / denom;
-}
-
-// Calculates geometric attenuation.
-// It represents the probability that light isn't blocked by microfacets.
-float geometrySchlickGGX(float NdotV, float roughness) {
-  float r = (roughness + 1.0) * 0.5;
-  float r2 = r * r;
-
-  return NdotV / (NdotV * (1.0 - r2) + r2);
-}
-
-float geometrySmith(float NdotV, float NdotL, float roughness) {
-  float ggx2 = geometrySchlickGGX(NdotV, roughness);
-  float ggx1 = geometrySchlickGGX(NdotL, roughness);
-
-  return ggx1 * ggx2;
 }
 
 float2 receiverDepthGradient(float4x4 shadowVp, float3 ndc, float3 geometricNormal) {
@@ -344,15 +308,6 @@ float3 domeIrradianceAt(float3 direction) {
   return max(irradiance, 0.0);
 }
 
-// Analytic split-sum environment BRDF (Karis, "Physically Based Shading on Mobile").
-float2 environmentBrdf(float NdotV, float roughness) {
-  const float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022);
-  const float4 c1 = float4(1.0, 0.0425, 1.04, -0.04);
-  float4 r = roughness * c0 + c1;
-  float a004 = min(r.x * r.x, exp2(-9.28 * NdotV)) * r.x + r.y;
-  return float2(-1.04, 1.04) * a004 + r.zw;
-}
-
 // Interreflections inside occluded regions brighten AO on light surfaces
 // (Jimenez et al. 2016, "Practical Real-Time Strategies for Accurate Indirect Occlusion").
 float3 multiBounce(float visibility, float3 albedo) {
@@ -409,14 +364,9 @@ HorizonResult resolveHorizon(int2 pixel, float3 position, float3 normal) {
 float3 shadeDirect(float4 worldPos, float2 pixel) {
   if (worldPos.w == 0.0) return float3(0.0);
   const GBufferSurface s = loadSurface(int2(pixel));
-  float3 basecolor = s.baseColor;
   float3 finalColor = s.emission;
-  float3 geometricNormal = s.geometricNormal;
-  float3 N = s.shadingNormal;
-  float3 V = normalize(frame.camera.xyz - worldPos.xyz);
-  float NdotV = saturate(dot(N, V));
-  float3 F0 = lerp(float3(s.specularF0), basecolor, s.metallic);
-  float roughness = max(s.roughness, 0.04);
+  const float3 V = normalize(frame.camera.xyz - worldPos.xyz);
+  const BsdfSetup bsdf = setupBsdf(s, V, brdfLut);
 
   for (int i = 0; i < int(frame.ambientCount.w); ++i) {
     Lights light = frame.lights[i];
@@ -441,18 +391,14 @@ float3 shadeDirect(float4 worldPos, float2 pixel) {
       }
       if (light.cone.z != 0.0) face = cubeFace(-L);
     }
-    float NdotL = saturate(dot(N, L));
-    if (NdotL <= 0.0 || attenuation <= 0.0) continue;
-    float vis = shadowVisibility(light, face, layer + face, worldPos, geometricNormal, pixel);
+    // The coat may face the light where the base does not.
+    const bool lit = dot(s.shadingNormal, L) > 0.0 ||
+                     (s.coatWeight > 0.0 && dot(s.coatNormal, L) > 0.0);
+    if (!lit || attenuation <= 0.0) continue;
+    float vis =
+        shadowVisibility(light, face, layer + face, worldPos, s.geometricNormal, pixel);
     if (vis <= 0.001) continue;
-
-    float3 H = normalize(V + L);
-    float3 F = fresnelSchlick(saturate(dot(V, H)), F0);
-    float D = distributionGGX(saturate(dot(N, H)), roughness);
-    float G = geometrySmith(NdotV, NdotL, roughness);
-    float3 specular = D * G * F / (4.0 * NdotV * NdotL + 0.0001);
-    float3 diffuse = (1.0 - F) * basecolor / 3.14159265359;
-    finalColor += (diffuse + specular) * light.color.rgb * (NdotL * attenuation * vis);
+    finalColor += evaluateBsdf(bsdf, L) * light.color.rgb * (attenuation * vis);
   }
   return finalColor;
 }
@@ -469,10 +415,8 @@ float4 shade(FragmentInput input, int2 pixel, float4 worldPos, float3 background
   float3 geometricNormal = s.geometricNormal;
   float3 N = s.shadingNormal;
   float3 V = normalize(frame.camera.xyz - worldPos.xyz);
-  float NdotV = saturate(dot(N, V));
-  float metallic = s.metallic;
-  float3 F0 = lerp(float3(s.specularF0), basecolor, metallic);
-  float roughness = max(s.roughness, 0.04);
+  const BsdfSetup bsdf = setupBsdf(s, V, brdfLut);
+  const float roughness = max(s.roughness, bsdfMinRoughness);
 
   HorizonResult h = resolveHorizon(pixel, worldPos.xyz, N);
   // Bend the shading normal as the scan bent the geometric normal.
@@ -484,18 +428,28 @@ float4 shade(FragmentInput input, int2 pixel, float4 worldPos, float3 background
   // Fill light: the scene's ambient color, unaffected by the surface material.
   finalColor += frame.ambientCount.rgb * basecolor * occlusion;
   // Dome world probe and screen-space indirect light.
-  float3 F = F0 + (max(float3(1.0 - roughness), F0) - F0) * pow(1.0 - NdotV, 5.0);
-  float3 diffuseAlbedo = (1.0 - F) * (1.0 - metallic) * basecolor;
   float3 worldRadiance = frame.dome.scaleMips.rgb * domeIrradianceAt(bentNormal) / domePi;
-  finalColor += diffuseAlbedo * (worldRadiance * occlusion + h.indirect);
+  float3 specularRadiance = float3(0.0), coatRadiance = float3(0.0),
+         transmittedRadiance = float3(0.0);
   if (frame.dome.scaleMips.w > 0.0) {
-    float3 R = reflect(-V, N);
-    float lod = roughness * (frame.dome.scaleMips.w - 1.0);
-    float3 prefiltered = worldProbe.SampleLevel(toDome(R), lod).rgb * frame.dome.scaleMips.rgb;
-    float2 brdf = environmentBrdf(NdotV, roughness);
-    finalColor += prefiltered * (F0 * brdf.x + brdf.y) *
-                  specularOcclusion(NdotV, h.visibility, roughness);
+    // The probe's mips are prefiltered for GGX roughness.
+    const float lodScale = frame.dome.scaleMips.w - 1.0;
+    const float3 scale = frame.dome.scaleMips.rgb;
+    specularRadiance =
+        worldProbe.SampleLevel(toDome(reflect(-V, N)), roughness * lodScale).rgb * scale;
+    if (s.coatWeight > 0.0) {
+      const float coatRoughness = max(s.coatRoughness, bsdfMinRoughness);
+      coatRadiance = worldProbe.SampleLevel(toDome(reflect(-V, s.coatNormal)),
+                                            coatRoughness * lodScale).rgb * scale;
+    }
+    // Thin-walled: the world behind the surface, blurred by its roughness.
+    if (s.transmission > 0.0)
+      transmittedRadiance =
+          worldProbe.SampleLevel(toDome(-V), roughness * lodScale).rgb * scale;
   }
+  finalColor += evaluateAmbient(bsdf, specularRadiance, coatRadiance, transmittedRadiance,
+                                worldRadiance * occlusion + h.indirect,
+                                specularOcclusion(bsdf.NdotV, h.visibility, roughness));
   return float4(finalColor, 1.0);
 }
 

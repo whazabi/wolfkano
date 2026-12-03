@@ -6,9 +6,9 @@ void LightingPass::initPipeline(whzcore::Context& context, const std::string& di
   constexpr auto fragment = VK_SHADER_STAGE_FRAGMENT_BIT;
   // G-buffer, horizon scan, shadow maps and emission; frame data; dome
   // background, indirect diffuse, direct radiance and world probe; shadow
-  // map depths for the PCSS blocker search.
+  // map depths for the PCSS blocker search; the BRDF lookup table (BrdfLut).
   std::vector<VkDescriptorSetLayoutBinding> bindings;
-  for (uint32_t i = 0; i < 14; ++i)
+  for (uint32_t i = 0; i < 15; ++i)
     bindings.push_back({i,
                         i == 8 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
                                : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
