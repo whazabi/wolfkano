@@ -142,9 +142,10 @@ int main(int argc, char** argv) {
     <open_pbr_surface name="S" type="surfaceshader">
       <input name="base_color" type="color3" nodename="I" />
       <input name="specular_weight" type="float" value="0" /></open_pbr_surface>)"));
-  add("broken", MaterialDocument(R"(<oren_nayar_diffuse_bsdf name="D" type="BSDF" />
+  // measured_edf has no genwolfi implementation.
+  add("broken", MaterialDocument(R"(<measured_edf name="E" type="EDF" />
     <surface name="S" type="surfaceshader">
-      <input name="bsdf" type="BSDF" nodename="D" /></surface>)"));
+      <input name="edf" type="EDF" nodename="E" /></surface>)"));
 
   RenderLight light;
   light.type = RenderLight::Spot;

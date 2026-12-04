@@ -5,6 +5,7 @@
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/tf/diagnostic.h>
 #include <pxr/usd/sdf/assetPath.h>
+#include <pxr/usd/sdf/schema.h>
 #include <pxr/imaging/hd/dataSourceMaterialNetworkInterface.h>
 #include <pxr/imaging/hd/materialSchema.h>
 #include <pxr/imaging/hd/tokens.h>
@@ -15,6 +16,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <vector>
 
 #include "engine/material/MaterialLibrary.h"
 #include "engine/material/MaterialSource.h"
@@ -270,6 +272,172 @@ std::string FileName(const SdfPath& path) {
     if (c == '/' || c == ':' || c == '.') c = '_';
   return name;
 }
+
+// A USD value type in MaterialX terms: hdMtlx's table, tokens as it spells
+// them.
+std::string MtlxType(const TfToken& usdType) {
+  static const std::map<TfToken, std::string> types{
+      {TfToken("bool"), "boolean"},          {TfToken("int"), "integer"},
+      {TfToken("intarray"), "integerarray"}, {TfToken("float"), "float"},
+      {TfToken("floatarray"), "floatarray"}, {TfToken("color3f"), "color3"},
+      {TfToken("color3fArray"), "color3array"}, {TfToken("color4f"), "color4"},
+      {TfToken("color4fArray"), "color4array"}, {TfToken("float2"), "vector2"},
+      {TfToken("float2Array"), "vector2array"}, {TfToken("float3"), "vector3"},
+      {TfToken("float3Array"), "vector3array"}, {TfToken("float4"), "vector4"},
+      {TfToken("float4Array"), "vector4array"}, {TfToken("matrix3d"), "matrix33"},
+      {TfToken("matrix4d"), "matrix44"},     {TfToken("asset"), "filename"},
+      {TfToken("string"), "string"},         {TfToken("stringArray"), "stringarray"}};
+  const auto it = types.find(usdType);
+  return it == types.end() ? std::string() : it->second;
+}
+
+// The MaterialX document of the surface node and the nodes upstream of it,
+// with what HdMtlxCreateMtlxDocumentFromHdMaterialNetworkInterface writes,
+// built in time linear in the network's size. hdMtlx walks every path from
+// the terminal, without a visited set, so a node shared by k paths is added
+// k times; and for each visit it asks a definition for its implementation in
+// a document it has just changed, which makes MaterialX rebuild its cache
+// over the whole imported library (about 1 ms). Blender exports networks of
+// hundreds of shared nodes: Ellie's 49 materials, 8,107 nodes, cost hdMtlx
+// 3.0 million visits, about an hour. Here each node is added once, to a
+// document that references the definitions as its data library, so lookups
+// never rebuild their cache. All nodes sit at the top level; the generator
+// flattens node graphs anyway (NormalizeMaterial).
+mx::DocumentPtr BuildDocument(HdMaterialNetworkInterface& network, const TfToken& surface,
+                              const mx::DocumentPtr& definitions) {
+  mx::DocumentPtr document = mx::createDocument();
+  document->setDataLibrary(definitions);
+  // hdMtlx's default: documents that do not say are MaterialX 1.38.
+  const VtValue version = network.GetMaterialConfigValue(TfToken("mtlx:version"));
+  document->setVersionString(version.IsHolding<std::string>()
+                                 ? version.UncheckedGet<std::string>()
+                                 : std::string("1.38"));
+
+  // A node type's definition: the library's (under its current name), else
+  // hdMtlx's (1.38 swizzles, definitions an asset registers with Sdr). The
+  // latter's document is imported, once, so the node resolves to it.
+  std::set<const mx::Document*> imported;
+  auto nodeDef = [&](const TfToken& type) -> mx::NodeDefPtr {
+    if (mx::NodeDefPtr def = definitions->getNodeDef(HdMtlxGetNodeDefName(type.GetString())))
+      return def;
+    mx::NodeDefPtr def = HdMtlxGetNodeDef(type);
+    if (def && def->getDocument() && imported.insert(def->getDocument().get()).second)
+      document->importLibrary(def->getDocument());
+    return def;
+  };
+  auto category = [](const mx::NodeDefPtr& def) {
+    return def->hasNamespace() ? def->getNamespace() + ":" + def->getNodeString()
+                               : def->getNodeString();
+  };
+  auto addParameters = [&](const TfToken& node, const mx::NodeDefPtr& def,
+                           const mx::NodePtr& element) {
+    for (const TfToken& name : network.GetAuthoredNodeParameterNames(node)) {
+      // colorSpace:<input> and typeName:<input> describe another parameter.
+      if (SdfPath::StripPrefixNamespace(name.GetString(), SdfFieldKeys->ColorSpace).second ||
+          SdfPath::StripPrefixNamespace(name.GetString(), "typeName").second)
+        continue;
+      const auto data = network.GetNodeParameterData(node, name);
+      std::string type = MtlxType(data.typeName);
+      if (data.typeName.IsEmpty())
+        if (const mx::InputPtr input = def ? def->getActiveInput(name.GetString()) : nullptr)
+          type = input->getType();
+      const mx::InputPtr input =
+          element->setInputValue(name.GetString(), HdMtlxConvertToString(data.value), type);
+      if (!data.colorSpace.IsEmpty()) input->setColorSpace(data.colorSpace.GetString());
+    }
+  };
+
+  // The nodes upstream of the surface, each once.
+  std::vector<TfToken> order;
+  std::set<TfToken> seen{surface};
+  std::vector<TfToken> stack{surface};
+  while (!stack.empty()) {
+    const TfToken node = stack.back();
+    stack.pop_back();
+    for (const TfToken& name : network.GetNodeInputConnectionNames(node))
+      for (const auto& connection : network.GetNodeInputConnection(node, name)) {
+        const TfToken& upstream = connection.upstreamNodeName;
+        if (network.GetNodeType(upstream).IsEmpty()) {
+          TF_WARN("Could not find the connected Node '%s'", upstream.GetText());
+          continue;
+        }
+        if (seen.insert(upstream).second) {
+          order.push_back(upstream);
+          stack.push_back(upstream);
+        }
+      }
+  }
+
+  struct Added {
+    mx::NodePtr element;
+    mx::NodeDefPtr def;
+  };
+  std::map<TfToken, Added> nodes;
+  for (const TfToken& node : order) {
+    const TfToken type = network.GetNodeType(node);
+    mx::NodeDefPtr def = nodeDef(type);
+    std::string defName = def ? def->getName() : std::string();
+    if (!def) {
+      // hdMtlx's stand-in, which keeps the rest of the network.
+      TF_WARN("NodeDef not found for Node '%s'", type.GetText());
+      def = definitions->getNodeDef("ND_surface");
+      defName = type.GetString();
+      if (!def) continue;
+    }
+    const mx::NodePtr element = document->addNode(
+        category(def), HdMtlxCreateNameFromPath(SdfPath(node.GetString())), def->getType());
+    if (element->getNodeDef()) element->setNodeDefString(defName);
+    addParameters(node, def, element);
+    nodes.emplace(node, Added{element, def});
+  }
+
+  // Connects element's inputs to the nodes upstream; for a multiple-output
+  // node, to the output the connection names. Of several connections to one
+  // input the last wins, as in hdMtlx.
+  auto connect = [&](const TfToken& node, const mx::NodePtr& element) {
+    for (const TfToken& name : network.GetNodeInputConnectionNames(node))
+      for (const auto& connection : network.GetNodeInputConnection(node, name)) {
+        const auto it = nodes.find(connection.upstreamNodeName);
+        if (it == nodes.end()) continue;
+        const auto& [upstream, upstreamDef] = it->second;
+        mx::InputPtr input = element->getInput(name.GetString());
+        if (upstream->isMultiOutputType()) {
+          const mx::OutputPtr output =
+              upstreamDef->getOutput(connection.upstreamOutputName.GetString());
+          if (!output) continue;
+          if (!input) input = element->addInput(name.GetString(), output->getType());
+          input->setConnectedNode(upstream);
+          input->setOutputString(output->getName());
+        } else {
+          if (!input) input = element->addInput(name.GetString(), upstream->getType());
+          input->setConnectedNode(upstream);
+        }
+      }
+  };
+  for (const auto& [node, added] : nodes) connect(node, added.element);
+
+  const TfToken surfaceType = network.GetNodeType(surface);
+  const mx::NodeDefPtr surfaceDef = nodeDef(surfaceType);
+  if (!surfaceDef)
+    TF_WARN("Unsupported terminal node type '%s' cannot find the associated NodeDef.",
+            surfaceType.GetText());
+  const std::string shaderType =
+      surfaceDef ? surfaceDef->getType() : mx::SURFACE_SHADER_TYPE_STRING;
+  const mx::NodePtr shader =
+      document->addNode(surfaceDef ? category(surfaceDef) : std::string(),
+                        document->createValidChildName(HdMtlxGetMxTerminalName(shaderType)),
+                        shaderType);
+  document->addMaterialNode(
+      document->createValidChildName(network.GetMaterialPrimPath().GetName()), shader);
+  connect(surface, shader);
+  addParameters(surface, surfaceDef, shader);
+  try {
+    document->upgradeVersion();
+  } catch (const mx::Exception&) {
+    // hdMtlx goes on with the document as authored.
+  }
+  return document;
+}
 }  // namespace
 
 HdWolfiMaterialData HdWolfiConvertMaterial(const SdfPath& materialPath,
@@ -297,14 +465,10 @@ HdWolfiMaterialData HdWolfiConvertMaterial(const SdfPath& materialPath,
   StandIn(type, SurfaceInputs(interface, surface, def), data);
   if (!library) return data;
   try {
-    HdMtlxTexturePrimvarData textures;
-    auto document = HdMtlxCreateMtlxDocumentFromHdMaterialNetworkInterface(
-        &interface, surface, interface.GetNodeInputConnectionNames(surface),
-        library->Definitions(), &textures);
-    if (!document) throw std::runtime_error("hdMtlx returned no document");
+    auto document = BuildDocument(interface, surface, library->Definitions());
     if (document->getMaterialNodes().empty())
       throw std::runtime_error("the document has no material node");
-    // hdMtlx names nodes after their Hydra paths.
+    // Nodes are named after their Hydra paths (HdMtlxCreateNameFromPath).
     std::set<std::string> srgbNames;
     for (const TfToken& node : srgbTextures)
       srgbNames.insert(HdMtlxCreateNameFromPath(SdfPath(node.GetString())));

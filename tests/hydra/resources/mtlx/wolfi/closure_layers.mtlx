@@ -1,0 +1,133 @@
+<?xml version="1.0"?>
+<materialx version="1.39" colorspace="lin_rec709">
+  <!--
+    A closure graph ending in a surface node: every BSDF, EDF and VDF node
+    genwolfi implements, layered, mixed, added and multiplied. The surface's
+    edf input of the second material is left unconnected.
+  -->
+  <oren_nayar_diffuse_bsdf name="diffuse" type="BSDF">
+    <input name="color" type="color3" value="0.8, 0.2, 0.1" />
+  </oren_nayar_diffuse_bsdf>
+  <burley_diffuse_bsdf name="burley" type="BSDF" />
+  <translucent_bsdf name="translucent" type="BSDF" />
+  <subsurface_bsdf name="subsurface" type="BSDF" />
+  <roughness_anisotropy name="alpha" type="vector2">
+    <input name="roughness" type="float" value="0.3" />
+  </roughness_anisotropy>
+  <dielectric_bsdf name="glaze" type="BSDF">
+    <input name="ior" type="float" value="1.5" />
+    <input name="roughness" type="vector2" nodename="alpha" />
+  </dielectric_bsdf>
+  <dielectric_bsdf name="glass" type="BSDF">
+    <input name="scatter_mode" type="string" value="RT" />
+  </dielectric_bsdf>
+  <artistic_ior name="gold_ior" type="multioutput">
+    <input name="reflectivity" type="color3" value="0.94, 0.78, 0.37" />
+  </artistic_ior>
+  <conductor_bsdf name="gold" type="BSDF">
+    <input name="ior" type="color3" nodename="gold_ior" output="ior" />
+    <input name="extinction" type="color3" nodename="gold_ior" output="extinction" />
+  </conductor_bsdf>
+  <generalized_schlick_bsdf name="schlick" type="BSDF" />
+  <sheen_bsdf name="sheen" type="BSDF">
+    <input name="weight" type="float" value="0.5" />
+  </sheen_bsdf>
+  <chiang_hair_bsdf name="hair" type="BSDF" />
+  <anisotropic_vdf name="volume" type="VDF" />
+  <absorption_vdf name="absorption" type="VDF" />
+  <mix name="volumes" type="VDF">
+    <input name="fg" type="VDF" nodename="volume" />
+    <input name="bg" type="VDF" nodename="absorption" />
+  </mix>
+  <layer name="glass_volume" type="BSDF">
+    <input name="top" type="BSDF" nodename="glass" />
+    <input name="base" type="VDF" nodename="volumes" />
+  </layer>
+
+  <add name="diffuses" type="BSDF">
+    <input name="in1" type="BSDF" nodename="burley" />
+    <input name="in2" type="BSDF" nodename="translucent" />
+  </add>
+  <multiply name="half_diffuses" type="BSDF">
+    <input name="in1" type="BSDF" nodename="diffuses" />
+    <input name="in2" type="float" value="0.5" />
+  </multiply>
+  <multiply name="tinted_subsurface" type="BSDF">
+    <input name="in1" type="BSDF" nodename="subsurface" />
+    <input name="in2" type="color3" value="1, 0.5, 0.5" />
+  </multiply>
+  <mix name="bases" type="BSDF">
+    <input name="fg" type="BSDF" nodename="diffuse" />
+    <input name="bg" type="BSDF" nodename="gold" />
+    <input name="mix" type="float" value="0.7" />
+  </mix>
+  <layer name="glazed" type="BSDF">
+    <input name="top" type="BSDF" nodename="glaze" />
+    <input name="base" type="BSDF" nodename="bases" />
+  </layer>
+  <layer name="sheened" type="BSDF">
+    <input name="top" type="BSDF" nodename="sheen" />
+    <input name="base" type="BSDF" nodename="glazed" />
+  </layer>
+  <add name="others" type="BSDF">
+    <input name="in1" type="BSDF" nodename="half_diffuses" />
+    <input name="in2" type="BSDF" nodename="tinted_subsurface" />
+  </add>
+  <add name="others2" type="BSDF">
+    <input name="in1" type="BSDF" nodename="schlick" />
+    <input name="in2" type="BSDF" nodename="hair" />
+  </add>
+  <mix name="others3" type="BSDF">
+    <input name="fg" type="BSDF" nodename="others" />
+    <input name="bg" type="BSDF" nodename="others2" />
+  </mix>
+  <mix name="others4" type="BSDF">
+    <input name="fg" type="BSDF" nodename="others3" />
+    <input name="bg" type="BSDF" nodename="glass_volume" />
+  </mix>
+  <mix name="all" type="BSDF">
+    <input name="fg" type="BSDF" nodename="sheened" />
+    <input name="bg" type="BSDF" nodename="others4" />
+    <input name="mix" type="float" value="0.9" />
+  </mix>
+
+  <uniform_edf name="glow" type="EDF">
+    <input name="color" type="color3" value="0.1, 0.1, 0" />
+  </uniform_edf>
+  <conical_edf name="cone" type="EDF" />
+  <generalized_schlick_edf name="rim" type="EDF">
+    <input name="base" type="EDF" nodename="cone" />
+  </generalized_schlick_edf>
+  <add name="glows" type="EDF">
+    <input name="in1" type="EDF" nodename="glow" />
+    <input name="in2" type="EDF" nodename="rim" />
+  </add>
+  <multiply name="dim" type="EDF">
+    <input name="in1" type="EDF" nodename="glows" />
+    <input name="in2" type="float" value="0.5" />
+  </multiply>
+  <multiply name="tint" type="EDF">
+    <input name="in1" type="EDF" nodename="dim" />
+    <input name="in2" type="color3" value="1, 0.5, 0" />
+  </multiply>
+  <mix name="emission" type="EDF">
+    <input name="fg" type="EDF" nodename="tint" />
+    <input name="bg" type="EDF" nodename="glow" />
+  </mix>
+
+  <surface name="layered" type="surfaceshader">
+    <input name="bsdf" type="BSDF" nodename="all" />
+    <input name="edf" type="EDF" nodename="emission" />
+  </surface>
+  <surfacematerial name="Layered" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodename="layered" />
+  </surfacematerial>
+
+  <surface name="plain" type="surfaceshader">
+    <input name="bsdf" type="BSDF" nodename="glazed" />
+    <input name="opacity" type="float" value="0.5" />
+  </surface>
+  <surfacematerial name="Plain" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodename="plain" />
+  </surfacematerial>
+</materialx>
