@@ -26,6 +26,7 @@
 #include "engine/MeshData.h"
 #include "engine/Renderer.h"
 #include "engine/SSAOPass.h"
+#include "engine/ShadowNearestPass.h"
 #include "engine/SamplerTable.h"
 #include "engine/SurfaceVertex.h"
 
@@ -605,6 +606,21 @@ int main(int argc, char**) {
   lighting->updateBufferDescriptor(lightSet, 8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, *uniform);
   lighting->updateImageDescriptor(lightSet, 13, sampled, *shadow, nearest->vkSampler(),
                                   VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+  // The nearest-occluder pyramid of the bound shadow map, for PCSS.
+  whzengine::ShadowNearestPass shadowNearestPass;
+  shadowNearestPass.init(ctx, shaders);
+  std::vector<std::shared_ptr<whzengine::ShadowNearestPass::Pyramid>> shadowPyramids;
+  auto bindShadowPyramid = [&](const std::shared_ptr<whzcore::Texture>& shadowMap) {
+    auto pyramid = shadowNearestPass.create(shadowMap);
+    submit([&](VkCommandBuffer cmd) { shadowNearestPass.record(cmd, *pyramid, true); });
+    const VkDescriptorImageInfo info{shadowNearestPass.sampler().vkSampler(),
+                                     pyramid->sampledView, VK_IMAGE_LAYOUT_GENERAL};
+    const auto write =
+        whzcore::Pipeline::imageDescriptorWrite(lightSet, 15, sampled, std::span(&info, 1));
+    lighting->updateDescriptorSets(std::span(&write, 1));
+    shadowPyramids.push_back(std::move(pyramid));
+  };
+  bindShadowPyramid(shadow);
   // The BSDF's lookup table, and its texels for the CPU references.
   whzengine::BrdfLut brdfLut;
   brdfLut.init(*ctx, shaders);
@@ -1073,6 +1089,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   auto slopedSurface = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &packedSurface, 16);
   lighting->updateImageDescriptor(lightSet, 0, sampled, *slopedNormals, nearest->vkSampler());
   lighting->updateImageDescriptor(lightSet, 1, sampled, *slopedSurface, nearest->vkSampler());
+  // The blocking step is half a texel deep: shallower steps, about a tenth
+  // of a texel, are within the bend cone (lighting.slang), which takes them
+  // as the curved receiver's own surface.
   for (bool blocked : {false, true}) {
     for (int y = 0; y < 4; ++y) {
       for (int x = 0; x < 4; ++x) {
@@ -1080,7 +1099,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         const float worldY = .75f - y * .5f;
         shadowDepth[y * 4 + x] = .5f + .25f * (worldX - position.x) -
                                   .125f * (worldY - position.y) +
-                                  (blocked && x < 2 ? .05f : 0.f);
+                                  (blocked && x < 2 ? .25f : 0.f);
       }
     }
     auto slopedShadow = image(VK_FORMAT_D32_SFLOAT, 4, 4, shadowDepth.data(), sizeof(shadowDepth), true);
@@ -1088,6 +1107,7 @@ void main(uint3 id : SV_DispatchThreadID) {
                                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
     lighting->updateImageDescriptor(lightSet, 13, sampled, *slopedShadow, nearest->vkSampler(),
                                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    bindShadowPyramid(slopedShadow);
     light.shadow = glm::vec4(0);
     auto result = drawLighting();
     expect(static_cast<const glm::vec4*>(result->map())[pixel], cpuLight(blocked ? .75f : 1.f),
@@ -1132,6 +1152,7 @@ void main(uint3 id : SV_DispatchThreadID) {
                                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
     lighting->updateImageDescriptor(lightSet, 13, sampled, *planeShadow, nearest->vkSampler(),
                                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    bindShadowPyramid(planeShadow);
     light.shadow = {.5f, 0, 1, whzengine::detail::FrameData::ShadowPCSSOrthographic};
     auto result = drawLighting();
     light.shadow = glm::vec4(0);
@@ -1164,7 +1185,44 @@ void main(uint3 id : SV_DispatchThreadID) {
       throw std::runtime_error("PCSS penumbra strength is wrong");
     }
   }
-  std::cout << "PASS: PCF and PCSS sloped receivers, PCSS contact shadow and outer penumbra\n";
+  // Shadow acne: a light-facing receiver on a crease where the surface bends
+  // 3 degrees toward the light, as between the triangles of a tessellated
+  // curved surface. Its own neighbors within the filter must not shadow it.
+  {
+    const glm::vec4 facingNormal = normalsTexel(normal, faceNormal),
+                    facingSurface = materialTexel(.24f, .35f);
+    auto facingNormals = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &facingNormal, 16);
+    auto facingSurfaces = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &facingSurface, 16);
+    lighting->updateImageDescriptor(lightSet, 0, sampled, *facingNormals, nearest->vkSampler());
+    lighting->updateImageDescriptor(lightSet, 1, sampled, *facingSurfaces, nearest->vkSampler());
+    constexpr int size = 1024;
+    std::vector<float> creaseDepth(size_t(size) * size);
+    for (int y = 0; y < size; ++y)
+      for (int x = 0; x < size; ++x) {
+        const float worldX = -1.f + (x + .5f) * 2.f / size;
+        creaseDepth[size_t(y) * size + x] =
+            .5f + std::tan(glm::radians(3.f)) * std::max(worldX - position.x, 0.f);
+      }
+    auto crease = image(VK_FORMAT_D32_SFLOAT, size, size, creaseDepth.data(),
+                        creaseDepth.size() * sizeof(float), true);
+    lighting->updateImageDescriptor(lightSet, 6, sampled, *crease, comparison->vkSampler(),
+                                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    lighting->updateImageDescriptor(lightSet, 13, sampled, *crease, nearest->vkSampler(),
+                                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    bindShadowPyramid(crease);
+    for (const float mode : {float(whzengine::detail::FrameData::ShadowPCF),
+                             float(whzengine::detail::FrameData::ShadowPCSSOrthographic)}) {
+      light.shadow = {.5f, 0, 1, mode};
+      auto result = drawLighting();
+      expect(static_cast<const glm::vec4*>(result->map())[pixel], cpuLight(1.f),
+             mode == 0 ? "PCF crease acne" : "PCSS crease acne", halfTolerance(cpuLight(1.f)));
+    }
+    light.shadow = glm::vec4(0);
+    lighting->updateImageDescriptor(lightSet, 0, sampled, *slopedNormals, nearest->vkSampler());
+    lighting->updateImageDescriptor(lightSet, 1, sampled, *slopedSurface, nearest->vkSampler());
+  }
+  std::cout << "PASS: PCF and PCSS sloped receivers, PCSS contact shadow and outer penumbra, "
+               "crease acne\n";
   // SSAO. An unobstructed plane and zero-position background must have
   // full visibility, the surface normal as bent normal and no indirect light.
   // Camera depth of world positions (w = 0: background, the clear depth 0).

@@ -33,6 +33,9 @@ layout(set = 0, binding = 12) SamplerCube worldProbe;
 layout(set = 0, binding = 13) Sampler2DArray<float> shadowDepth;
 // Directional albedos of the BSDF lobes (brdf_lut.slang), linear and clamped.
 layout(set = 0, binding = 14) Sampler2D brdfLut;
+// Nearest-occluder pyramid of the shadow maps (shadow_nearest.slang): level 0
+// is half their width, each texel the largest reversed depth it covers.
+layout(set = 0, binding = 15) Sampler2DArray<float> shadowNearest;
 
 struct FragmentInput {
   float2 texCoord : TEXCOORD0;
@@ -65,20 +68,47 @@ float4 surfacePosition(int2 pixel) {
   return float4(worldPositionFromDepth((float2(pixel) + 0.5) / size, depth), 1.0);
 }
 
-float2 receiverDepthGradient(float4x4 shadowVp, float3 ndc, float3 geometricNormal) {
+// Curved surfaces are tessellated into triangles whose neighbors bend out of
+// the receiver's triangle plane. Within a filter footprint the bend reaches
+// above the plane, and the surface shadows itself in lines along its
+// triangle edges. The receiver plane is therefore raised along its normal by
+// a cone: shadowBendTolerance times the distance along the surface from the
+// receiver, starting shadowBendTexels texels wide. A blocker shading a
+// receiver at distance r stands about r times (light distance / light radius)
+// above it, far steeper than the cone, so it hides only the surface itself.
+static const float shadowBendTolerance = 0.1;
+static const float shadowBendTexels = 0.5;
+
+// The receiver's triangle plane as seen in a shadow map layer.
+struct ReceiverPlane {
+  float2 gradient;  // Depth per unit of shadow UV
+  float tolerance;  // Depth of the bend cone per unit of shadow UV
+};
+
+ReceiverPlane receiverPlane(float4x4 shadowVp, float4 clip, float3 geometricNormal) {
+  ReceiverPlane plane = {float2(0.0), 0.0};
+  float3 ndc = clip.xyz / clip.w;
   float3 axis = abs(geometricNormal.z) < 0.9 ? float3(0, 0, 1) : float3(0, 1, 0);
   float3 tangent = normalize(cross(axis, geometricNormal));
   float3 bitangent = cross(geometricNormal, tangent);
+  // Derivatives of the NDC position per world unit along each direction.
   float4 t = mul(shadowVp, float4(tangent, 0.0));
   float4 b = mul(shadowVp, float4(bitangent, 0.0));
-  // These quotient derivatives share a factor of 1/w, which cancels when
-  // solving for the change in receiver depth per unit of shadow UV.
-  float3 dt = t.xyz - ndc * t.w;
-  float3 db = b.xyz - ndc * b.w;
+  float4 n = mul(shadowVp, float4(geometricNormal, 0.0));
+  float3 dt = (t.xyz - ndc * t.w) / clip.w;
+  float3 db = (b.xyz - ndc * b.w) / clip.w;
+  float3 dn = (n.xyz - ndc * n.w) / clip.w;
   float determinant = dt.x * db.y - dt.y * db.x;
-  if (abs(determinant) <= 1e-5 * length(dt.xy) * length(db.xy)) return float2(0.0);
-  return float2(2.0, -2.0) *
-         float2(dt.z * db.y - dt.y * db.z, dt.x * db.z - dt.z * db.x) / determinant;
+  float scale = length(dt.xy) * length(db.xy);
+  if (abs(determinant) > 1e-5 * scale)
+    plane.gradient = float2(2.0, -2.0) *
+                     float2(dt.z * db.y - dt.y * db.z, dt.x * db.z - dt.z * db.x) / determinant;
+  // World distance along the surface per unit of shadow UV, in its most
+  // stretched direction (UV is half of NDC), capped near edge-on receivers.
+  float surfacePerUv = 2.0 * sqrt(dot(dt.xy, dt.xy) + dot(db.xy, db.xy)) /
+                       max(abs(determinant), 0.1 * scale);
+  plane.tolerance = shadowBendTolerance * abs(dn.z) * surfacePerUv;
+  return plane;
 }
 
 float4 pcfWeights(float coordinate, float firstTexel) {
@@ -93,6 +123,7 @@ struct ShadowLookup {
   float2 uv;
   float depth;      // Reversed depth, 1 at the near plane
   float2 gradient;  // Receiver plane depth per unit of shadow UV
+  float tolerance;  // Bend cone depth per unit of shadow UV (receiverPlane)
   float2 texSize;
   int layer;
 };
@@ -108,15 +139,18 @@ bool shadowLookup(float4x4 shadowVp, int layer, float4 worldPos, float3 geometri
   s.depth = ndc.z;
   float layers;
   shadowMap.GetDimensions(s.texSize.x, s.texSize.y, layers);
-  s.gradient = receiverDepthGradient(shadowVp, ndc, geometricNormal);
+  const ReceiverPlane plane = receiverPlane(shadowVp, clip, geometricNormal);
+  s.gradient = plane.gradient;
+  s.tolerance = plane.tolerance;
   s.layer = layer;
   return true;
 }
 
-// Evaluate the receiver plane at the exact depth texel being compared.
-// The remaining bias covers depth rounding rather than surface slope.
+// Evaluate the receiver plane at the exact depth texel being compared,
+// raised by the bend cone. The remaining bias covers depth rounding.
 float receiverDepthAt(ShadowLookup s, float2 uv) {
-  return saturate(s.depth + dot(s.gradient, uv - s.uv)) + 2.4e-7;
+  float cone = s.tolerance * (length(uv - s.uv) + shadowBendTexels / s.texSize.x);
+  return saturate(s.depth + dot(s.gradient, uv - s.uv) + cone) + 2.4e-7;
 }
 
 // Fixed-size percentage-closer filter: a 4x4 tent over about 1.5 texels.
@@ -179,6 +213,53 @@ float2 spiralTap(int index, int count, float2 rotation) {
                          direction.x * rotation.y + direction.y * rotation.x);
 }
 
+// Blocker search taps: the first at the receiver itself, the rest on a golden
+// angle spiral whose radius grows quadratically. Where narrowSearch cannot
+// shrink the search disc, it can be hundreds of texels wide, and uniform taps
+// over it step tens of texels apart and miss thin occluders such as posts and
+// bollards, even directly over the receiver. A blocker's reach shrinks with
+// its distance from the light, so the near ones that need distant taps are
+// seen over a wide area; dense taps near the receiver find the thin, close ones.
+float2 searchTap(int index, int count, float2 rotation) {
+  float t = float(index) / float(count - 1);
+  float angle = float(index) * 2.39996323;
+  float2 direction = float2(cos(angle), sin(angle));
+  return t * t * float2(direction.x * rotation.x - direction.y * rotation.y,
+                        direction.x * rotation.y + direction.y * rotation.x);
+}
+
+// Shrink the blocker search radius with the nearest-occluder pyramid. At the
+// level whose texels span the search diameter, the 2x2 texels around the
+// receiver cover the whole search disc, so nothing in it is nearer the light
+// than their maximum. An occluder farther from the light shades a smaller
+// area around itself, so none beyond the penumbra radius of that nearest one
+// can shade the receiver, and every step is conservative. The smaller disc
+// selects a finer level for the next step, down to the receiver's own surface.
+float narrowSearch(ShadowLookup s, float4 shadow, float receiver, float radius,
+                   float minRadius) {
+  uint width, height, layers, levels;
+  shadowNearest.GetDimensions(0, width, height, layers, levels);
+  for (int step = 0; step < 3 && radius > minRadius; ++step) {
+    // Level texels span 2^(level + 1) shadow map texels.
+    int level = int(clamp(ceil(log2(radius * s.texSize.x)), 0.0, float(levels - 1)));
+    shadowNearest.GetDimensions(uint(level), width, height, layers, levels);
+    int2 last = int2(uint2(width, height)) - 1;
+    int2 corner = int2(round(s.uv * float2(uint2(width, height))));
+    float nearest = 0.0;
+    for (int k = 0; k < 4; ++k) {
+      int2 texel = clamp(corner - 1 + int2(k & 1, k >> 1), 0, last);
+      nearest = max(nearest, shadowNearest.Load(int4(texel, s.layer, level)));
+    }
+    float bound = clamp(penumbraRadius(shadow, receiver, shadowDistance(shadow, nearest)),
+                        minRadius, radius);
+    // A finer level rarely helps much once the disc stops shrinking quickly.
+    bool settled = bound > 0.5 * radius;
+    radius = bound;
+    if (settled) break;
+  }
+  return radius;
+}
+
 // Percentage-closer soft shadows (Fernando 2005): find the average depth of
 // the blockers between the receiver and the light, estimate the penumbra
 // from it and the light's size, then filter over that radius.
@@ -196,6 +277,7 @@ float PCSS(ShadowLookup s, float4 shadow, float2 pixel) {
   float receiver = shadowDistance(shadow, s.depth);
   // Blockers nearest the light cast the widest penumbra; search that far.
   float searchRadius = clamp(penumbraRadius(shadow, receiver, shadow.y), minRadius, maxRadius);
+  searchRadius = narrowSearch(s, shadow, receiver, searchRadius, minRadius);
 
   float blockerSum = 0.0, blockerCount = 0.0;
   // The occluder nearest the receiver in UV, for when no blocker is within reach.
@@ -203,7 +285,7 @@ float PCSS(ShadowLookup s, float4 shadow, float2 pixel) {
   for (int i = 0; i < pcssBlockerTaps; ++i) {
     int2 first;
     float2 weight;
-    bilinearTexels(s.uv + searchRadius * spiralTap(i, pcssBlockerTaps, rotation), s.texSize,
+    bilinearTexels(s.uv + searchRadius * searchTap(i, pcssBlockerTaps, rotation), s.texSize,
                    first, weight);
     for (int k = 0; k < 4; ++k) {
       int2 texel = clamp(first + int2(k & 1, k >> 1), 0, lastTexel);

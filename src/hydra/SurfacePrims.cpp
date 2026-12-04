@@ -150,7 +150,14 @@ void HdWolfiLight::_Sync(const HdsiPrimManagingSceneIndexObserver* o) {
   data.intensity =
       P(node, "intensity", _type == HdPrimTypeTokens->distantLight ? 50000.f : 1.f);
   data.exposure = P(node, "exposure", 0.f);
-  if (!P(node, "normalize", false)) data.intensity *= EmitterSize(_type, node);
+  if (!P(node, "normalize", false)) {
+    data.intensity *= EmitterSize(_type, node);
+  } else if (_type == HdPrimTypeTokens->sphereLight) {
+    // Normalization divides by the full surface area (4 pi r^2), but a sphere
+    // faces any point with only its pi r^2 disc, so it reaches a quarter of
+    // the intensity. Disk, rect and distant lights face it with all of it.
+    data.intensity *= .25f;
+  }
   data.coneAngle = P(node, "shaping:cone:angle", 180.f);
   // Rect and disk lights emit only from their front (-Z) face.
   if (_type == HdPrimTypeTokens->rectLight || _type == HdPrimTypeTokens->diskLight)

@@ -65,10 +65,8 @@ hydra: configure
 # Clean compiled outputs without deleting the cache or installed dependencies.
 # A failed configure can leave a cache/build.ninja without its companion files.
 clean:
-	@if [ -f "$(BUILD_DIR)/CMakeCache.txt" ] && \
-		{ { [ -f "$(BUILD_DIR)/build.ninja" ] && [ -f "$(BUILD_DIR)/CMakeFiles/rules.ninja" ]; } || \
-		  { [ -f "$(BUILD_DIR)/Makefile" ] && [ -f "$(BUILD_DIR)/CMakeFiles/Makefile2" ]; }; }; then \
-		$(CMAKE) --build "$(BUILD_DIR)" --config "$(CONFIG)" --target clean; \
+	@if [ -f "$(BUILD_DIR)/CMakeCache.txt" ]; then \
+		rm -r -f "$(BUILD_DIR)"; \
 	else \
 		echo "Skipping clean: no complete generated build system in $(BUILD_DIR). Run make configure to regenerate it."; \
 	fi

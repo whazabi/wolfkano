@@ -24,6 +24,7 @@
 #include "EnvironmentPass.h"
 #include "FrameData.h"
 #include "SSAOPass.h"
+#include "ShadowNearestPass.h"
 #include "Skinning.h"
 #include "SkinningPass.h"
 #include "LightingPass.h"
@@ -396,6 +397,8 @@ struct TargetSet {
   // Linear HDR scene color; the display pass encodes it into the host output.
   std::shared_ptr<whzcore::Texture> sceneColor;
   std::shared_ptr<whzcore::Texture> cameraDepth, shadow;
+  // Nearest occluders of the shadow maps, for the PCSS blocker search.
+  std::shared_ptr<ShadowNearestPass::Pyramid> shadowNearest;
   std::shared_ptr<EnvironmentPass::Environment> environment;
   std::shared_ptr<BrdfLut> brdfLut;
   VkDescriptorSet lightingSet = VK_NULL_HANDLE, ssaoSet = VK_NULL_HANDLE,
@@ -564,6 +567,7 @@ struct Renderer::Impl {
   // patched batches); Record skins again when it differs from skinnedGeneration.
   uint64_t skinGeneration = 0, skinnedGeneration = ~uint64_t(0);
   TAAPass taa;
+  ShadowNearestPass shadowNearestPass;
   EnvironmentPass environmentPass;
   // Dome images by file, plus the uniform white fallback.
   std::map<std::string, std::shared_ptr<EnvironmentPass::Environment>> environments;
@@ -1414,6 +1418,7 @@ struct Renderer::Impl {
     deferredShadow.initPipeline(*context, info.shaderDirectory, kDepthFormat, textureCapacity,
                                 true);
     shadowPass = deferredShadow.pipeline();
+    shadowNearestPass.init(context, info.shaderDirectory);
     ssao.initPipeline(*context, info.shaderDirectory);
     ssaoPass = ssao.pipeline();
     culling.initPipeline(*context, info.shaderDirectory);
@@ -1751,6 +1756,7 @@ struct Renderer::Impl {
         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
         VkExtent3D{shadowSize, shadowSize, 1}, 1, shadowLayers,
         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false, VK_SAMPLE_COUNT_1_BIT, "Shadow maps", true);
+    t->shadowNearest = shadowNearestPass.create(t->shadow);
     for (size_t i = 0; i < t->gbuffer.size(); ++i)
       t->geometryViews[i] = t->gbuffer[i]->vkImageView();
     t->geometryViews[6] = request.outputs[2].view;
@@ -1785,6 +1791,13 @@ struct Renderer::Impl {
         t->lightingSet, 13, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
         std::span(&shadowDepth, 1));
     lightingPass->updateDescriptorSets(lightingWrites);
+    const VkDescriptorImageInfo shadowNearest{shadowNearestPass.sampler().vkSampler(),
+                                              t->shadowNearest->sampledView,
+                                              VK_IMAGE_LAYOUT_GENERAL};
+    const auto shadowNearestWrite = Pipeline::imageDescriptorWrite(
+        t->lightingSet, 15, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        std::span(&shadowNearest, 1));
+    lightingPass->updateDescriptorSets(std::span(&shadowNearestWrite, 1));
     t->environment = environment;
     t->brdfLut = brdfLut;
     lightingPass->updateImageDescriptor(t->lightingSet, 14,
@@ -2476,6 +2489,11 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   }
   ImageBarrier(*r.context, cmd, *targets->shadow,
                VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+  // Only PCSS reads the nearest-occluder pyramid.
+  bool pcss = false;
+  for (uint32_t i = 0; shadowFaces && i < static_cast<uint32_t>(data.ambientCount.w); ++i)
+    pcss = pcss || static_cast<int>(data.lights[i].shadow.w) != FrameData::ShadowPCF;
+  r.shadowNearestPass.record(cmd, *targets->shadowNearest, pcss);
   stamp(3);
   stamp(4);
   for (auto& g : targets->gbuffer)
