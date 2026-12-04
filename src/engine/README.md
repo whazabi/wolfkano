@@ -161,7 +161,12 @@ tangent-space normal reconstruction, metallic/roughness
 blue/green channels, emissive textures, velocity, spotlight cone/distance
 calculations and 16-tap PCF. SSAO is a horizon scan (below).
 Primitive/instance IDs occupy color attachments seven/eight. Devices must support
-eight fragment color outputs and 32 samplers per stage and set. Selection is drawn as a separate Slang overlay.
+eight fragment color outputs and 32 samplers per stage and set. Selection is a
+screen-space outline: a full-screen pass compares the ID outputs with the
+selected prims and marks their visible pixels in an `S8_UINT` stencil image, and
+a second pass, stencil-tested to the unmarked pixels, colors those within two
+pixels of a mark (`selection.slang`). Devices must support sampled `S8_UINT`
+stencil attachments.
 
 Supply `FrameRequest.view`, `projection`, `camera`, and a stable `cameraId`.
 Previous-view history follows recorded frames rather than frame-slot reuse;
@@ -229,7 +234,7 @@ jittering, and `taaConverged` reports 1. History is two half-float images shared
 slots, so hosts must submit frames in order; it resets on a resize, a
 `cameraId` change or a frame without TAA. Known limits: velocity has camera
 motion only (moving objects rely on clipping), curves and the selection
-overlay take the velocity beneath them, and the depth and ID outputs carry
+outline take the velocity beneath them, and the depth and ID outputs carry
 the jitter.
 Each shadow comparison uses reversed depth and receiver-plane PCF.
 `FrameRequest.shadowFilter` selects the filter: `ShadowFilter::PCF` (default)

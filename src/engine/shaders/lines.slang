@@ -1,9 +1,6 @@
 struct Draw {
     column_major float4x4 vp;
     float4 camera;
-    float selected;
-    int objectId, instanceId;
-    float padding;
 };
 [[vk::push_constant]] ConstantBuffer<Draw> draw;
 struct Input {

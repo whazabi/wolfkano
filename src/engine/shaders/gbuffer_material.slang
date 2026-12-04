@@ -149,7 +149,7 @@ struct PickingOutput {
 
 // The deferred geometry pass writes the six standard G-buffer values plus the
 // visible primitive and instance IDs. Hydra exposes the ID images as render
-// outputs, and the selection pass reads them to highlight selected pixels.
+// outputs, and the selection mark pass reads them to stencil selected pixels.
 [shader("fragment")]
 PickingOutput fragmentWithPicking(FragmentInput input) {
   FragmentOutput surface = shadeGBuffer(input);

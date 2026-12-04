@@ -88,6 +88,9 @@ class Pipeline final {
     bool depthTestEnabled = true;
     bool depthWriteEnabled = true;
     VkCompareOp depthCompareOp = VK_COMPARE_OP_LESS;
+    // Applied to front and back faces when stencilTestEnabled.
+    bool stencilTestEnabled = false;
+    VkStencilOpState stencilOp = {};
 
     VkPipelineVertexInputStateCreateInfo vertexInputInfo = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,

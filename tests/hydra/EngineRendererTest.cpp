@@ -344,17 +344,25 @@ int main(int argc, char** argv) {
   ++scene.meshVersion;
   renderer->Sync(scene, noUnsupportedTextures);
   render(1);
-  color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
-  if (color[0] != 255 || std::abs(int(color[1]) - 140) > 1 ||
-      std::abs(int(color[2]) - 20) > 1)
+  // The selection outline rings the quad (pixels 3..28) outside its edge:
+  // pixel 2 is outlined, pixel 0 lies beyond the 2-pixel radius and the
+  // interior keeps its shading.
+  auto pixel = [&](int x, int y) {
+    return static_cast<const unsigned char*>(pixels->map()) + (y * 32 + x) * 4;
+  };
+  auto outlined = [](const unsigned char* c) {
+    return c[0] == 255 && std::abs(int(c[1]) - 140) <= 1 && std::abs(int(c[2]) - 20) <= 1;
+  };
+  if (!outlined(pixel(2, 16)) || !outlined(pixel(16, 2)) || outlined(pixel(0, 16)) ||
+      std::abs(int(pixel(16, 16)[0]) - 128) > 1 || std::abs(int(pixel(16, 16)[1]) - 128) > 1)
     return Fail(__LINE__);
   scene.meshes.at("0").selected = false;
   ++scene.meshes.at("0").revision;
   ++scene.meshVersion;
   renderer->Sync(scene, noUnsupportedTextures);
   render(1);
-  color = static_cast<const unsigned char*>(pixels->map()) + (16 * 32 + 16) * 4;
-  if (std::abs(int(color[0]) - 128) > 1) return Fail(__LINE__);
+  if (std::abs(int(pixel(16, 16)[0]) - 128) > 1 || outlined(pixel(2, 16)))
+    return Fail(__LINE__);
   // A spotlight and a point light illuminate different channels. Both blockers
   // miss the camera's center ray and each intercepts only its own light.
   light.transform = glm::inverse(

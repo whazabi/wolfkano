@@ -162,7 +162,7 @@ def check(compiler, directory):
         'shadowPass': ('vertexMain', 'vertexMasked', 'fragmentMain'),
         'fullscreen': ('vertexMain', 'fragmentMain'),
         'lines': ('vertexMain', 'fragmentMain'),
-        'lighting': ('fragmentMain', 'fragmentDirect'), 'selection': ('fragmentMain',),
+        'lighting': ('fragmentMain', 'fragmentDirect'), 'selection': ('markMain', 'outlineMain'),
         'display': ('fragmentMain',),
         'ssao': ('main',), 'culling': ('main',),
         'hierarchicaldepthgen': ('main',),
@@ -190,7 +190,7 @@ def check(compiler, directory):
                         'rotation': 0, 'scaleMips': 64, 'flags': 80, 'irradiance': 96,
                     }
                 if 'draw' in parameters:
-                    assert parameters['draw']['type']['elementVarLayout']['binding']['size'] == 96
+                    assert parameters['draw']['type']['elementVarLayout']['binding']['size'] == 80
                 if module in ('gbuffer', 'shadowPass'):
                     assert parameters['MVP']['type']['elementVarLayout']['binding']['size'] == 320
                     for index, param in enumerate(('MVP', 'BindlessImage2D',

@@ -668,9 +668,9 @@ void Pipeline::createGraphicsPipeline(const GraphicsPipelineDescriptor& desc) {
       .depthWriteEnable = desc.depthWriteEnabled,
       .depthCompareOp = desc.depthCompareOp,
       .depthBoundsTestEnable = VK_FALSE,
-      .stencilTestEnable = VK_FALSE,
-      .front = {},
-      .back = {},
+      .stencilTestEnable = desc.stencilTestEnabled,
+      .front = desc.stencilOp,
+      .back = desc.stencilOp,
       .minDepthBounds = 0.0f,
       .maxDepthBounds = 1.0f,
   };

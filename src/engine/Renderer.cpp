@@ -74,11 +74,8 @@ double Ms(Clock::time_point start) {
 struct Constants {
   glm::mat4 vp;
   glm::vec4 camera;
-  float selected;
-  int objectId, instanceId;
-  float padding;
 };
-static_assert(sizeof(Constants) == 96);
+static_assert(sizeof(Constants) == 80);
 using detail::FrameData;
 struct Bounds {
   glm::vec4 center, extents;
@@ -396,13 +393,16 @@ struct TargetSet {
   std::shared_ptr<whzcore::Texture> ao, indirect, radiance;
   // Linear HDR scene color; the display pass encodes it into the host output.
   std::shared_ptr<whzcore::Texture> sceneColor;
+  // Stencil 1 on visible selected pixels, outlined by the selection passes.
+  std::shared_ptr<whzcore::Texture> selectionStencil;
   std::shared_ptr<whzcore::Texture> cameraDepth, shadow;
   // Nearest occluders of the shadow maps, for the PCSS blocker search.
   std::shared_ptr<ShadowNearestPass::Pyramid> shadowNearest;
   std::shared_ptr<EnvironmentPass::Environment> environment;
   std::shared_ptr<BrdfLut> brdfLut;
   VkDescriptorSet lightingSet = VK_NULL_HANDLE, ssaoSet = VK_NULL_HANDLE,
-                  selectionSet = VK_NULL_HANDLE, displaySet = VK_NULL_HANDLE;
+                  selectionMarkSet = VK_NULL_HANDLE, selectionOutlineSet = VK_NULL_HANDLE,
+                  displaySet = VK_NULL_HANDLE;
   // TAA history these sets were built against (null until TAA first runs).
   // taaSets[i] writes history color[i] from color[i ^ 1]; displayTaaSets[i]
   // displays color[i].
@@ -416,7 +416,8 @@ struct TargetSet {
   ~TargetSet() {
     if (lightingSet) passes[1]->freeDescriptorSet(lightingSet);
     if (ssaoSet) passes[3]->freeDescriptorSet(ssaoSet);
-    if (selectionSet) passes[6]->freeDescriptorSet(selectionSet);
+    if (selectionMarkSet) passes[6]->freeDescriptorSet(selectionMarkSet);
+    if (selectionOutlineSet) passes[10]->freeDescriptorSet(selectionOutlineSet);
     if (displaySet) passes[8]->freeDescriptorSet(displaySet);
     for (auto set : taaSets)
       if (set) passes[9]->freeDescriptorSet(set);
@@ -432,6 +433,8 @@ struct CurveResource {
 // Linear HDR scene color written by lighting, selection and curves. Only the
 // display pass writes the host's color format.
 constexpr VkFormat kSceneColorFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+// Selection mask, written by the selection mark pass and read by its outline.
+constexpr VkFormat kSelectionStencilFormat = VK_FORMAT_S8_UINT;
 // Timestamp pairs: culling, shadow, geometry, SSAO, lighting, curves, direct lighting,
 // display, TAA.
 constexpr uint32_t queryCount = 18;
@@ -464,8 +467,9 @@ void ImageBarrier(whzcore::Context& c, VkCommandBuffer cmd, whzcore::Texture& t,
   b.newLayout = next;
   b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   b.image = t.vkImage();
-  b.subresourceRange = {VkImageAspectFlags(t.isDepth() ? VK_IMAGE_ASPECT_DEPTH_BIT
-                                                       : VK_IMAGE_ASPECT_COLOR_BIT),
+  b.subresourceRange = {VkImageAspectFlags(t.isDepth()     ? VK_IMAGE_ASPECT_DEPTH_BIT
+                                           : t.isStencil() ? 0
+                                                           : VK_IMAGE_ASPECT_COLOR_BIT),
                         0, t.numMipLevels(), 0, t.numLayers()};
   if (t.isStencil()) b.subresourceRange.aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
   b.srcAccessMask = b.oldLayout == VK_IMAGE_LAYOUT_UNDEFINED
@@ -574,7 +578,7 @@ struct Renderer::Impl {
   std::shared_ptr<EnvironmentPass::Environment> whiteEnvironment;
   std::shared_ptr<whzcore::Pipeline> geometryPass, lightingPass, directLightingPass, shadowPass,
       ssaoPass,
-      cullingPass, linePass, selectionPass, displayPass, taaPass;
+      cullingPass, linePass, selectionMarkPass, displayPass, taaPass, selectionOutlinePass;
   std::shared_ptr<whzcore::Sampler> nearest, comparison;
   std::vector<std::shared_ptr<whzcore::Sampler>> samplerTable;
   glm::mat4 previousView{1}, previousProjection{1};
@@ -1463,11 +1467,24 @@ struct Renderer::Impl {
         .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
     });
 
+    // The selection outline: a stencil mask of the visible selected pixels,
+    // then a color ring around it (selection.slang).
+    VkFormatProperties stencilProperties;
+    context->instanceVk().vkGetPhysicalDeviceFormatProperties(
+        context->physicalDevice().vkPhysicalDevice(), kSelectionStencilFormat,
+        &stencilProperties);
+    constexpr VkFormatFeatureFlags stencilFeatures =
+        VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    if ((stencilProperties.optimalTilingFeatures & stencilFeatures) != stencilFeatures)
+      throw std::runtime_error(
+          "Selection outline requires a sampled VK_FORMAT_S8_UINT stencil attachment");
+    const auto selection = info.shaderDirectory + "/selection.slang";
     const auto selectionVertex = context->createShaderModule(
         info.shaderDirectory + "/fullscreen.slang", vertex, "vertexMain");
-    const auto selectionFragment = context->createShaderModule(
-        info.shaderDirectory + "/selection.slang", fragment, "fragmentMain");
-    selectionPass = context->createGraphicsPipeline({
+    const auto selectionMark = context->createShaderModule(selection, fragment, "markMain");
+    const auto selectionOutline =
+        context->createShaderModule(selection, fragment, "outlineMain");
+    selectionMarkPass = context->createGraphicsPipeline({
         .sets = {{0,
                   {
                       {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, fragment},
@@ -1475,14 +1492,44 @@ struct Renderer::Impl {
                       {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, fragment},
                   }}},
         .vertexShader = selectionVertex,
-        .fragmentShader = selectionFragment,
+        .fragmentShader = selectionMark,
         .pushConstants = {{vertex | fragment, 0, sizeof(uint32_t)}},
         .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR},
-        .colorTextureFormats = {kSceneColorFormat},
+        .stencilTextureFormat = kSelectionStencilFormat,
         .primTopology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
         .cullMode = VK_CULL_MODE_NONE,
         .depthTestEnabled = false,
         .depthWriteEnabled = false,
+        .stencilTestEnabled = true,
+        .stencilOp = {.failOp = VK_STENCIL_OP_KEEP,
+                      .passOp = VK_STENCIL_OP_REPLACE,
+                      .depthFailOp = VK_STENCIL_OP_KEEP,
+                      .compareOp = VK_COMPARE_OP_ALWAYS,
+                      .compareMask = 1,
+                      .writeMask = 1,
+                      .reference = 1},
+        .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
+    });
+    selectionOutlinePass = context->createGraphicsPipeline({
+        .sets = {{0, {{3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, fragment}}}},
+        .vertexShader = selectionVertex,
+        .fragmentShader = selectionOutline,
+        .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR},
+        .colorTextureFormats = {kSceneColorFormat},
+        .stencilTextureFormat = kSelectionStencilFormat,
+        .primTopology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
+        .cullMode = VK_CULL_MODE_NONE,
+        .depthTestEnabled = false,
+        .depthWriteEnabled = false,
+        // Only unmarked pixels can be outline.
+        .stencilTestEnabled = true,
+        .stencilOp = {.failOp = VK_STENCIL_OP_KEEP,
+                      .passOp = VK_STENCIL_OP_KEEP,
+                      .depthFailOp = VK_STENCIL_OP_KEEP,
+                      .compareOp = VK_COMPARE_OP_EQUAL,
+                      .compareMask = 1,
+                      .writeMask = 0,
+                      .reference = 0},
         .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
     });
   }
@@ -1719,8 +1766,8 @@ struct Renderer::Impl {
     t->sampler = nearest;
     t->comparison = comparison;
     t->passes = {geometryPass, lightingPass, shadowPass,   ssaoPass,
-                 cullingPass,  linePass,     selectionPass, directLightingPass,
-                 displayPass,  taaPass};
+                 cullingPass,  linePass,     selectionMarkPass, directLightingPass,
+                 displayPass,  taaPass,      selectionOutlinePass};
     t->outputs = images;
     t->extent = extent;
     for (int i = 0; i < 6; ++i)
@@ -1747,6 +1794,10 @@ struct Renderer::Impl {
         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
         {extent.width, extent.height, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     t->sceneColorView = {t->sceneColor->vkImageView()};
+    t->selectionStencil = context->createTexture(
+        VK_IMAGE_TYPE_2D, kSelectionStencilFormat, 0,
+        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        {extent.width, extent.height, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     t->cameraDepth = context->createTexture(
         VK_IMAGE_TYPE_2D, kDepthFormat, 0,
         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
@@ -1833,17 +1884,22 @@ struct Renderer::Impl {
                                        nearest->vkSampler());
     ssaoPass->updateImageDescriptor(t->ssaoSet, 6, storage, *t->indirect,
                                        VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);
-    t->selectionSet = selectionPass->allocateDescriptorSet();
+    t->selectionMarkSet = selectionMarkPass->allocateDescriptorSet();
     std::array<VkDescriptorImageInfo, 2> selectionImages;
     std::array<VkWriteDescriptorSet, selectionImages.size()> selectionWrites;
     for (uint32_t i = 0; i < selectionImages.size(); ++i) {
       selectionImages[i] = {VK_NULL_HANDLE, request.outputs[i + 2].view,
                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
       selectionWrites[i] = Pipeline::imageDescriptorWrite(
-          t->selectionSet, i, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+          t->selectionMarkSet, i, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
           std::span(&selectionImages[i], 1));
     }
-    selectionPass->updateDescriptorSets(selectionWrites);
+    selectionMarkPass->updateDescriptorSets(selectionWrites);
+    // Sampled while also bound, read-only, for the outline pass's stencil test.
+    t->selectionOutlineSet = selectionOutlinePass->allocateDescriptorSet();
+    selectionOutlinePass->updateImageDescriptor(
+        t->selectionOutlineSet, 3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, *t->selectionStencil,
+        VK_NULL_HANDLE, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
     t->displaySet = displayPass->allocateDescriptorSet();
     displayPass->updateImageDescriptor(t->displaySet, 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
                                        *t->sceneColor, VK_NULL_HANDLE);
@@ -2608,11 +2664,28 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
     f.selection->copyDataToBuffer(selectedIds.data(), bytes);
     f.selection->upload();
     lifetime->buffers.push_back(f.selection);
-    r.selectionPass->updateBufferDescriptor(
-        targets->selectionSet, 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, *f.selection);
+    r.selectionMarkPass->updateBufferDescriptor(
+        targets->selectionMarkSet, 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, *f.selection);
     for (int i = 2; i < 4; ++i)
       TransitionExternalImage(*r.context, cmd, request.outputs[i],
                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    // Mark: stencil 1 on the visible selected pixels.
+    auto& stencil = *targets->selectionStencil;
+    ImageBarrier(*r.context, cmd, stencil, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    const VkClearValue stencilClear{.depthStencil = {0, 0}};
+    DynamicRendering::beginRenderingCmd(v, cmd, extent, {}, VK_NULL_HANDLE,
+                                        std::span(&stencilClear, 1),
+                                        VK_ATTACHMENT_LOAD_OP_CLEAR, stencil.vkImageView());
+    r.selectionMarkPass->bind(cmd);
+    r.selectionMarkPass->bindDescriptorSets(cmd, std::span(&targets->selectionMarkSet, 1));
+    uint32_t count = selectedIds.size();
+    r.selectionMarkPass->updatePushConstants(
+        cmd, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(count),
+        &count);
+    v.vkCmdDraw(cmd, 4, 1, 0, 0);
+    v.vkCmdEndRendering(cmd);
+    // Outline: the ring of unmarked pixels near marked ones, over the lit scene.
+    ImageBarrier(*r.context, cmd, stencil, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
     VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     barrier.dstAccessMask =
@@ -2621,13 +2694,12 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
                            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 1, &barrier,
                            0, nullptr, 0, nullptr);
     DynamicRendering::beginRenderingCmd(v, cmd, extent, targets->sceneColorView,
-                                        VK_NULL_HANDLE, {}, VK_ATTACHMENT_LOAD_OP_LOAD);
-    r.selectionPass->bind(cmd);
-    r.selectionPass->bindDescriptorSets(cmd, std::span(&targets->selectionSet, 1));
-    uint32_t count = selectedIds.size();
-    r.selectionPass->updatePushConstants(
-        cmd, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(count),
-        &count);
+                                        VK_NULL_HANDLE, {}, VK_ATTACHMENT_LOAD_OP_LOAD,
+                                        stencil.vkImageView(),
+                                        VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    r.selectionOutlinePass->bind(cmd);
+    r.selectionOutlinePass->bindDescriptorSets(cmd,
+                                               std::span(&targets->selectionOutlineSet, 1));
     v.vkCmdDraw(cmd, 4, 1, 0, 0);
     v.vkCmdEndRendering(cmd);
     for (int i = 2; i < 4; ++i) {
@@ -2662,7 +2734,7 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
       auto c = r.scene.curves.find(key);
       if (it == r.curves.end() || c == r.scene.curves.end()) continue;
       r.linePass->bindVertexBuffer(cmd, it->second->vertices->vkBuffer());
-      Constants push{vp * c->second.transform, glm::vec4(request.camera, 1), 0, 0, -1, 0};
+      Constants push{vp * c->second.transform, glm::vec4(request.camera, 1)};
       r.linePass->updatePushConstants(
           cmd, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(push),
           &push);
