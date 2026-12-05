@@ -24,7 +24,6 @@ void SkinningPass::ensure(whzcore::Context& context, const std::string& director
       },
       .computeShader = shader,
       .pushConstants = {{compute, 0, sizeof(Constants)}},
-      .descriptorSetMode = whzcore::Pipeline::DescriptorSetMode::Recyclable,
   });
 }
 

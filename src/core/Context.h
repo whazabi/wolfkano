@@ -80,7 +80,6 @@ class Context final {
   bool drawIndirectCountEnabled() const { return _drawIndirectCountEnabled; }
 
   static bool _enableMultiViewFlag;
-  static void enableDefaultFeatures();
   static void enableMultiView();
 
   static void enableBufferDeviceAddressFeature();

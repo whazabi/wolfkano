@@ -1406,7 +1406,6 @@ struct Renderer::Impl {
         .cullMode = VK_CULL_MODE_NONE,
         .depthTestEnabled = false,
         .depthWriteEnabled = false,
-        .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
     });
   }
   // Pipelines that render only into internal targets, independent of the host's
@@ -1464,7 +1463,6 @@ struct Renderer::Impl {
                 .vertexAttributeDescriptionCount = std::size(lineAttributes),
                 .pVertexAttributeDescriptions = lineAttributes,
             },
-        .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
     });
 
     // The selection outline: a stencil mask of the visible selected pixels,
@@ -1508,7 +1506,6 @@ struct Renderer::Impl {
                       .compareMask = 1,
                       .writeMask = 1,
                       .reference = 1},
-        .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
     });
     selectionOutlinePass = context->createGraphicsPipeline({
         .sets = {{0, {{3, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, fragment}}}},
@@ -1530,7 +1527,6 @@ struct Renderer::Impl {
                       .compareMask = 1,
                       .writeMask = 0,
                       .reference = 0},
-        .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
     });
   }
   // Every geometry part fits one batch. Skinning binds a batch's whole vertex

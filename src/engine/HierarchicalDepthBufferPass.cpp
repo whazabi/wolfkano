@@ -44,7 +44,6 @@ void HierarchicalDepthBufferPass::init(whzcore::Context* ctx,
                 }}},
       .computeShader = shader,
       .pushConstants = {{compute, 0, sizeof(HierarchicalDepthPushConst)}},
-      .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
   });
   _views = _outDepthTexture->generateViewForMips();
   for (const auto& view : _views) {

@@ -17,7 +17,6 @@ int main(int argc, char** argv) {
   validationLayers.push_back("VK_LAYER_KHRONOS_validation");
 #endif
 
-  whzcore::Context::enableDefaultFeatures();
   // void* windowHandle = (void*)glfwGetX11Window(_window);
   whzcore::Context context(windowHandle, validationLayers,
                            {

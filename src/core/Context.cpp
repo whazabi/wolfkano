@@ -432,17 +432,6 @@ void Context::destroyVulkan() {
   _instanceDispatch.vkDestroyInstance(_instance, nullptr);
 }
 
-void Context::enableDefaultFeatures() {
-  _enable12Features.shaderStorageImageArrayNonUniformIndexing = VK_TRUE;
-  _enable12Features.descriptorBindingUniformBufferUpdateAfterBind = VK_TRUE;
-  _enable12Features.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
-  _enable12Features.descriptorBindingStorageBufferUpdateAfterBind = VK_TRUE;
-  _enable12Features.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
-  _enable12Features.descriptorBindingPartiallyBound = VK_TRUE;
-  _enable12Features.descriptorBindingVariableDescriptorCount = VK_TRUE;
-  _enable12Features.descriptorIndexing = VK_TRUE;
-}
-
 void Context::enableIndirectRenderingFeature() {
   _enable12Features.drawIndirectCount = VK_TRUE;
 }

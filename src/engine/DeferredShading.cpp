@@ -59,7 +59,6 @@ void DeferredShading::initPipeline(whzcore::Context& context,
       .depthTestEnabled = depth != VK_FORMAT_UNDEFINED,
       .depthWriteEnabled = depth != VK_FORMAT_UNDEFINED,
       .depthCompareOp = kDepthCompareOp,
-      .descriptorSetMode = whzcore::Pipeline::DescriptorSetMode::Recyclable,
   });
 }
 

@@ -258,7 +258,6 @@ int main(int argc, char** argv) {
                     {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5, compute},
                      {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, compute}}}},
           .computeShader = context->createShaderModule(spirv, compute, "roundTripMain"),
-          .descriptorSetMode = whzcore::Pipeline::DescriptorSetMode::Recyclable,
       });
       // One record: header, then the parameter block.
       whzengine::MaterialHeader header;

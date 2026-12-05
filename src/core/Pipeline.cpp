@@ -10,8 +10,6 @@
 
 namespace whzcore {
 
-static constexpr int MAX_DESCRIPTOR_SETS = 4096 * 3;
-
 static void checkPipelineCreation(VkResult result, const char* operation) {
   if (result != VK_SUCCESS)
     throw std::runtime_error(std::string(operation) + " failed with VkResult " +
@@ -21,23 +19,22 @@ static void checkPipelineCreation(VkResult result, const char* operation) {
 // Delegating construction lets the destructor release handles if pipeline creation throws.
 Pipeline::Pipeline(const Context& context, const GraphicsPipelineDescriptor& desc,
                    const std::string& name)
-    : Pipeline(context, VK_PIPELINE_BIND_POINT_GRAPHICS, desc.descriptorSetMode, desc.sets, name) {
+    : Pipeline(context, VK_PIPELINE_BIND_POINT_GRAPHICS, desc.sets, name) {
   createGraphicsPipeline(desc);
 }
 
 Pipeline::Pipeline(const Context& context, const ComputePipelineDescriptor& desc,
                    const std::string& name)
-    : Pipeline(context, VK_PIPELINE_BIND_POINT_COMPUTE, desc.descriptorSetMode, desc.sets, name) {
+    : Pipeline(context, VK_PIPELINE_BIND_POINT_COMPUTE, desc.sets, name) {
   createComputePipeline(desc);
 }
 
-Pipeline::Pipeline(const Context& context, VkPipelineBindPoint bindPoint, DescriptorSetMode mode,
+Pipeline::Pipeline(const Context& context, VkPipelineBindPoint bindPoint,
                    const std::vector<SetDescriptor>& sets, const std::string& name)
     : _context(&context),
       _name(name),
       _setDescriptors(sets),
-      _bindPoint(bindPoint),
-      _descriptorSetMode(mode) {}
+      _bindPoint(bindPoint) {}
 
 Pipeline::~Pipeline() {
   const auto device = _context->device();
@@ -750,28 +747,19 @@ void Pipeline::createComputePipeline(const ComputePipelineDescriptor& desc) {
 }
 
 VkDescriptorPool Pipeline::createDescriptorPool() const {
+  const uint32_t copies = _setDescriptors.size() == 1 ? 512 : 16;
+  std::map<VkDescriptorType, uint32_t> capacities;
+  for (const auto& set : _setDescriptors)
+    for (const auto& binding : set.bindings)
+      capacities[binding.descriptorType] += binding.descriptorCount * copies;
+
   std::vector<VkDescriptorPoolSize> poolSizes;
-  uint32_t maxSets = MAX_DESCRIPTOR_SETS;
-  VkDescriptorPoolCreateFlags flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-  if (_descriptorSetMode == DescriptorSetMode::Recyclable) {
-    const uint32_t copies = _setDescriptors.size() == 1 ? 512 : 16;
-    maxSets = copies * static_cast<uint32_t>(_setDescriptors.size());
-    std::map<VkDescriptorType, uint32_t> capacities;
-    for (const auto& set : _setDescriptors)
-      for (const auto& binding : set.bindings)
-        capacities[binding.descriptorType] += binding.descriptorCount * copies;
-    for (const auto& [type, count] : capacities) poolSizes.push_back({type, count});
-  } else {
-    flags |= VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
-    for (const auto& set : _setDescriptors)
-      for (const auto& binding : set.bindings)
-        poolSizes.push_back({binding.descriptorType, MAX_DESCRIPTOR_SETS});
-  }
+  for (const auto& [type, count] : capacities) poolSizes.push_back({type, count});
 
   const VkDescriptorPoolCreateInfo descriptorPoolInfo = {
       .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-      .flags = flags,
-      .maxSets = maxSets,
+      .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+      .maxSets = copies * static_cast<uint32_t>(_setDescriptors.size()),
       .poolSizeCount = static_cast<uint32_t>(poolSizes.size()),
       .pPoolSizes = poolSizes.data(),
   };
@@ -799,8 +787,7 @@ std::pair<VkDescriptorSet, VkDescriptorPool> Pipeline::allocateOneDescriptorSet(
   for (auto pool = _descriptorPools.rbegin(); pool != _descriptorPools.rend(); ++pool) {
     const auto result = allocateFrom(*pool);
     if (result == VK_SUCCESS) return {set, *pool};
-    if (_descriptorSetMode != DescriptorSetMode::Recyclable ||
-        (result != VK_ERROR_OUT_OF_POOL_MEMORY && result != VK_ERROR_FRAGMENTED_POOL))
+    if (result != VK_ERROR_OUT_OF_POOL_MEMORY && result != VK_ERROR_FRAGMENTED_POOL)
       throw std::runtime_error("Cannot allocate descriptor set: " +
                                std::to_string(result));
   }
@@ -824,34 +811,13 @@ std::pair<VkDescriptorSet, VkDescriptorPool> Pipeline::allocateOneDescriptorSet(
 void Pipeline::createLayout(std::span<const VkPushConstantRange> pushConstants) {
   // Vulkan indexes this array by set number, independent of declaration order.
   std::vector<VkDescriptorSetLayout> layouts(_setDescriptors.size(), VK_NULL_HANDLE);
-#if defined(_WIN32)
-  constexpr VkDescriptorBindingFlags flagsToEnable =
-      VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
-      VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT;
-  const bool indexed = _descriptorSetMode == DescriptorSetMode::Indexed;
-#endif
   for (const auto& set : _setDescriptors) {
     if (set.set >= layouts.size() || layouts[set.set] != VK_NULL_HANDLE)
       throw std::invalid_argument("Pipeline descriptor set numbers must be unique and contiguous");
     auto& layout = _descriptorSets.try_emplace(set.set).first->second.vkLayout;
 
-#if defined(_WIN32)
-    std::vector<VkDescriptorBindingFlags> bindFlags(set.bindings.size(), flagsToEnable);
-    const VkDescriptorSetLayoutBindingFlagsCreateInfo extendedInfo{
-        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
-        .pNext = nullptr,
-        .bindingCount = static_cast<uint32_t>(set.bindings.size()),
-        .pBindingFlags = bindFlags.data(),
-    };
-#endif
-
     const VkDescriptorSetLayoutCreateInfo dslci = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-#if defined(_WIN32)
-        .pNext = indexed ? &extendedInfo : nullptr,
-        .flags =
-            indexed ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT_EXT : 0u,
-#endif
         .bindingCount = static_cast<uint32_t>(set.bindings.size()),
         .pBindings = !set.bindings.empty() ? set.bindings.data() : nullptr,
     };

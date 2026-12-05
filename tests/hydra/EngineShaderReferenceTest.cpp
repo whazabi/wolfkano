@@ -459,7 +459,6 @@ int main(int argc, char**) {
       .depthTextureFormat = VK_FORMAT_D32_SFLOAT,
       .cullMode = VK_CULL_MODE_NONE,
       .depthCompareOp = whzengine::kDepthCompareOp,
-      .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
   });
   std::array<VkDescriptorSet, 4> geometrySets;
   for (uint32_t i = 0; i < geometrySets.size(); ++i)
@@ -1047,7 +1046,6 @@ void main(uint3 id : SV_DispatchThreadID) {
                   {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, computeStage},
                    {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, computeStage}}}},
         .computeShader = ctx->createShaderModule(spirv, computeStage, "main"),
-        .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
     });
     constexpr int cases = 4 * 4 * 7;
     auto energy = ctx->createReadbackBuffer(cases * sizeof(glm::vec2),
@@ -1481,7 +1479,6 @@ void main(uint3 id : SV_DispatchThreadID) {
                    {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, computeStage},
                    {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, computeStage}}}},
         .computeShader = ctx->createShaderModule(spirv, computeStage, "main"),
-        .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
     });
     auto reconstructed = ctx->createReadbackBuffer(16 * sizeof(glm::vec4),
                                                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);

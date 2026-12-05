@@ -65,8 +65,6 @@ class Pipeline final {
     VkViewport _vkViewport = {};
   };
 
-  enum class DescriptorSetMode { Indexed, Recyclable };
-
   struct GraphicsPipelineDescriptor {
     std::vector<SetDescriptor> sets;
     std::weak_ptr<ShaderModule> vertexShader;
@@ -103,7 +101,6 @@ class Pipeline final {
     void* vertexSpecializationData = nullptr;
     void* fragmentSpecializationData = nullptr;
     std::vector<VkPipelineColorBlendAttachmentState> blendAttachmentStates;
-    DescriptorSetMode descriptorSetMode = DescriptorSetMode::Indexed;
     VkRenderPass renderPass = VK_NULL_HANDLE;
     // Reuse this pipeline's layout instead of creating one from sets and
     // pushConstants (both must then be empty). Descriptor sets allocated from
@@ -119,7 +116,6 @@ class Pipeline final {
     std::vector<VkPushConstantRange> pushConstants;
     std::vector<VkSpecializationMapEntry> specializationConstants;
     void* specializationData = nullptr;
-    DescriptorSetMode descriptorSetMode = DescriptorSetMode::Indexed;
   };
 
   explicit Pipeline(const Context& context, const GraphicsPipelineDescriptor& desc,
@@ -222,7 +218,7 @@ class Pipeline final {
                     VkAccelerationStructureKHR* accelStructHandle);
 
  private:
-  Pipeline(const Context& context, VkPipelineBindPoint bindPoint, DescriptorSetMode mode,
+  Pipeline(const Context& context, VkPipelineBindPoint bindPoint,
            const std::vector<SetDescriptor>& sets, const std::string& name);
 
   void createGraphicsPipeline(const GraphicsPipelineDescriptor& desc);
@@ -235,7 +231,6 @@ class Pipeline final {
   std::string _name;
   std::vector<SetDescriptor> _setDescriptors;
   VkPipelineBindPoint _bindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-  DescriptorSetMode _descriptorSetMode = DescriptorSetMode::Indexed;
   VkPipeline _vkPipeline = VK_NULL_HANDLE;
   VkPipelineLayout _vkPipelineLayout = VK_NULL_HANDLE;
   // Set when the layout is borrowed (GraphicsPipelineDescriptor::layoutFrom).

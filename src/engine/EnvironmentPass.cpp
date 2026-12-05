@@ -61,7 +61,6 @@ std::shared_ptr<Pipeline> MakePipeline(whzcore::Context& context, const std::str
       .sets = {{0, std::move(bindings)}},
       .computeShader = context.createShaderModule(path, compute, entry),
       .pushConstants = {{compute, 0, sizeof(Constants)}},
-      .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
   });
 }
 

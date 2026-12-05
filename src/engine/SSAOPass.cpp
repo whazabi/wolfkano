@@ -19,7 +19,6 @@ void SSAOPass::initPipeline(whzcore::Context& context, const std::string& direct
                 }}},
       .computeShader = shader,
       .pushConstants = {{compute, 0, constantsSize}},
-      .descriptorSetMode = whzcore::Pipeline::DescriptorSetMode::Recyclable,
   });
 }
 }  // namespace whzengine

@@ -42,7 +42,6 @@ int main(int argc, char** argv) {
   validationLayers.push_back("VK_LAYER_KHRONOS_validation");
 #endif
 
-  whzcore::Context::enableDefaultFeatures();
   whzcore::Context::enableBufferDeviceAddressFeature();
   whzcore::Context::enableSwapchainMaintenance1Feature();
 
@@ -129,11 +128,11 @@ int main(int argc, char** argv) {
       {
           .set = TEXTURES_AND_SAMPLER_SET,  // set number
           .bindings = {VkDescriptorSetLayoutBinding(
-                           0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1000,
-                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT),
+                           0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                           static_cast<uint32_t>(textures.size()), VK_SHADER_STAGE_FRAGMENT_BIT),
                        VkDescriptorSetLayoutBinding(
-                           1, VK_DESCRIPTOR_TYPE_SAMPLER, 1000,
-                           VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)},
+                           1, VK_DESCRIPTOR_TYPE_SAMPLER,
+                           static_cast<uint32_t>(samplers.size()), VK_SHADER_STAGE_FRAGMENT_BIT)},
       },
       {
           .set = VERTEX_INDEX_SET,

@@ -46,7 +46,6 @@ void TAAPass::initPipeline(whzcore::Context& context, const std::string& directo
       .cullMode = VK_CULL_MODE_NONE,
       .depthTestEnabled = false,
       .depthWriteEnabled = false,
-      .descriptorSetMode = whzcore::Pipeline::DescriptorSetMode::Recyclable,
   });
 }
 }  // namespace whzengine

@@ -52,7 +52,6 @@ void ShadowNearestPass::init(const std::shared_ptr<whzcore::Context>& context,
       .computeShader =
           context->createShaderModule(directory + "/shadow_nearest.slang", compute, "main"),
       .pushConstants = {{compute, 0, sizeof(Constants)}},
-      .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
   });
   constexpr auto clamp = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
   _sampler = context->createSampler(VK_FILTER_NEAREST, VK_FILTER_NEAREST, clamp, clamp, clamp,

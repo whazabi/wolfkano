@@ -1,14 +1,17 @@
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "MeshUpload.h"
 #include "core/Context.h"
 #include "core/FrameBuffer.h"
 #include "core/RenderPass.h"
+#include "core/Sampler.h"
 #include "core/Texture.h"
 #include "core/Utils.h"
-#include "engine/AsyncDataUploader.h"
 #include "engine/Camera.h"
 #include "engine/Depth.h"
 #include "engine/GLFWUtils.h"
@@ -46,7 +49,6 @@ int main(int argc, char** argv) {
   validationLayers.push_back("VK_LAYER_KHRONOS_validation");
 #endif
 
-  whzcore::Context::enableDefaultFeatures();
   whzcore::Context::enableIndirectRenderingFeature();
   whzcore::Context::enableSynchronization2Feature();
   whzcore::Context::enableBufferDeviceAddressFeature();
@@ -78,58 +80,27 @@ int main(int argc, char** argv) {
   constexpr uint32_t SAMPLER_SET = 2;
   constexpr uint32_t STORAGE_BUFFER_SET = 3;
 
-  constexpr uint32_t BINDING_0 = 0;
-  constexpr uint32_t BINDING_1 = 1;
-  constexpr uint32_t BINDING_2 = 2;
-  constexpr uint32_t BINDING_3 = 3;
-
-  auto emptyTexture =
-      context.createTexture(VK_IMAGE_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, 0,
-                            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-                                VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-                            VkExtent3D{.width = static_cast<uint32_t>(1),
-                                       .height = static_cast<uint32_t>(1),
-                                       .depth = static_cast<uint32_t>(1)},
-                            1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false,
-                            VK_SAMPLE_COUNT_1_BIT, "empty texture");
-
   std::vector<std::shared_ptr<whzcore::Buffer>> buffers;
-  std::vector<std::shared_ptr<whzcore::Texture>> textures;
-  std::vector<std::shared_ptr<whzcore::Sampler>> samplers;
   whzengine::RingBuffer camBuffer(framesInFlight, context, sizeof(UniformTransforms));
+  auto sampler = context.createSampler(
+      VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT,
+      VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_REPEAT, 10.0f,
+      "default sampler");
 
   uint32_t numMeshes = 0;
-
+  std::vector<int32_t> textureImages;
   std::optional<whzengine::GLTFScene> asset;
-  BS::thread_pool<BS::tp::pause> pool(std::thread::hardware_concurrency() - 2);
-
-  std::shared_ptr<whzcore::Pipeline> pipeline;
-
-  auto textureReadyCB = [&pipeline, &textures](int textureIndex, int modelId) {
-    pipeline->bindResource(TEXTURES_SET, BINDING_0, 0,
-                           {textures.begin() + textureIndex, 1}, nullptr, textureIndex);
-  };
-
-  whzengine::AsyncDataUploader dataUploader(context, textureReadyCB);
-
   whzengine::GLTFLoader gltfLoader;
   {
     const auto cmdBuffer = cmdMgr.getCmdBufferToBegin();
     {
-      emptyTexture->transitionImageLayout(cmdBuffer,
-                                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-      samplers.emplace_back(context.createSampler(
-          VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT,
-          VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_REPEAT, 10.0f,
-          "default sampler"));
-
       const auto exePath = utils::getExecutablePath();
       const auto modelDir = exePath.parent_path() / "resources/models/";
       asset = gltfLoader.loadForRendering((modelDir / "Bistro.glb").string());
       if (!asset) return 1;
       const whzexample::MeshUpload meshUpload(asset->scene);
-      meshUpload.UploadIndirect(context, cmdMgr, cmdBuffer, buffers);
-      textures.resize(asset->imageCount, emptyTexture);
+      textureImages = meshUpload.IndirectTextureImages();
+      meshUpload.UploadIndirect(context, cmdMgr, cmdBuffer, textureImages, buffers);
       numMeshes = meshUpload.MeshCount();
     }
     cmdMgr.endCmdBuffer(cmdBuffer);
@@ -220,6 +191,12 @@ int main(int argc, char** argv) {
       shader.string(), VK_SHADER_STAGE_VERTEX_BIT, "vertexMain");
   const auto fragmentShader = context.createShaderModule(
       shader.string(), VK_SHADER_STAGE_FRAGMENT_BIT, "fragmentMain");
+  const auto hardwareThreads = std::thread::hardware_concurrency();
+  BS::thread_pool<BS::tp::pause> textureWorkers(hardwareThreads > 2 ? hardwareThreads - 2 : 1);
+  whzexample::IndirectTextures textures(context, *asset, textureImages, framesInFlight,
+                                        textureWorkers);
+  asset.reset();
+
   const std::vector<whzcore::Pipeline::SetDescriptor> setLayout = {
       {
           .set = CAMERA_SET,  // set number
@@ -232,8 +209,8 @@ int main(int argc, char** argv) {
           .bindings =
               {
                   VkDescriptorSetLayoutBinding(
-                      0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1000,
-                      VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT),
+                      0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, textures.capacity(),
+                      VK_SHADER_STAGE_FRAGMENT_BIT),
               },
       },
       {
@@ -241,8 +218,7 @@ int main(int argc, char** argv) {
           .bindings =
               {
                   VkDescriptorSetLayoutBinding(
-                      0, VK_DESCRIPTOR_TYPE_SAMPLER, 1000,
-                      VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT),
+                      0, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT),
               },
       },
       {
@@ -284,25 +260,29 @@ int main(int argc, char** argv) {
   }
 
   gpDesc.renderPass = renderPass->vkRenderPass();
-  pipeline = context.createGraphicsPipeline(gpDesc, "main");
-  pipeline->allocateDescriptors({
-      {.set = CAMERA_SET, .count = 3},
-      {.set = TEXTURES_SET, .count = 1},
-      {.set = SAMPLER_SET, .count = 1},
-      {.set = STORAGE_BUFFER_SET, .count = 1},
-  });
-
-  pipeline->bindResource(CAMERA_SET, BINDING_0, 0, camBuffer.buffer(0), 0,
-                         sizeof(UniformTransforms), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-  pipeline->bindResource(CAMERA_SET, BINDING_0, 1, camBuffer.buffer(1), 0,
-                         sizeof(UniformTransforms), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-  pipeline->bindResource(CAMERA_SET, BINDING_0, 2, camBuffer.buffer(2), 0,
-                         sizeof(UniformTransforms), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
-  pipeline->bindResource(STORAGE_BUFFER_SET, BINDING_0, 0,
-                         {buffers[0], buffers[1], buffers[3], buffers[2]},
-                         VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
-  pipeline->bindResource(TEXTURES_SET, BINDING_0, 0, {textures.begin(), textures.end()});
-  pipeline->bindResource(SAMPLER_SET, BINDING_0, 0, {samplers.begin(), 1});
+  auto pipeline = context.createGraphicsPipeline(gpDesc, "main");
+  std::vector<std::array<VkDescriptorSet, 4>> descriptorSets(framesInFlight);
+  const auto samplerSet = pipeline->allocateDescriptorSet(SAMPLER_SET);
+  const auto storageSet = pipeline->allocateDescriptorSet(STORAGE_BUFFER_SET);
+  const VkDescriptorImageInfo samplerInfo{.sampler = sampler->vkSampler()};
+  const std::array storageBuffers{buffers[0], buffers[1], buffers[3], buffers[2]};
+  std::array<VkDescriptorBufferInfo, 4> storageInfo;
+  for (size_t i = 0; i < storageBuffers.size(); ++i)
+    storageInfo[i] = {storageBuffers[i]->vkBuffer(), 0, storageBuffers[i]->size()};
+  const std::array writes{
+      whzcore::Pipeline::imageDescriptorWrite(samplerSet, 0, VK_DESCRIPTOR_TYPE_SAMPLER,
+                                             std::span(&samplerInfo, 1)),
+      whzcore::Pipeline::bufferDescriptorWrite(storageSet, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                              storageInfo),
+  };
+  pipeline->updateDescriptorSets(writes);
+  for (uint32_t slot = 0; slot < framesInFlight; ++slot) {
+    auto& sets = descriptorSets[slot];
+    sets = {pipeline->allocateDescriptorSet(CAMERA_SET),
+            pipeline->allocateDescriptorSet(TEXTURES_SET), samplerSet, storageSet};
+    pipeline->updateBufferDescriptor(sets[CAMERA_SET], 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                                     *camBuffer.buffer(slot));
+  }
 
   float r = 0.6f, g = 0.6f, b = 1.0f;
   size_t frame = 0;
@@ -312,9 +292,6 @@ int main(int argc, char** argv) {
 
   const glm::mat4 view = glm::translate(glm::mat4(1.0f), {0.0f, 0.0f, 0.5f});
   auto time = glfwGetTime();
-  dataUploader.startProcessing();
-  whzexample::QueueTextures(*asset, context, pool, dataUploader, textures);
-  asset.reset();
   while (!glfwWindowShouldClose(window)) {
     const auto now = glfwGetTime();
     const auto delta = now - time;
@@ -327,7 +304,10 @@ int main(int argc, char** argv) {
     const auto texture = context.swapchain()->acquireImage();
     const auto index = context.swapchain()->currentImageIdx();
 
-    auto commandBuffer = cmdMgr.getCmdBufferToBegin();
+    const auto slot = static_cast<uint32_t>(frame % framesInFlight);
+    auto commandBuffer = cmdMgr.startRecordCommands();
+    const auto& sets = descriptorSets[slot];
+    textures.record(commandBuffer, slot, *pipeline, sets[TEXTURES_SET]);
     const VkRenderPassBeginInfo renderpassInfo = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
         .renderPass = renderPass->vkRenderPass(),
@@ -375,14 +355,11 @@ int main(int argc, char** argv) {
       transform.projection = camera.projectionMatrix();
       camera.setNotDirty();
     }
-    camBuffer.buffer()->copyDataToBuffer(&transform, sizeof(UniformTransforms));
+    const auto& cameraBuffer = camBuffer.buffer(slot);
+    cameraBuffer->copyDataToBuffer(&transform, sizeof(UniformTransforms));
+    cameraBuffer->upload();
 
-    pipeline->bindDescriptorSets(commandBuffer,
-                                 {{.set = CAMERA_SET, .bindIdx = (uint32_t)index},
-                                  {.set = TEXTURES_SET, .bindIdx = 0},
-                                  {.set = SAMPLER_SET, .bindIdx = 0},
-                                  {.set = STORAGE_BUFFER_SET, .bindIdx = 0}});
-    pipeline->updateDescriptorSets();
+    pipeline->bindDescriptorSets(commandBuffer, sets);
     vkCmdBindIndexBuffer(commandBuffer, buffers[1]->vkBuffer(), 0, VK_INDEX_TYPE_UINT32);
 
     vkCmdDrawIndexedIndirect(commandBuffer, buffers[3]->vkBuffer(), 0, numMeshes,
@@ -401,8 +378,6 @@ int main(int argc, char** argv) {
     glfwPollEvents();
 
     ++frame;
-
-    camBuffer.nextBuffer();
   }
 
   vkDeviceWaitIdle(context.device());

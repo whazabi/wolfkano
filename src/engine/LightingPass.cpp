@@ -32,7 +32,6 @@ void LightingPass::initPipeline(whzcore::Context& context, const std::string& di
       .depthTestEnabled = true,
       .depthWriteEnabled = true,
       .depthCompareOp = VK_COMPARE_OP_ALWAYS,
-      .descriptorSetMode = whzcore::Pipeline::DescriptorSetMode::Recyclable,
   });
   _direct = context.createGraphicsPipeline({
       .sets = {{0, std::move(bindings)}},
@@ -44,7 +43,6 @@ void LightingPass::initPipeline(whzcore::Context& context, const std::string& di
       .cullMode = VK_CULL_MODE_NONE,
       .depthTestEnabled = false,
       .depthWriteEnabled = false,
-      .descriptorSetMode = whzcore::Pipeline::DescriptorSetMode::Recyclable,
   });
 }
 }  // namespace whzengine

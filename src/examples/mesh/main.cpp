@@ -40,7 +40,6 @@ int main(int argc, char** argv) {
   validationLayers.push_back("VK_LAYER_KHRONOS_validation");
 #endif
 
-  whzcore::Context::enableDefaultFeatures();
   whzcore::Context::enableBufferDeviceAddressFeature();
 
   whzcore::Context context(windowHandle, validationLayers, instExtension, deviceExtension,

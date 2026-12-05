@@ -109,7 +109,6 @@ void CullingComputePass::initPipeline(whzcore::Context& context,
       },
       .computeShader = shader,
       .pushConstants = {{compute, 0, 2 * sizeof(uint32_t)}},
-      .descriptorSetMode = whzcore::Pipeline::DescriptorSetMode::Recyclable,
   });
 }
 

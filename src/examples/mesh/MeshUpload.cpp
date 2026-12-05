@@ -2,6 +2,9 @@
 
 #include <meshoptimizer.h>
 
+#include <algorithm>
+#include <chrono>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -15,10 +18,10 @@ using whzengine::Material;
 using whzengine::Vertex;
 
 namespace {
-DecodedImage DecodeImage(const whzengine::GLTFScene& asset, size_t index) {
+DecodedImage DecodeImage(const whzengine::ImageProvider& images, size_t index) {
   whzengine::TextureBinding binding;
   binding.file = std::to_string(index);
-  return asset.images.decode(binding, 0);
+  return images.decode(binding, 0);
 }
 
 std::shared_ptr<whzcore::Texture> CreateTexture(const whzcore::Context& context,
@@ -69,6 +72,26 @@ std::vector<int32_t> MeshUpload::BaseColorTextures() const {
   return slots;
 }
 
+std::vector<int32_t> MeshUpload::IndirectTextureImages() const {
+  // Indirect draws select the material from the vertex, including when a
+  // glTF mesh contains primitives with different materials.
+  std::vector<uint8_t> usedMaterials(_materials.size());
+  for (const auto& draw : _draws) {
+    for (const auto& vertex : draw.geometry->vertices) {
+      if (vertex.material >= 0) usedMaterials.at(vertex.material) = true;
+    }
+  }
+
+  std::vector<int32_t> images;
+  for (size_t i = 0; i < _materials.size(); ++i) {
+    const auto image = _materials[i].baseColorTextureId;
+    if (usedMaterials[i] && image >= 0) images.push_back(image);
+  }
+  std::sort(images.begin(), images.end());
+  images.erase(std::unique(images.begin(), images.end()), images.end());
+  return images;
+}
+
 std::vector<whzengine::CullingComputePass::MeshBBoxBuffer> MeshUpload::Bounds() const {
   std::vector<whzengine::CullingComputePass::MeshBBoxBuffer> bounds;
   bounds.reserve(_draws.size());
@@ -88,7 +111,7 @@ std::vector<whzengine::CullingComputePass::MeshBBoxBuffer> MeshUpload::Bounds() 
 
 void MeshUpload::UploadIndirect(
     const whzcore::Context& ctx, whzcore::CommandQueueManager& queueMgr,
-    VkCommandBuffer cmdBuffer,
+    VkCommandBuffer cmdBuffer, std::span<const int32_t> textureImages,
     std::vector<std::shared_ptr<whzcore::Buffer>>& buffers) const {
   VkDeviceSize vertexBytes = 0;
   VkDeviceSize indexBytes = 0;
@@ -155,7 +178,16 @@ void MeshUpload::UploadIndirect(
   }
 
   // Material buffer
-  const auto materialSize = sizeof(Material) * _materials.size();
+  auto materials = _materials;
+  for (auto& material : materials) {
+    const auto image =
+        std::lower_bound(textureImages.begin(), textureImages.end(), material.baseColorTextureId);
+    material.baseColorTextureId =
+        image != textureImages.end() && *image == material.baseColorTextureId
+            ? static_cast<int32_t>(image - textureImages.begin())
+            : -1;
+  }
+  const auto materialSize = sizeof(Material) * materials.size();
 
   buffers.emplace_back(ctx.createBuffer(materialSize,
 #if defined(VK_KHR_buffer_device_address)
@@ -166,7 +198,7 @@ void MeshUpload::UploadIndirect(
                                         VMA_MEMORY_USAGE_GPU_ONLY, "materials"));
 
   ctx.uploadToGPUBuffer(queueMgr, cmdBuffer, buffers[2].get(),
-                        reinterpret_cast<const void*>(_materials.data()), materialSize);
+                        materials.data(), materialSize);
 
   // Indirect draw parameters buffer
   const auto indirectBufferSize =
@@ -321,31 +353,98 @@ void MeshUpload::UploadPerMesh(
 void UploadTextures(const whzengine::GLTFScene& asset, const whzcore::Context& context,
                     whzcore::CommandQueueManager& queue, VkCommandBuffer cmd,
                     std::vector<std::shared_ptr<whzcore::Texture>>& textures) {
-  textures.reserve(textures.size() + asset.imageCount);
-  for (size_t index = 0; index < asset.imageCount; ++index) {
-    const auto image = DecodeImage(asset, index);
+  const size_t count = std::max(size_t{1}, asset.imageCount);
+  textures.reserve(textures.size() + count);
+  for (size_t index = 0; index < count; ++index) {
+    const auto image = asset.imageCount > 0
+                           ? DecodeImage(asset.images, index)
+                           : DecodedImage{.bytes = {128, 128, 128, 255}};
     auto texture = CreateTexture(context, image, index);
+    const auto pixels = image.BytePixels();
     auto staging = context.createStagingBuffer(
-        texture->vkDeviceSize(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, std::to_string(index));
-    texture->uploadAndGenMips(cmd, staging.get(), image.BytePixels().data());
+        pixels.size_bytes(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, std::to_string(index));
+    texture->uploadAndGenMips(cmd, staging.get(), pixels.data());
     queue.disposeWhenSubmitCompletes(std::move(staging));
     textures.push_back(std::move(texture));
   }
 }
 
-void QueueTextures(const whzengine::GLTFScene& asset, const whzcore::Context& context,
-                   BS::thread_pool<BS::tp::pause>& pool,
-                   whzengine::AsyncDataUploader& uploader,
-                   std::vector<std::shared_ptr<whzcore::Texture>>& textures) {
-  auto results = pool.submit_loop(size_t(0), asset.imageCount, [&](size_t index) {
-    auto image = DecodeImage(asset, index);
-    auto& texture = textures[index];
-    texture = CreateTexture(context, image, index);
-    uploader.queueTextureUploadTasks(
-        {texture.get(), std::move(image), static_cast<int>(index)});
-  });
-  results.wait();
-  results.get();
+IndirectTextures::IndirectTextures(const whzcore::Context& context,
+                                   const whzengine::GLTFScene& asset,
+                                   std::span<const int32_t> textureImages, uint32_t frameSlots,
+                                   BS::thread_pool<BS::tp::pause>& workers)
+    : _context(context), _textures(std::max(size_t{1}, textureImages.size())),
+      _frames(frameSlots) {
+  const auto& limits = context.physicalDevice().properties().properties.limits;
+  // The fragment stage also declares four storage buffers, a uniform buffer and a sampler.
+  if (capacity() > limits.maxPerStageDescriptorSampledImages ||
+      capacity() > limits.maxDescriptorSetSampledImages ||
+      uint64_t{capacity()} + 6 > limits.maxPerStageResources) {
+    throw std::runtime_error("Indirect mesh requires " + std::to_string(capacity()) +
+                             " sampled image slots, exceeding the Vulkan device limits");
+  }
+
+  _pending.reserve(textureImages.size());
+  for (const int32_t index : textureImages) {
+    auto decode = workers.submit_task([images = asset.images, index] {
+      return DecodeImage(images, index);
+    });
+    _pending.push_back(decode.share());
+  }
+}
+
+void IndirectTextures::record(VkCommandBuffer cmd, uint32_t slot,
+                              const whzcore::Pipeline& pipeline, VkDescriptorSet set) {
+  auto& frame = _frames.at(slot);
+  frame.staging.clear();
+
+  auto upload = [&](const DecodedImage& image, std::span<const unsigned char> pixels,
+                    size_t index) {
+    auto texture = CreateTexture(_context, image, index);
+    auto staging = _context.createStagingBuffer(pixels.size_bytes(),
+                                               VK_BUFFER_USAGE_TRANSFER_SRC_BIT, "Mesh texture");
+    texture->uploadAndGenMips(cmd, staging.get(), pixels.data());
+    frame.staging.push_back(std::move(staging));
+    ++_generation;
+    return texture;
+  };
+
+  if (!_fallback) {
+    DecodedImage placeholder;
+    placeholder.bytes = {128, 128, 128, 255};
+    _fallback = upload(placeholder, placeholder.BytePixels(), 0);
+  }
+
+  // Budget one 2048x2048 RGBA8 base level per frame. A larger image can use
+  // the whole frame's streaming budget so it can still make progress.
+  constexpr size_t uploadBudgetBytes = 16 * 1024 * 1024;
+  size_t remainingBytes = uploadBudgetBytes;
+  for (size_t i = 0; i < _pending.size() && remainingBytes > 0; ++i) {
+    auto& pending = _pending[i];
+    if (!pending.valid() || pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+      continue;
+
+    const auto& image = pending.get();
+    const auto pixels = image.BytePixels();
+    const auto bytes = pixels.size_bytes();
+    if (bytes > remainingBytes && remainingBytes != uploadBudgetBytes) continue;
+
+    _textures[i] = upload(image, pixels, i);
+    pending = {};
+    remainingBytes -= std::min(bytes, remainingBytes);
+  }
+
+  if (frame.generation == _generation) return;
+  std::vector<VkDescriptorImageInfo> images;
+  images.reserve(_textures.size());
+  for (const auto& texture : _textures) {
+    images.push_back({VK_NULL_HANDLE, (texture ? texture : _fallback)->vkImageView(),
+                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+  }
+  const auto write = whzcore::Pipeline::imageDescriptorWrite(
+      set, 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, images);
+  pipeline.updateDescriptorSets(std::span(&write, 1));
+  frame.generation = _generation;
 }
 
 }  // namespace whzexample
