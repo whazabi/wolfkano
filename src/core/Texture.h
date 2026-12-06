@@ -36,7 +36,8 @@ class Texture final {
 
   VkFormat vkFormat() const { return _format; }
 
-  VkImageView vkImageView(uint32_t mipLevel = UINT32_MAX);
+  // The view shaders sample: every mip level and layer, as _viewType.
+  VkImageView vkImageView() const { return _imageView; }
   VkImageView vkLayerView(uint32_t layer);
 
   VkImage vkImage() const { return _image; }
@@ -48,9 +49,6 @@ class Texture final {
   void setImageLayout(VkImageLayout layout) { _layout = layout; }
 
   VkDeviceSize vkDeviceSize() const { return _deviceSize; }
-
-  void uploadAndGenMips(VkCommandBuffer cmdBuffer, const Buffer* stagingBuffer,
-                        const void* data);
 
   void uploadOnly(VkCommandBuffer cmdBuffer, const Buffer* stagingBuffer, const void* data,
                   uint32_t layer = 0);
@@ -91,7 +89,6 @@ class Texture final {
   VkImageType _type = VK_IMAGE_TYPE_2D;
   VkImage _image = VK_NULL_HANDLE;
   VkImageView _imageView = VK_NULL_HANDLE;
-  std::unordered_map<uint32_t, VkImageView> _imageViewFramebuffers;
   std::unordered_map<uint32_t, VkImageView> _layerViews;
   VkFormat _format = VK_FORMAT_UNDEFINED;
   VkExtent3D _extents;

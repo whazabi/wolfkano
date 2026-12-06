@@ -20,6 +20,7 @@
 #include "core/Context.h"
 #include "core/Pipeline.h"
 #include "core/ShaderCompiler.h"
+#include "engine/DeferredShading.h"
 #include "engine/MeshData.h"
 #include "engine/SamplerTable.h"
 #include "engine/material/MaterialGenerator.h"
@@ -154,8 +155,15 @@ int main(int argc, char** argv) {
       const std::string source = GBufferModuleSource(*instance.shader);
       if (!dumpDir.empty()) std::ofstream(dumpDir / (name + ".slang")) << source;
       try {
-        for (const char* entry : {"fragmentMain", "fragmentWithPicking"})
-          compiler.compile("material_" + name, source, entry);
+        // Each entry point must fit the layout it borrows at runtime
+        // (DeferredShading::materialPipeline).
+        for (const char* entry : {"fragmentMain", "fragmentWithPicking", "fragmentShadow"}) {
+          const auto compiled = compiler.compile("material_" + name, source, entry);
+          const whzcore::ShaderInterface* stages[] = {&compiled.interface};
+          const bool shadow = std::string(entry) == "fragmentShadow";
+          whzcore::checkLayout(stages, whzengine::DeferredShading::layout(1, shadow),
+                               "material_" + name + " " + entry);
+        }
       } catch (const std::exception& e) {
         Fail(label + ": compile failed: " + e.what());
         continue;
@@ -242,22 +250,22 @@ int main(int argc, char** argv) {
     constexpr auto compute = VK_SHADER_STAGE_COMPUTE_BIT;
     for (const auto& [name, instance] : instances) {
       const MaterialShader& shader = *instance.shader;
-      std::vector<uint32_t> spirv;
+      whzcore::CompiledEntryPoint compiled;
       try {
-        spirv = compiler.compile("round_trip_" + name, RoundTripSource(shader), "roundTripMain");
+        compiled = compiler.compile("round_trip_" + name, RoundTripSource(shader), "roundTripMain");
       } catch (const std::exception& e) {
         Fail(name + ": round-trip shader: " + e.what());
         continue;
       }
       // Contiguous sets up to the material buffers (set 3), like the G-buffer layout.
-      auto pipeline = context->createComputePipeline({
+      auto pipeline = whzcore::Pipeline::createCompute(*context, {
           .sets = {{0, {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, compute}}},
                    {1, {{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, compute}}},
                    {2, {{0, VK_DESCRIPTOR_TYPE_SAMPLER, 1, compute}}},
                    {3,
                     {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5, compute},
                      {4, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, compute}}}},
-          .computeShader = context->createShaderModule(spirv, compute, "roundTripMain"),
+          .computeShader = context->createShaderModule(compiled.spirv, std::move(compiled.interface)),
       });
       // One record: header, then the parameter block.
       whzengine::MaterialHeader header;

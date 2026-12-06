@@ -156,7 +156,7 @@ for flagged records and discards with the G-buffer's dither (PCF filters it).
 Other records in such a bin stay opaque. The default shader's shadows stay
 opaque.
 
-Other algorithms follow the original `examples/mesh/resources/shaders` sources:
+Other algorithms follow the original example shaders (since removed):
 tangent-space normal reconstruction, metallic/roughness
 blue/green channels, emissive textures, velocity, spotlight cone/distance
 calculations and 16-tap PCF. SSAO is a horizon scan (below).

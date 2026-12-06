@@ -6,10 +6,9 @@ void BrdfLut::init(whzcore::Context& context, const std::string& shaderDirectory
   constexpr auto compute = VK_SHADER_STAGE_COMPUTE_BIT;
   const auto shader =
       context.createShaderModule(shaderDirectory + "/brdf_lut.slang", compute, "main");
-  _pipeline = context.createComputePipeline({
-      .sets = {{0, {{0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, compute}}}},
+  _pipeline = whzcore::Pipeline::createCompute(context, {
       .computeShader = shader,
-  });
+  }, "BRDF LUT");
   _texture =
       context.createTexture(VK_IMAGE_TYPE_2D, format, 0,
                             VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
@@ -19,9 +18,9 @@ void BrdfLut::init(whzcore::Context& context, const std::string& shaderDirectory
                                    VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                                    VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
                                    VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, 0, "BRDF LUT");
-  _set = _pipeline->allocateDescriptorSet(0);
-  _pipeline->updateImageDescriptor(_set, 0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, *_texture,
-                                   VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);
+  _set = _pipeline->allocateDescriptorSet(_pipeline->setOf("lut"));
+  _pipeline->updateImageDescriptor(_set, "lut", *_texture, VK_NULL_HANDLE,
+                                   VK_IMAGE_LAYOUT_GENERAL);
 }
 
 void BrdfLut::record(VkCommandBuffer cmd) {

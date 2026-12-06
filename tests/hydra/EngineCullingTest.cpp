@@ -1,6 +1,8 @@
 #include <array>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
+#include <string_view>
 
 #include "engine/CullingComputePass.h"
 #include "engine/MeshData.h"
@@ -89,6 +91,30 @@ int main(int argc, char**) {
     pipeline->updateBufferDescriptor(sets[i], 0, type, *buffers[i]);
   }
 
+  auto expectInvalidWrite = [](auto&& write, std::string_view message) {
+    try {
+      write();
+    } catch (const std::invalid_argument& error) {
+      if (std::string_view(error.what()).find(message) != std::string_view::npos) return;
+      throw;
+    }
+    throw std::runtime_error("Invalid descriptor write was accepted");
+  };
+  using whzengine::CullingComputePass;
+  const VkDescriptorBufferInfo boxInfo{boxes->vkBuffer(), 0, boxes->size()};
+  const auto boxInfos = std::span(&boxInfo, 1);
+  const char* boxName = CullingComputePass::setParameters[CullingComputePass::MESH_BBOX_SET];
+  expectInvalidWrite([&] {
+    // Both sets have a storage buffer at binding 0, so the set number matters.
+    pipeline->descriptorWrite(sets[CullingComputePass::INPUT_INDIRECT_BUFFER_SET], boxName,
+                              boxInfos);
+  }, "written to a set 1");
+  expectInvalidWrite([&] {
+    const auto write = pipeline->descriptorWrite(sets[CullingComputePass::MESH_BBOX_SET], boxName,
+                                                 boxInfos, std::numeric_limits<uint32_t>::max());
+    pipeline->updateDescriptorSets(std::span(&write, 1));
+  }, "write past the 1 elements of 'meshBboxDatas'");
+
   // Fill two pools (16 frustum sets each, including the original set), then
   // make room in the older pool while keeping the newer one full.
   std::array<VkDescriptorSet, 31> extraFrustums{};
@@ -146,5 +172,5 @@ int main(int argc, char**) {
   for (auto set : extraFrustums) pipeline->freeDescriptorSet(set);
   for (auto set : sets) pipeline->freeDescriptorSet(set);
   std::cout << "PASS: binned multi-workgroup culling by meshId, counter reset and "
-               "descriptor recycling\n";
+               "descriptor validation and recycling\n";
 }

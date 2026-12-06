@@ -5,6 +5,41 @@
 #include <stdexcept>
 
 namespace whzcore {
+namespace {
+
+void checkSlangResult(SlangResult result, const char* operation, const std::string& label,
+                      const std::string& entryPoint, Slang::ComPtr<slang::IBlob>& diagnostic) {
+  const char* message = diagnostic ? static_cast<const char*>(diagnostic->getBufferPointer()) : "";
+  if (SLANG_FAILED(result))
+    throw std::runtime_error("Slang " + std::string(operation) + " failed: " + label +
+                             " [" + entryPoint + "]\n" + message);
+  if (*message) std::cerr << message << std::endl;
+  diagnostic = nullptr;
+}
+
+slang::IModule& checkSlangModule(slang::IModule* module, slang::IBlob* diagnostic,
+                                 const std::string& label) {
+  const char* message = diagnostic ? static_cast<const char*>(diagnostic->getBufferPointer()) : "";
+  if (!module) throw std::runtime_error("Slang load failed: " + label + "\n" + message);
+  if (*message) std::cerr << message << std::endl;
+  return *module;
+}
+
+}  // namespace
+
+slang::IModule& loadSlangModule(slang::ISession& session, const std::string& path) {
+  Slang::ComPtr<slang::IBlob> diagnostic;
+  auto* module = session.loadModule(path.c_str(), diagnostic.writeRef());
+  return checkSlangModule(module, diagnostic, path);
+}
+
+slang::IModule& loadSlangModule(slang::ISession& session, const std::string& name,
+                                const std::string& path, const std::string& source) {
+  Slang::ComPtr<slang::IBlob> diagnostic;
+  auto* module = session.loadModuleFromSourceString(name.c_str(), path.c_str(), source.c_str(),
+                                                    diagnostic.writeRef());
+  return checkSlangModule(module, diagnostic, name);
+}
 
 Slang::ComPtr<slang::ISession> createSlangSession(
     slang::IGlobalSession& global, const std::vector<std::string>& searchPaths) {
@@ -39,18 +74,13 @@ std::string SlangBuildTag() {
   return tag ? tag : "";
 }
 
-std::vector<uint32_t> linkSlangEntryPoint(slang::ISession& session, slang::IModule& module,
-                                          const std::string& entryPointName,
-                                          const std::string& label) {
+Slang::ComPtr<slang::IComponentType> linkSlangProgram(slang::ISession& session,
+                                                    slang::IModule& module,
+                                                    const std::string& entryPointName,
+                                                    const std::string& label) {
   Slang::ComPtr<slang::IBlob> diagnostic;
   auto check = [&](SlangResult result, const char* operation) {
-    const std::string message =
-        diagnostic ? static_cast<const char*>(diagnostic->getBufferPointer()) : "";
-    diagnostic = nullptr;
-    if (SLANG_FAILED(result))
-      throw std::runtime_error("Slang " + std::string(operation) + " failed: " + label +
-                               " [" + entryPointName + "]\n" + message);
-    if (!message.empty()) std::cerr << message << std::endl;
+    checkSlangResult(result, operation, label, entryPointName, diagnostic);
   };
   Slang::ComPtr<slang::IEntryPoint> entryPoint;
   check(module.findEntryPointByName(entryPointName.c_str(), entryPoint.writeRef()),
@@ -61,11 +91,26 @@ std::vector<uint32_t> linkSlangEntryPoint(slang::ISession& session, slang::IModu
                                              diagnostic.writeRef()),
         "compose");
   check(program->link(linked.writeRef(), diagnostic.writeRef()), "link");
+  return linked;
+}
+
+CompiledEntryPoint linkSlangEntryPoint(slang::ISession& session, slang::IModule& module,
+                                       const std::string& entryPointName, const std::string& label) {
+  auto linked = linkSlangProgram(session, module, entryPointName, label);
+  Slang::ComPtr<slang::IBlob> diagnostic;
   Slang::ComPtr<slang::IBlob> spirv;
-  check(linked->getEntryPointCode(0, 0, spirv.writeRef(), diagnostic.writeRef()),
-        "SPIR-V generation");
+  checkSlangResult(linked->getEntryPointCode(0, 0, spirv.writeRef(), diagnostic.writeRef()),
+                   "SPIR-V generation", label, entryPointName, diagnostic);
   const auto* words = static_cast<const uint32_t*>(spirv->getBufferPointer());
-  return {words, words + spirv->getBufferSize() / sizeof(uint32_t)};
+  CompiledEntryPoint result;
+  result.spirv.assign(words, words + spirv->getBufferSize() / sizeof(uint32_t));
+  try {
+    result.interface = reflectEntryPoint(*linked);
+    markPushConstantUse(result.interface, result.spirv);
+  } catch (const std::exception& e) {
+    throw std::runtime_error(label + " [" + entryPointName + "]: " + e.what());
+  }
+  return result;
 }
 
 ShaderCompiler::ShaderCompiler(std::vector<std::string> searchPaths)
@@ -74,13 +119,13 @@ ShaderCompiler::ShaderCompiler(std::vector<std::string> searchPaths)
     throw std::runtime_error("Cannot initialize Slang");
 }
 
-std::vector<uint32_t> ShaderCompiler::compile(const std::string& moduleName,
-                                              const std::string& source,
-                                              const std::string& entryPoint) {
+CompiledEntryPoint ShaderCompiler::compile(const std::string& moduleName,
+                                          const std::string& source,
+                                          const std::string& entryPoint) {
   return std::move(compile(moduleName, source, std::vector<std::string>{entryPoint}).front());
 }
 
-std::vector<std::vector<uint32_t>> ShaderCompiler::compile(
+std::vector<CompiledEntryPoint> ShaderCompiler::compile(
     const std::string& moduleName, const std::string& source,
     const std::vector<std::string>& entryPoints) {
   auto session = createSlangSession(*_global, _searchPaths);
@@ -89,18 +134,12 @@ std::vector<std::vector<uint32_t>> ShaderCompiler::compile(
   const auto path = _searchPaths.empty()
                         ? std::filesystem::path(moduleName + ".slang")
                         : std::filesystem::path(_searchPaths.front()) / (moduleName + ".slang");
-  Slang::ComPtr<slang::IBlob> diagnostic;
-  slang::IModule* module = session->loadModuleFromSourceString(
-      moduleName.c_str(), path.string().c_str(), source.c_str(), diagnostic.writeRef());
-  if (!module)
-    throw std::runtime_error(
-        "Slang load failed: " + moduleName + "\n" +
-        (diagnostic ? static_cast<const char*>(diagnostic->getBufferPointer()) : ""));
-  if (diagnostic) std::cerr << static_cast<const char*>(diagnostic->getBufferPointer());
-  std::vector<std::vector<uint32_t>> spirv;
+  auto& module = loadSlangModule(*session, moduleName, path.string(), source);
+  std::vector<CompiledEntryPoint> compiled;
+  compiled.reserve(entryPoints.size());
   for (const auto& entryPoint : entryPoints)
-    spirv.push_back(linkSlangEntryPoint(*session, *module, entryPoint, moduleName));
-  return spirv;
+    compiled.push_back(linkSlangEntryPoint(*session, module, entryPoint, moduleName));
+  return compiled;
 }
 
 }  // namespace whzcore

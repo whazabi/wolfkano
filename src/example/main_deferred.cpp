@@ -4,19 +4,13 @@
 #include <vector>
 
 #include "core/Context.h"
-#include "core/FrameBuffer.h"
-#include "core/RenderPass.h"
 #include "core/Texture.h"
 #include "core/Utils.h"
-#include "engine/AsyncDataUploader.h"
 #include "engine/Camera.h"
-#include "engine/CullingComputePass.h"
 #include "engine/GLFWUtils.h"
 #include "engine/GLTFLoader.h"
 #include "engine/Light.h"
-#include "engine/LightingPass.h"
 #include "engine/Renderer.h"
-#include "engine/RingBuffer.h"
 
 GLFWwindow* window = nullptr;
 whzengine::Camera camera(glm::vec3(-1000.f, -200.f, -200.f),

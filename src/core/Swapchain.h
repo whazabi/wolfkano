@@ -8,7 +8,6 @@
 namespace whzcore {
 
 class Context;
-class FrameBuffer;
 class PhysicalDevice;
 class Texture;
 
@@ -24,7 +23,6 @@ class Swapchain {
 
   uint32_t imageCount() const { return static_cast<uint32_t>(_images.size()); }
 
-  size_t currentImageIdx() const { return _imgIdx; }
 
   std::shared_ptr<Texture> acquireImage();
 
@@ -39,11 +37,6 @@ class Swapchain {
                                 const VkPipelineStageFlags* submitStageMask,
                                 bool waitForImgAvailable = true,
                                 bool signalImgPresented = true) const;
-
-  std::shared_ptr<Texture> texture(uint32_t idx) const {
-    ASSERT(idx < _images.size(), "Index is out of bounds");
-    return _images[idx];
-  }
 
  private:
   void createTextures(const Context& context, VkFormat imageFormat,

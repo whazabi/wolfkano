@@ -43,16 +43,12 @@ ShadowNearestPass::Pyramid::~Pyramid() {
 void ShadowNearestPass::init(const std::shared_ptr<whzcore::Context>& context,
                              const std::string& directory) {
   _context = context;
-  constexpr auto sampled = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-  _pipeline = context->createComputePipeline({
-      .sets = {{0,
-                {{0, sampled, 1, compute},
-                 {1, sampled, 1, compute},
-                 {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, compute}}}},
+  // The layout comes from the shader's reflection.
+  _pipeline = Pipeline::createCompute(*context, {
       .computeShader =
           context->createShaderModule(directory + "/shadow_nearest.slang", compute, "main"),
-      .pushConstants = {{compute, 0, sizeof(Constants)}},
-  });
+  }, "Shadow nearest");
+  _pipeline->requirePushConstants<Constants>();
   constexpr auto clamp = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
   _sampler = context->createSampler(VK_FILTER_NEAREST, VK_FILTER_NEAREST, clamp, clamp, clamp,
                                     VK_LOD_CLAMP_NONE, "Shadow nearest pyramid");
@@ -64,6 +60,7 @@ std::shared_ptr<ShadowNearestPass::Pyramid> ShadowNearestPass::create(
   p->context = _context;
   p->pipeline = _pipeline;
   p->shadow = shadow;
+  p->sampler = _sampler;
   auto& c = *_context;
   const uint32_t size = std::max(1u, shadow->vkExtents().width / 2);
   uint32_t levels = 1;
@@ -96,12 +93,9 @@ std::shared_ptr<ShadowNearestPass::Pyramid> ShadowNearestPass::create(
     p->sets.push_back(set);
     const VkDescriptorImageInfo output{VK_NULL_HANDLE, p->levelViews.back(), general};
     const std::array writes{
-        Pipeline::imageDescriptorWrite(set, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                       std::span(&depth, 1)),
-        Pipeline::imageDescriptorWrite(set, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                       std::span(&pyramid, 1)),
-        Pipeline::imageDescriptorWrite(set, 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                                       std::span(&output, 1))};
+        _pipeline->descriptorWrite(set, "shadowDepth", std::span(&depth, 1)),
+        _pipeline->descriptorWrite(set, "pyramid", std::span(&pyramid, 1)),
+        _pipeline->descriptorWrite(set, "output", std::span(&output, 1))};
     _pipeline->updateDescriptorSets(writes);
   }
   return p;

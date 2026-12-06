@@ -16,7 +16,6 @@
     },
     "stb",
     "fastgltf",
-    "meshoptimizer",
     "shader-slang",
     "imgui",
     "bshoshany-thread-pool",

@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "ShaderInterface.h"
 #include "SlangInclude.h"
 
 namespace whzcore {
@@ -15,11 +16,30 @@ namespace whzcore {
 Slang::ComPtr<slang::ISession> createSlangSession(
     slang::IGlobalSession& global, const std::vector<std::string>& searchPaths);
 
-// Composes module + entry point, links, and returns SPIR-V words. Throws
-// std::runtime_error with Slang's diagnostics; label names the shader in it.
-std::vector<uint32_t> linkSlangEntryPoint(slang::ISession& session, slang::IModule& module,
-                                          const std::string& entryPoint,
-                                          const std::string& label);
+// One entry point's SPIR-V and the layout it expects.
+struct CompiledEntryPoint {
+  std::vector<uint32_t> spirv;
+  ShaderInterface interface;
+};
+
+// Load a module from a file, or from source text named name at path. Both
+// throw std::runtime_error with Slang's diagnostics on failure and print the
+// diagnostics (warnings) otherwise.
+slang::IModule& loadSlangModule(slang::ISession& session, const std::string& path);
+slang::IModule& loadSlangModule(slang::ISession& session, const std::string& name,
+                                const std::string& path, const std::string& source);
+
+// Composes and links a module and one entry point. The returned program also
+// exposes type layout information that CompiledEntryPoint does not retain.
+Slang::ComPtr<slang::IComponentType> linkSlangProgram(slang::ISession& session,
+                                                    slang::IModule& module,
+                                                    const std::string& entryPoint,
+                                                    const std::string& label);
+
+// Links one entry point and returns its SPIR-V and reflected interface.
+// Failures include the shader label, entry point and Slang diagnostics.
+CompiledEntryPoint linkSlangEntryPoint(slang::ISession& session, slang::IModule& module,
+                                       const std::string& entryPoint, const std::string& label);
 
 // The Slang build's tag (version), for caches of compiled code.
 std::string SlangBuildTag();
@@ -40,11 +60,11 @@ class ShaderCompiler final {
   // Each call uses a fresh session, so module names never collide with
   // earlier compiles and nothing accumulates across materials. moduleName
   // only labels diagnostics and the virtual file path.
-  std::vector<uint32_t> compile(const std::string& moduleName, const std::string& source,
-                                const std::string& entryPoint);
-  // Several entry points of one module, parsed and checked once; the SPIR-V
-  // of each, in entryPoints order.
-  std::vector<std::vector<uint32_t>> compile(const std::string& moduleName,
+  CompiledEntryPoint compile(const std::string& moduleName, const std::string& source,
+                             const std::string& entryPoint);
+  // Several entry points of one module, parsed and checked once; each one's
+  // SPIR-V and interface, in entryPoints order.
+  std::vector<CompiledEntryPoint> compile(const std::string& moduleName,
                                              const std::string& source,
                                              const std::vector<std::string>& entryPoints);
 

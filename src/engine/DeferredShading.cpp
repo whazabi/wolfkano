@@ -5,6 +5,29 @@
 #include <stdexcept>
 
 namespace whzengine {
+whzcore::PipelineLayoutDescriptor DeferredShading::layout(uint32_t textureCapacity,
+                                                          bool shadow) {
+  constexpr auto vertex = VK_SHADER_STAGE_VERTEX_BIT;
+  constexpr auto fragment = VK_SHADER_STAGE_FRAGMENT_BIT;
+  return {
+      .sets = {
+          // Material fragment stages read the camera (wolfiCameraPosition).
+          {0, {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, vertex | fragment}}},
+          {1, {{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, textureCapacity, fragment}}},
+          {2, {{0, VK_DESCRIPTOR_TYPE_SAMPLER, kSamplerTableSize, fragment}}},
+          // Positions, indices, draws, materials, attributes (common.slang).
+          {3, {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5, vertex | fragment},
+               {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, fragment},
+               // Per-draw object-to-world transforms.
+               {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, vertex}}},
+      },
+      // Shadows: the light's view-projection and the range's first command
+      // slot (ShadowDraw in shadowPass.slang). G-buffer: the bin's first
+      // command slot (GBufferDraw in gbuffer.slang).
+      .pushConstants = {{vertex, 0, shadow ? kShadowPushConstantBytes : uint32_t(sizeof(uint32_t))}},
+  };
+}
+
 void DeferredShading::initPipeline(whzcore::Context& context,
                                    const std::string& directory, VkFormat depth,
                                    uint32_t textureCapacity, bool shadow) {
@@ -32,26 +55,12 @@ void DeferredShading::initPipeline(whzcore::Context& context,
   const auto fragmentShader = context.createShaderModule(
       shader, fragment, shadow ? "fragmentMain" : "fragmentWithPicking");
 
-  _pipeline = context.createGraphicsPipeline({
-      .sets = {
-          // Material fragment stages read the camera (wolfiCameraPosition).
-          {0, {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, vertex | fragment}}},
-          {1, {{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, textureCapacity, fragment}}},
-          {2, {{0, VK_DESCRIPTOR_TYPE_SAMPLER, kSamplerTableSize, fragment}}},
-          // Positions, indices, draws, materials, attributes (common.slang).
-          {3, {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5, vertex | fragment},
-               {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, fragment},
-               // Per-draw object-to-world transforms.
-               {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, vertex}}},
-      },
+  auto layout = DeferredShading::layout(textureCapacity, shadow);
+  _pipeline = whzcore::Pipeline::createGraphics(context, {
+      .sets = std::move(layout.sets),
       .vertexShader = vertexShader,
       .fragmentShader = fragmentShader,
-      // Shadows: the light's view-projection and the range's first command
-      // slot (ShadowDraw in shadowPass.slang). G-buffer: the bin's first
-      // command slot (GBufferDraw in gbuffer.slang).
-      .pushConstants =
-          shadow ? std::vector<VkPushConstantRange>{{vertex, 0, kShadowPushConstantBytes}}
-                 : std::vector<VkPushConstantRange>{{vertex, 0, sizeof(uint32_t)}},
+      .pushConstants = std::move(layout.pushConstants),
       .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR},
       .colorTextureFormats = shadow ? std::vector<VkFormat>{} : formats,
       .depthTextureFormat = depth,
@@ -59,16 +68,20 @@ void DeferredShading::initPipeline(whzcore::Context& context,
       .depthTestEnabled = depth != VK_FORMAT_UNDEFINED,
       .depthWriteEnabled = depth != VK_FORMAT_UNDEFINED,
       .depthCompareOp = kDepthCompareOp,
-  });
+  }, shadow ? "Shadow" : "G-buffer");
 }
 
 std::shared_ptr<whzcore::Pipeline> DeferredShading::materialPipeline(
-    std::span<const uint32_t> fragment, const std::string& name) const {
+    const whzcore::CompiledEntryPoint& fragment, const std::string& name) const {
   if (!_vertexShader) throw std::logic_error("materialPipeline before initPipeline");
-  const auto fragmentShader = _context->createShaderModule(
-      fragment, VK_SHADER_STAGE_FRAGMENT_BIT, _shadow ? "fragmentShadow" : "fragmentWithPicking");
-  return _context->createGraphicsPipeline(
-      {
+  const char* expectedEntryPoint = _shadow ? "fragmentShadow" : "fragmentWithPicking";
+  if (fragment.interface.stage != VK_SHADER_STAGE_FRAGMENT_BIT ||
+      fragment.interface.entryPoint != expectedEntryPoint)
+    throw std::invalid_argument("Material pipeline '" + name + "' requires fragment entry point '" +
+                                expectedEntryPoint + "'");
+  const auto fragmentShader = _context->createShaderModule(fragment.spirv, fragment.interface);
+  return whzcore::Pipeline::createGraphics(
+      *_context, {
           .vertexShader = _vertexShader,
           .fragmentShader = fragmentShader,
           .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR},

@@ -91,19 +91,19 @@ target_compile_definitions(WhazabiEngineShadowPrecisionTest PRIVATE
 add_test(NAME WhazabiEngineShadowPrecisionTest COMMAND WhazabiEngineShadowPrecisionTest)
 set_tests_properties(WhazabiEngineShadowPrecisionTest PROPERTIES LABELS "engine;gpu" TIMEOUT 60)
 
-add_executable(WhazabiDynamicRenderingParityTest DynamicRenderingParityTest.cpp)
-target_include_directories(WhazabiDynamicRenderingParityTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(WhazabiDynamicRenderingParityTest PRIVATE whazabi_engine)
-target_compile_definitions(WhazabiDynamicRenderingParityTest PRIVATE
-    PARITY_SHADER="${CMAKE_CURRENT_SOURCE_DIR}/resources/render-pass-parity.slang")
-add_test(NAME WhazabiDynamicRenderingParityTest COMMAND WhazabiDynamicRenderingParityTest)
-set_tests_properties(WhazabiDynamicRenderingParityTest PROPERTIES LABELS "engine;gpu" TIMEOUT 30)
+add_executable(WhazabiDynamicRenderingTest DynamicRenderingTest.cpp)
+target_include_directories(WhazabiDynamicRenderingTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(WhazabiDynamicRenderingTest PRIVATE whazabi_engine)
+target_compile_definitions(WhazabiDynamicRenderingTest PRIVATE
+    ATTACHMENT_SHADER="${CMAKE_CURRENT_SOURCE_DIR}/resources/attachment-draw.slang")
+add_test(NAME WhazabiDynamicRenderingTest COMMAND WhazabiDynamicRenderingTest)
+set_tests_properties(WhazabiDynamicRenderingTest PROPERTIES LABELS "engine;gpu" TIMEOUT 30)
 
 add_executable(WhazabiPipelineTest PipelineTest.cpp)
 target_include_directories(WhazabiPipelineTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(WhazabiPipelineTest PRIVATE whazabi_engine)
 target_compile_definitions(WhazabiPipelineTest PRIVATE
-    PARITY_SHADER="${CMAKE_CURRENT_SOURCE_DIR}/resources/render-pass-parity.slang")
+    ATTACHMENT_SHADER="${CMAKE_CURRENT_SOURCE_DIR}/resources/attachment-draw.slang")
 add_test(NAME WhazabiPipelineTest COMMAND WhazabiPipelineTest)
 set_tests_properties(WhazabiPipelineTest PROPERTIES LABELS "engine;gpu" TIMEOUT 30)
 
@@ -190,6 +190,13 @@ target_link_libraries(WhazabiShaderCompilerTest PRIVATE whazabi_core)
 add_test(NAME WhazabiShaderCompilerTest
     COMMAND WhazabiShaderCompilerTest "${CMAKE_SOURCE_DIR}/src/engine/shaders")
 set_tests_properties(WhazabiShaderCompilerTest PROPERTIES LABELS "engine;cpu" TIMEOUT 120)
+
+add_executable(WhazabiShaderReflectionTest ShaderReflectionTest.cpp)
+target_include_directories(WhazabiShaderReflectionTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(WhazabiShaderReflectionTest PRIVATE whazabi_engine)
+add_test(NAME WhazabiShaderReflectionTest
+    COMMAND WhazabiShaderReflectionTest "${CMAKE_SOURCE_DIR}/src/engine/shaders")
+set_tests_properties(WhazabiShaderReflectionTest PROPERTIES LABELS "engine;cpu" TIMEOUT 120)
 
 if(SLANGC_EXECUTABLE AND NOT Python3_EXECUTABLE)
     find_package(Python3 QUIET COMPONENTS Interpreter)

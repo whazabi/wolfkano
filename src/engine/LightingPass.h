@@ -3,6 +3,7 @@
 #include <string>
 
 #include "core/Context.h"
+#include "core/Pipeline.h"
 namespace whzengine {
 // Two fullscreen passes over one descriptor layout (see shaders/lighting.slang):
 // the direct pass writes HDR direct radiance, the composite pass the final color.

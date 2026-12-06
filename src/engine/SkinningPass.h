@@ -1,11 +1,13 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
 
 #include "core/Buffer.h"
 #include "core/Context.h"
+#include "core/Pipeline.h"
 
 namespace whzengine {
 
@@ -14,6 +16,9 @@ namespace whzengine {
 class SkinningPass {
  public:
   enum DescriptorSet : uint32_t { POSE_SET, SKIN_SET, VERTEX_SET, DESCRIPTOR_SET_COUNT };
+  // The skinning.slang parameter of each set; ensure checks the numbers.
+  static constexpr std::array<const char*, DESCRIPTOR_SET_COUNT> setParameters{
+      "pose", "skin", "vertices"};
   // Matches SkinningConstants in shaders/skinning.slang.
   struct Constants {
     uint32_t count = 0, source = 0, destination = 0, stride = 0, flags = 0;

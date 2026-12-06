@@ -20,6 +20,8 @@ class ShadowNearestPass {
     std::shared_ptr<whzcore::Context> context;
     std::shared_ptr<whzcore::Pipeline> pipeline;
     std::shared_ptr<whzcore::Texture> shadow, texture;
+    // The sets sample with it, so pending frames that hold the pyramid keep it.
+    std::shared_ptr<whzcore::Sampler> sampler;
     // All levels and layers as a sampled 2D array, then one storage view per level.
     VkImageView sampledView = VK_NULL_HANDLE;
     std::vector<VkImageView> levelViews;

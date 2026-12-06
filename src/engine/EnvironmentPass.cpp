@@ -54,14 +54,14 @@ void Dispatch(const whzcore::Context& c, VkCommandBuffer cmd, Pipeline& pipeline
   c.vk().vkCmdDispatch(cmd, groups, groups, 6);
 }
 
+// The layout comes from the entry point's reflection: the bindings it reads.
 std::shared_ptr<Pipeline> MakePipeline(whzcore::Context& context, const std::string& path,
-                                       const char* entry,
-                                       std::vector<VkDescriptorSetLayoutBinding> bindings) {
-  return context.createComputePipeline({
-      .sets = {{0, std::move(bindings)}},
+                                       const char* entry) {
+  auto pipeline = Pipeline::createCompute(context, {
       .computeShader = context.createShaderModule(path, compute, entry),
-      .pushConstants = {{compute, 0, sizeof(Constants)}},
-  });
+  }, std::string("Environment ") + entry);
+  pipeline->requirePushConstants<Constants>();
+  return pipeline;
 }
 
 // Reduce an oversized latlong image by whole factors with a box filter.
@@ -251,12 +251,8 @@ void EnvironmentPass::init(const std::shared_ptr<whzcore::Context>& context,
   _context = context;
   auto& c = *context;
   const auto path = directory + "/environment.slang";
-  constexpr auto sampled = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-  constexpr auto storage = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-  _cube = MakePipeline(c, path, "equirectToCube",
-                       {{0, sampled, 1, compute}, {2, storage, 1, compute}});
-  _prefilter = MakePipeline(c, path, "prefilterGGX",
-                            {{1, sampled, 1, compute}, {2, storage, 1, compute}});
+  _cube = MakePipeline(c, path, "equirectToCube");          // Source, output cube
+  _prefilter = MakePipeline(c, path, "prefilterGGX");       // Environment, output cube
   constexpr auto clamp = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
   _latLong = c.createSampler(VK_FILTER_LINEAR, VK_FILTER_LINEAR,
                              VK_SAMPLER_ADDRESS_MODE_REPEAT, clamp, clamp, 0, "Dome latlong");
@@ -362,8 +358,6 @@ void EnvironmentPass::record(VkCommandBuffer cmd, Environment& e,
   auto& c = *_context;
   const auto& vk = c.vk();
   constexpr auto general = VK_IMAGE_LAYOUT_GENERAL;
-  constexpr auto sampled = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-  constexpr auto storage = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
 
   // Image uploads.
   for (size_t i = 0; i < e.staging.size(); ++i) {
@@ -391,8 +385,8 @@ void EnvironmentPass::record(VkCommandBuffer cmd, Environment& e,
   for (uint32_t mip = 0; mip < probeMips; ++mip) {
     auto set = Set(e, _prefilter);
     const VkDescriptorImageInfo output{VK_NULL_HANDLE, StorageView(e, *e.probe, mip), general};
-    std::array mipWrites{Pipeline::imageDescriptorWrite(set, 1, sampled, std::span(&cube, 1)),
-                         Pipeline::imageDescriptorWrite(set, 2, storage, std::span(&output, 1))};
+    std::array mipWrites{_prefilter->descriptorWrite(set, "environment", std::span(&cube, 1)),
+                         _prefilter->descriptorWrite(set, "outputCube", std::span(&output, 1))};
     _prefilter->updateDescriptorSets(mipWrites);
     const uint32_t size = probeSize >> mip;
     Dispatch(c, cmd, *_prefilter, set,
@@ -415,10 +409,8 @@ void EnvironmentPass::CubeFromLatLong(VkCommandBuffer cmd, Environment& e,
       {_latLong->vkSampler(), latLong.vkImageView(), readOnly},
       {VK_NULL_HANDLE, StorageView(e, cube, 0), general},
   }};
-  std::array writes{Pipeline::imageDescriptorWrite(set, 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                                   std::span(&images[0], 1)),
-                    Pipeline::imageDescriptorWrite(set, 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                                                   std::span(&images[1], 1))};
+  std::array writes{_cube->descriptorWrite(set, "source", std::span(&images[0], 1)),
+                    _cube->descriptorWrite(set, "outputCube", std::span(&images[1], 1))};
   _cube->updateDescriptorSets(writes);
   Dispatch(c, cmd, *_cube, set, {size, 0, float(size), 0}, size);
 

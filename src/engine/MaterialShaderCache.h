@@ -12,11 +12,8 @@
 #include <vector>
 
 #include "core/Pipeline.h"
+#include "core/ShaderCompiler.h"
 #include "engine/material/MaterialGenerator.h"
-
-namespace whzcore {
-class ShaderCompiler;
-}
 
 namespace whzengine {
 // Hash of what generated material modules compile against besides their own
@@ -37,10 +34,10 @@ class MaterialShaderCache {
     std::shared_ptr<whzcore::Pipeline> gbuffer, shadow;
   };
   // Creates the pipelines from the module's fragmentWithPicking and
-  // fragmentShadow SPIR-V. Called on workers.
-  using PipelineFactory =
-      std::function<Pipelines(std::span<const uint32_t> gbuffer,
-                              std::span<const uint32_t> shadow, const std::string& name)>;
+  // fragmentShadow SPIR-V and interfaces. Called on workers.
+  using PipelineFactory = std::function<Pipelines(
+      const whzcore::CompiledEntryPoint& gbuffer,
+      const whzcore::CompiledEntryPoint& shadow, const std::string& name)>;
   struct Options {
     std::string shaderDirectory;
     size_t threads = 1;
@@ -48,9 +45,11 @@ class MaterialShaderCache {
     size_t maxShaders = 256;
     // When set, each compiled module's source is written here as <key>.slang.
     std::string dumpDirectory;
-    // When set, compiled SPIR-V is kept here across runs, named by the shader
-    // key and ShaderSourceFingerprint(shaderDirectory), so editing an engine
-    // shader or updating Slang never reuses stale code.
+    // When set, compiled SPIR-V and its reflected interfaces are kept here
+    // across runs, named by the shader key and
+    // ShaderSourceFingerprint(shaderDirectory), so editing an engine shader or
+    // updating Slang never reuses stale code. Cached interfaces are still
+    // checked against the current pipeline layout.
     std::string spirvCacheDirectory;
   };
   struct Stats {

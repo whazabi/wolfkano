@@ -20,6 +20,7 @@
 #include "core/Texture.h"
 #include "engine/BrdfLut.h"
 #include "engine/Camera.h"
+#include "engine/DeferredShading.h"
 #include "engine/EnvironmentPass.h"
 #include "engine/FrameData.h"
 #include "engine/LightingPass.h"
@@ -251,7 +252,7 @@ PackedSurface PackSurface(CpuSurface s, glm::vec3 emission) {
 // Numerical fixtures use the original examples' equations and explicitly chosen
 // inputs, so resource/matrix adapters cannot hide behind a successful compile.
 int main(int argc, char**) {
-  using whzcore::DynamicRendering;
+  using whzcore::beginRenderingCmd;
   using whzcore::Pipeline;
 
   auto ctx = std::make_shared<whzcore::Context>(
@@ -440,20 +441,14 @@ int main(int argc, char**) {
   const auto geometryVertex = ctx->createShaderModule(gbufferShader, vertexStage, "vertexMain");
   const auto geometryFragment =
       ctx->createShaderModule(gbufferShader, fragmentStage, "fragmentWithPicking");
-  auto geometry = ctx->createGraphicsPipeline({
-      .sets = {
-          {0, {{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, vertexStage}}},
-          {1, {{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, static_cast<uint32_t>(texels.size()),
-               fragmentStage}}},
-          {2, {{0, VK_DESCRIPTOR_TYPE_SAMPLER, whzengine::kSamplerTableSize,
-                fragmentStage}}},
-          {3, {{0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5, vertexStage | fragmentStage},
-               {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, fragmentStage},
-               {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, vertexStage}}},
-      },
+  // The engine's own G-buffer layout, so this test cannot drift from it.
+  auto geometryLayout =
+      whzengine::DeferredShading::layout(static_cast<uint32_t>(texels.size()), false);
+  auto geometry = Pipeline::createGraphics(*ctx, {
+      .sets = std::move(geometryLayout.sets),
       .vertexShader = geometryVertex,
       .fragmentShader = geometryFragment,
-      .pushConstants = {{vertexStage, 0, sizeof(uint32_t)}},  // GBufferDraw
+      .pushConstants = std::move(geometryLayout.pushConstants),  // GBufferDraw
       .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR},
       .colorTextureFormats = formats,
       .depthTextureFormat = VK_FORMAT_D32_SFLOAT,
@@ -505,17 +500,16 @@ int main(int argc, char**) {
   const VkDescriptorBufferInfo transformBuffer{transformsBuffer->vkBuffer(), 0,
                                                transformsBuffer->size()};
   const std::array geometryWrites{
-      Pipeline::bufferDescriptorWrite(geometrySets[0], 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                                      std::span(&transformInfo, 1)),
-      Pipeline::imageDescriptorWrite(geometrySets[1], 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, images),
-      Pipeline::imageDescriptorWrite(geometrySets[2], 0, VK_DESCRIPTOR_TYPE_SAMPLER,
-                                     samplerTable),
-      Pipeline::bufferDescriptorWrite(geometrySets[3], 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                                      geometryBuffers),
-      Pipeline::bufferDescriptorWrite(geometrySets[3], 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                                      std::span(&idBuffer, 1)),
-      Pipeline::bufferDescriptorWrite(geometrySets[3], 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                                      std::span(&transformBuffer, 1))};
+      geometry->descriptorWrite(geometrySets[0], "MVP", std::span(&transformInfo, 1)),
+      geometry->descriptorWrite(geometrySets[1], "BindlessImage2D",
+                                std::span<const VkDescriptorImageInfo>(images)),
+      geometry->descriptorWrite(geometrySets[2], "BindlessSampler",
+                                std::span<const VkDescriptorImageInfo>(samplerTable)),
+      geometry->descriptorWrite(geometrySets[3], "bindlessBuffers",
+                                std::span<const VkDescriptorBufferInfo>(geometryBuffers)),
+      geometry->descriptorWrite(geometrySets[3], "pickingIds", std::span(&idBuffer, 1)),
+      geometry->descriptorWrite(geometrySets[3], "drawTransforms",
+                                std::span(&transformBuffer, 1))};
   geometry->updateDescriptorSets(geometryWrites);
   auto drawGeometry = [&] {
     submit([&](VkCommandBuffer cmd) {
@@ -524,7 +518,7 @@ int main(int argc, char**) {
       transition(cmd, *depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
       std::array<VkClearValue, 9> clears{};
       clears[8].depthStencil = {whzengine::kDepthClear, 0};
-      DynamicRendering::beginRenderingCmd(ctx->vk(), cmd, {4, 4}, views, depth->vkImageView(), clears);
+      beginRenderingCmd(ctx->vk(), cmd, {4, 4}, views, depth->vkImageView(), clears);
       geometry->bind(cmd);
       geometry->bindDescriptorSets(cmd, geometrySets);
       geometry->bindIndexBuffer(cmd, index->vkBuffer());
@@ -592,6 +586,10 @@ int main(int argc, char**) {
   auto lighting = lightingPass.pipeline();
   auto directLighting = lightingPass.directPipeline();
   auto lightSet = lighting->allocateDescriptorSet();
+  // lighting.slang parameters of the G-buffer, depth, AO and shadow inputs below.
+  constexpr std::array kLighting{"gBufferNormals",  "gBufferMaterial", "gBufferBaseColor",
+                                 "gBufferDepth",    "gBufferLayers",   "ambientOcclusion",
+                                 "shadowMap",       "gBufferEmission"};
   auto radiance = image(whzengine::LightingPass::radianceFormat, 4, 4, nullptr, 0);
   constexpr auto sampled = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
   std::array inputs{outputs[1], outputs[3], outputs[0], cameraDepth,
@@ -599,11 +597,11 @@ int main(int argc, char**) {
   for (int i = 0; i < 8; ++i) {
     const auto layout = i == 3 || i == 6 ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
                                          : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    lighting->updateImageDescriptor(lightSet, i, sampled, *inputs[i],
+    lighting->updateImageDescriptor(lightSet, kLighting[i], *inputs[i],
                                     i == 6 ? comparison->vkSampler() : nearest->vkSampler(), layout);
   }
-  lighting->updateBufferDescriptor(lightSet, 8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, *uniform);
-  lighting->updateImageDescriptor(lightSet, 13, sampled, *shadow, nearest->vkSampler(),
+  lighting->updateBufferDescriptor(lightSet, "frame", *uniform);
+  lighting->updateImageDescriptor(lightSet, "shadowDepth", *shadow, nearest->vkSampler(),
                                   VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
   // The nearest-occluder pyramid of the bound shadow map, for PCSS.
   whzengine::ShadowNearestPass shadowNearestPass;
@@ -615,7 +613,7 @@ int main(int argc, char**) {
     const VkDescriptorImageInfo info{shadowNearestPass.sampler().vkSampler(),
                                      pyramid->sampledView, VK_IMAGE_LAYOUT_GENERAL};
     const auto write =
-        whzcore::Pipeline::imageDescriptorWrite(lightSet, 15, sampled, std::span(&info, 1));
+        lighting->descriptorWrite(lightSet, "shadowNearest", std::span(&info, 1));
     lighting->updateDescriptorSets(std::span(&write, 1));
     shadowPyramids.push_back(std::move(pyramid));
   };
@@ -624,7 +622,7 @@ int main(int argc, char**) {
   whzengine::BrdfLut brdfLut;
   brdfLut.init(*ctx, shaders);
   submit([&](VkCommandBuffer cmd) { brdfLut.record(cmd); });
-  lighting->updateImageDescriptor(lightSet, 14, sampled, *brdfLut.texture(), brdfLut.sampler());
+  lighting->updateImageDescriptor(lightSet, "brdfLut", *brdfLut.texture(), brdfLut.sampler());
   BsdfTable table;
   {
     constexpr int size = whzengine::BrdfLut::size;
@@ -650,11 +648,11 @@ int main(int argc, char**) {
   auto environment = environmentPass.create(skyImage);
   std::vector<std::shared_ptr<whzcore::Buffer>> environmentUploads;
   submit([&](VkCommandBuffer cmd) { environmentPass.record(cmd, *environment, environmentUploads); });
-  lighting->updateImageDescriptor(lightSet, 9, sampled, *environment->background,
+  lighting->updateImageDescriptor(lightSet, "domeBackground", *environment->background,
                                   environmentPass.cubeSampler());
-  lighting->updateImageDescriptor(lightSet, 10, sampled, *indirectMap, nearest->vkSampler());
-  lighting->updateImageDescriptor(lightSet, 11, sampled, *radiance, nearest->vkSampler());
-  lighting->updateImageDescriptor(lightSet, 12, sampled, *environment->probe,
+  lighting->updateImageDescriptor(lightSet, "indirectDiffuse", *indirectMap, nearest->vkSampler());
+  lighting->updateImageDescriptor(lightSet, "directRadiance", *radiance, nearest->vkSampler());
+  lighting->updateImageDescriptor(lightSet, "worldProbe", *environment->probe,
                                   environmentPass.cubeSampler());
   const std::array lightViews{lit->vkImageView()};
   const std::array radianceViews{radiance->vkImageView()};
@@ -696,7 +694,7 @@ int main(int argc, char**) {
     uniform->upload();
     submit([&](VkCommandBuffer cmd) {
       transition(cmd, *radiance, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-      DynamicRendering::beginRenderingCmd(ctx->vk(), cmd, {4, 4}, radianceViews, VK_NULL_HANDLE);
+      beginRenderingCmd(ctx->vk(), cmd, {4, 4}, radianceViews, VK_NULL_HANDLE);
       directLighting->bind(cmd);
       directLighting->bindDescriptorSets(cmd, std::span(&lightSet, 1));
       ctx->vk().vkCmdDraw(cmd, 4, 1, 0, 0);
@@ -704,8 +702,7 @@ int main(int argc, char**) {
       transition(cmd, *radiance, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
       transition(cmd, *lit, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
       transition(cmd, *publishedDepth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-      DynamicRendering::beginRenderingCmd(ctx->vk(), cmd, {4, 4}, lightViews,
-                                          publishedDepth->vkImageView());
+      beginRenderingCmd(ctx->vk(), cmd, {4, 4}, lightViews, publishedDepth->vkImageView());
       lighting->bind(cmd);
       lighting->bindDescriptorSets(cmd, std::span(&lightSet, 1));
       ctx->vk().vkCmdDraw(cmd, 4, 1, 0, 0);
@@ -728,7 +725,7 @@ int main(int argc, char**) {
     }
     if (scenario == 4) {
       light.color = glm::vec4(0);
-      lighting->updateImageDescriptor(lightSet, 1, sampled, *zeroRoughMap, nearest->vkSampler());
+      lighting->updateImageDescriptor(lightSet, "gBufferMaterial", *zeroRoughMap, nearest->vkSampler());
     }
     auto result = drawLighting();
     expect(static_cast<const glm::vec4*>(result->map())[pixel], cpuLight(),
@@ -774,9 +771,9 @@ int main(int argc, char**) {
     std::array<whzcore::Texture*, 3> maps{outputs[2].get(), outputs[3].get(), outputs[4].get()};
     if (i >= 0)
       for (int k = 0; k < 3; ++k) maps[k] = layeredMaps[i * 3 + k].get();
-    lighting->updateImageDescriptor(lightSet, 7, sampled, *maps[0], nearest->vkSampler());
-    lighting->updateImageDescriptor(lightSet, 1, sampled, *maps[1], nearest->vkSampler());
-    lighting->updateImageDescriptor(lightSet, 4, sampled, *maps[2], nearest->vkSampler());
+    lighting->updateImageDescriptor(lightSet, "gBufferEmission", *maps[0], nearest->vkSampler());
+    lighting->updateImageDescriptor(lightSet, "gBufferMaterial", *maps[1], nearest->vkSampler());
+    lighting->updateImageDescriptor(lightSet, "gBufferLayers", *maps[2], nearest->vkSampler());
   };
   {
     using whzengine::EnvironmentPass;
@@ -851,10 +848,10 @@ int main(int argc, char**) {
     // World lighting of the uniform dome: diffuse irradiance from spherical
     // harmonics and specular from the prefiltered probe, both occluded by the
     // SSAO, plus its indirect light. Scene lights are off.
-    lighting->updateImageDescriptor(lightSet, 1, sampled, *outputs[3], nearest->vkSampler());
+    lighting->updateImageDescriptor(lightSet, "gBufferMaterial", *outputs[3], nearest->vkSampler());
     glm::vec4 bounce(.05f, .1f, .2f, 0);
     auto bounceMap = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &bounce, 16);
-    lighting->updateImageDescriptor(lightSet, 10, sampled, *bounceMap, nearest->vkSampler());
+    lighting->updateImageDescriptor(lightSet, "indirectDiffuse", *bounceMap, nearest->vkSampler());
     frame = referenceFrame;
     frame.settings.y = 0.f;
     frame.ambientCount = {0, 0, 0, 0};
@@ -894,14 +891,14 @@ int main(int argc, char**) {
              2e-3f);
     }
     bindLayered(-1);
-    lighting->updateImageDescriptor(lightSet, 10, sampled, *indirectMap, nearest->vkSampler());
+    lighting->updateImageDescriptor(lightSet, "indirectDiffuse", *indirectMap, nearest->vkSampler());
 
     // Background pixels show the dome image along the view ray.
     frame.dome.flags.x = 1;
     // Background pixels keep the camera's clear depth (0, reversed).
     const std::array<float, 16> clearDepth{};
     auto emptyDepth = image(VK_FORMAT_D32_SFLOAT, 4, 4, clearDepth.data(), sizeof(clearDepth));
-    lighting->updateImageDescriptor(lightSet, 3, sampled, *emptyDepth, nearest->vkSampler(),
+    lighting->updateImageDescriptor(lightSet, "gBufferDepth", *emptyDepth, nearest->vkSampler(),
                                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
     auto background = drawLighting();
     expect(static_cast<const glm::vec4*>(background->map())[pixel], glm::vec4(radiance, 1),
@@ -927,7 +924,7 @@ int main(int argc, char**) {
                    "a full mip chain\n";
       return 1;
     }
-    lighting->updateImageDescriptor(lightSet, 9, sampled, *dotted->background,
+    lighting->updateImageDescriptor(lightSet, "domeBackground", *dotted->background,
                                     environmentPass.cubeSampler());
     frame.inverseViewRotationProjection =
         glm::inverse(glm::perspective(glm::radians(120.f), 1.f, .1f, 100.f));
@@ -936,9 +933,9 @@ int main(int argc, char**) {
     for (int i = 0; i < 16; ++i)
       expect(minifiedPixels[i], glm::vec4(glm::vec3(frame.dome.scaleMips), 1),
              "Minified dome background", .15f * frame.dome.scaleMips.x);
-    lighting->updateImageDescriptor(lightSet, 9, sampled, *environment->background,
+    lighting->updateImageDescriptor(lightSet, "domeBackground", *environment->background,
                                     environmentPass.cubeSampler());
-    lighting->updateImageDescriptor(lightSet, 3, sampled, *cameraDepth, nearest->vkSampler(),
+    lighting->updateImageDescriptor(lightSet, "gBufferDepth", *cameraDepth, nearest->vkSampler(),
                                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
   }
   std::cout << "PASS: dome sun extraction, energy split, world probe lighting and background\n";
@@ -994,7 +991,7 @@ int main(int argc, char**) {
     // uniform environment, directly integrated over the sphere and through
     // the ambient path.
     whzcore::ShaderCompiler compiler({shaders});
-    const auto spirv = compiler.compile("furnace_test", R"(
+    auto compiled = compiler.compile("furnace_test", R"(
 #include "bsdf.slang"
 [[vk::binding(0, 0)]] Sampler2D brdfLut;
 [[vk::binding(1, 0)]] RWStructuredBuffer<float2> energy;
@@ -1041,11 +1038,11 @@ void main(uint3 id : SV_DispatchThreadID) {
 }
 )", "main");
     constexpr auto computeStage = VK_SHADER_STAGE_COMPUTE_BIT;
-    auto furnace = ctx->createComputePipeline({
+    auto furnace = Pipeline::createCompute(*ctx, {
         .sets = {{0,
                   {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, computeStage},
                    {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, computeStage}}}},
-        .computeShader = ctx->createShaderModule(spirv, computeStage, "main"),
+        .computeShader = ctx->createShaderModule(compiled.spirv, std::move(compiled.interface)),
     });
     constexpr int cases = 4 * 4 * 7;
     auto energy = ctx->createReadbackBuffer(cases * sizeof(glm::vec2),
@@ -1085,8 +1082,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   const glm::vec4 packedSurface = materialTexel(.24f, .35f);
   auto slopedNormals = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &packedNormal, 16);
   auto slopedSurface = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &packedSurface, 16);
-  lighting->updateImageDescriptor(lightSet, 0, sampled, *slopedNormals, nearest->vkSampler());
-  lighting->updateImageDescriptor(lightSet, 1, sampled, *slopedSurface, nearest->vkSampler());
+  lighting->updateImageDescriptor(lightSet, "gBufferNormals", *slopedNormals, nearest->vkSampler());
+  lighting->updateImageDescriptor(lightSet, "gBufferMaterial", *slopedSurface, nearest->vkSampler());
   // The blocking step is half a texel deep: shallower steps, about a tenth
   // of a texel, are within the bend cone (lighting.slang), which takes them
   // as the curved receiver's own surface.
@@ -1101,9 +1098,9 @@ void main(uint3 id : SV_DispatchThreadID) {
       }
     }
     auto slopedShadow = image(VK_FORMAT_D32_SFLOAT, 4, 4, shadowDepth.data(), sizeof(shadowDepth), true);
-    lighting->updateImageDescriptor(lightSet, 6, sampled, *slopedShadow, comparison->vkSampler(),
+    lighting->updateImageDescriptor(lightSet, "shadowMap", *slopedShadow, comparison->vkSampler(),
                                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
-    lighting->updateImageDescriptor(lightSet, 13, sampled, *slopedShadow, nearest->vkSampler(),
+    lighting->updateImageDescriptor(lightSet, "shadowDepth", *slopedShadow, nearest->vkSampler(),
                                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
     bindShadowPyramid(slopedShadow);
     light.shadow = glm::vec4(0);
@@ -1146,9 +1143,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     auto planeShadow = image(VK_FORMAT_D32_SFLOAT, size, size, planeDepth.data(),
                              planeDepth.size() * sizeof(float), true);
-    lighting->updateImageDescriptor(lightSet, 6, sampled, *planeShadow, comparison->vkSampler(),
+    lighting->updateImageDescriptor(lightSet, "shadowMap", *planeShadow, comparison->vkSampler(),
                                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
-    lighting->updateImageDescriptor(lightSet, 13, sampled, *planeShadow, nearest->vkSampler(),
+    lighting->updateImageDescriptor(lightSet, "shadowDepth", *planeShadow, nearest->vkSampler(),
                                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
     bindShadowPyramid(planeShadow);
     light.shadow = {.5f, 0, 1, whzengine::detail::FrameData::ShadowPCSSOrthographic};
@@ -1171,11 +1168,11 @@ void main(uint3 id : SV_DispatchThreadID) {
                     facingSurface = materialTexel(.24f, .35f);
     auto facingNormals = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &facingNormal, 16);
     auto facingSurfaces = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &facingSurface, 16);
-    lighting->updateImageDescriptor(lightSet, 0, sampled, *facingNormals, nearest->vkSampler());
-    lighting->updateImageDescriptor(lightSet, 1, sampled, *facingSurfaces, nearest->vkSampler());
+    lighting->updateImageDescriptor(lightSet, "gBufferNormals", *facingNormals, nearest->vkSampler());
+    lighting->updateImageDescriptor(lightSet, "gBufferMaterial", *facingSurfaces, nearest->vkSampler());
     const auto soft = planeShadowVisibility(edge, .01f, glm::vec2(0));
-    lighting->updateImageDescriptor(lightSet, 0, sampled, *slopedNormals, nearest->vkSampler());
-    lighting->updateImageDescriptor(lightSet, 1, sampled, *slopedSurface, nearest->vkSampler());
+    lighting->updateImageDescriptor(lightSet, "gBufferNormals", *slopedNormals, nearest->vkSampler());
+    lighting->updateImageDescriptor(lightSet, "gBufferMaterial", *slopedSurface, nearest->vkSampler());
     const float lit = cpuLight(1.f).r, dark = cpuLight(0.f).r;
     const float visibility = (soft.r - dark) / (lit - dark);
     if (!(visibility > .7f && visibility < .97f)) {
@@ -1191,8 +1188,8 @@ void main(uint3 id : SV_DispatchThreadID) {
                     facingSurface = materialTexel(.24f, .35f);
     auto facingNormals = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &facingNormal, 16);
     auto facingSurfaces = image(VK_FORMAT_R32G32B32A32_SFLOAT, 1, 1, &facingSurface, 16);
-    lighting->updateImageDescriptor(lightSet, 0, sampled, *facingNormals, nearest->vkSampler());
-    lighting->updateImageDescriptor(lightSet, 1, sampled, *facingSurfaces, nearest->vkSampler());
+    lighting->updateImageDescriptor(lightSet, "gBufferNormals", *facingNormals, nearest->vkSampler());
+    lighting->updateImageDescriptor(lightSet, "gBufferMaterial", *facingSurfaces, nearest->vkSampler());
     constexpr int size = 1024;
     std::vector<float> creaseDepth(size_t(size) * size);
     for (int y = 0; y < size; ++y)
@@ -1203,9 +1200,9 @@ void main(uint3 id : SV_DispatchThreadID) {
       }
     auto crease = image(VK_FORMAT_D32_SFLOAT, size, size, creaseDepth.data(),
                         creaseDepth.size() * sizeof(float), true);
-    lighting->updateImageDescriptor(lightSet, 6, sampled, *crease, comparison->vkSampler(),
+    lighting->updateImageDescriptor(lightSet, "shadowMap", *crease, comparison->vkSampler(),
                                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
-    lighting->updateImageDescriptor(lightSet, 13, sampled, *crease, nearest->vkSampler(),
+    lighting->updateImageDescriptor(lightSet, "shadowDepth", *crease, nearest->vkSampler(),
                                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
     bindShadowPyramid(crease);
     for (const float mode : {float(whzengine::detail::FrameData::ShadowPCF),
@@ -1216,8 +1213,8 @@ void main(uint3 id : SV_DispatchThreadID) {
              mode == 0 ? "PCF crease acne" : "PCSS crease acne", halfTolerance(cpuLight(1.f)));
     }
     light.shadow = glm::vec4(0);
-    lighting->updateImageDescriptor(lightSet, 0, sampled, *slopedNormals, nearest->vkSampler());
-    lighting->updateImageDescriptor(lightSet, 1, sampled, *slopedSurface, nearest->vkSampler());
+    lighting->updateImageDescriptor(lightSet, "gBufferNormals", *slopedNormals, nearest->vkSampler());
+    lighting->updateImageDescriptor(lightSet, "gBufferMaterial", *slopedSurface, nearest->vkSampler());
   }
   std::cout << "PASS: PCF and PCSS sloped receivers, PCSS contact shadow and outer penumbra, "
                "crease acne\n";
@@ -1259,23 +1256,24 @@ void main(uint3 id : SV_DispatchThreadID) {
   ssaoPass.initPipeline(*ctx, shaders);
   auto scan = ssaoPass.pipeline();
   auto scanSet = scan->allocateDescriptorSet();
-  scan->updateImageDescriptor(scanSet, 1, sampled, *normals, nearest->vkSampler());
-  scan->updateBufferDescriptor(scanSet, 4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, *uniform);
-  scan->updateImageDescriptor(scanSet, 5, sampled, *dark, nearest->vkSampler());
-  struct SSAOConstants {
-    glm::mat4 projection = whzengine::OrthographicProjection(-1, 1, -1, 1, .1, 10);
-    glm::uvec2 resolution{4, 4};
-    uint32_t frame = 0;
-    float radius = .5f;
+  scan->updateImageDescriptor(scanSet, "gBufferNormals", *normals, nearest->vkSampler());
+  scan->updateBufferDescriptor(scanSet, "frame", *uniform);
+  scan->updateImageDescriptor(scanSet, "directRadiance", *dark, nearest->vkSampler());
+  struct SSAOConstants : whzengine::SSAOPass::Constants {
+    SSAOConstants() {
+      projection = whzengine::OrthographicProjection(-1, 1, -1, 1, .1, 10);
+      resolution = {4, 4};
+      radius = .5f;
+    }
   };
-  static_assert(sizeof(SSAOConstants) == whzengine::SSAOPass::constantsSize);
+  static_assert(sizeof(SSAOConstants) == sizeof(whzengine::SSAOPass::Constants));
   // Dispatch, then read back {bent normal, visibility} and indirect light.
   auto runScan = [&](const SSAOConstants& constants) {
     const uint32_t size = constants.resolution.x;
     std::array targets{scanTarget(size), scanTarget(size)};
-    scan->updateImageDescriptor(scanSet, 2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, *targets[0],
+    scan->updateImageDescriptor(scanSet, "outputHorizon", *targets[0],
                                 VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);
-    scan->updateImageDescriptor(scanSet, 6, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, *targets[1],
+    scan->updateImageDescriptor(scanSet, "outputIndirect", *targets[1],
                                 VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);
     std::array<std::shared_ptr<whzcore::Buffer>, 2> readback;
     for (auto& buffer : readback)
@@ -1305,11 +1303,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     return values;
   };
   for (uint32_t scenario = 0; scenario < 6; ++scenario) {
-    scan->updateImageDescriptor(scanSet, 0, sampled,
+    scan->updateImageDescriptor(scanSet, "gBufferDepth",
                                 scenario < 3 ? *quadDepth : *emptyScanDepth,
                                 nearest->vkSampler(), depthReadOnly);
     SSAOConstants constants;
-    constants.frame = scenario;
+    constants.frameIdx = scenario;
     const auto [horizon, indirect] = runScan(constants);
     const glm::vec4 expected = scenario < 3 ? glm::vec4(0, 0, 1, 1) : glm::vec4(0, 0, 0, 1);
     expect(horizon[pixel], expected, "SSAO flat plane/background", 2e-3f);
@@ -1358,9 +1356,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     uniform->copyDataToBuffer(&frame, sizeof(frame));
     uniform->upload();
     auto positionsDepth = depthOf(positions, 32, constants.projection, view);
-    scan->updateImageDescriptor(scanSet, 0, sampled, *positionsDepth, nearest->vkSampler(),
+    scan->updateImageDescriptor(scanSet, "gBufferDepth", *positionsDepth, nearest->vkSampler(),
                                 depthReadOnly);
-    scan->updateImageDescriptor(scanSet, 1, sampled, *normalsMap, nearest->vkSampler());
+    scan->updateImageDescriptor(scanSet, "gBufferNormals", *normalsMap, nearest->vkSampler());
     const auto [horizon, indirect] = runScan(constants);
     auto at = [](const std::vector<glm::vec4>& values, int x, int y) {
       return values[y * 32 + x];
@@ -1394,8 +1392,8 @@ void main(uint3 id : SV_DispatchThreadID) {
                                 emitted.size() * sizeof(glm::vec4));
         auto facingMap = image(VK_FORMAT_R32G32B32A32_SFLOAT, 32, 32, facing.data(),
                                facing.size() * sizeof(glm::vec4));
-        scan->updateImageDescriptor(scanSet, 1, sampled, *facingMap, nearest->vkSampler());
-        scan->updateImageDescriptor(scanSet, 5, sampled, *emittedMap, nearest->vkSampler());
+        scan->updateImageDescriptor(scanSet, "gBufferNormals", *facingMap, nearest->vkSampler());
+        scan->updateImageDescriptor(scanSet, "directRadiance", *emittedMap, nearest->vkSampler());
         const auto [_, lit] = runScan(constants);
         const glm::vec4 contact = at(lit, 16, 17);
         if (contact.r < .01f || std::abs(contact.g / contact.r - .5f) > .01f ||
@@ -1404,7 +1402,7 @@ void main(uint3 id : SV_DispatchThreadID) {
           throw std::runtime_error("SSAO indirect light is missing or unbounded");
         if (glm::length(at(lit, 16, 30)) > 0 || glm::length(at(lit, 16, 5)) > 0)
           throw std::runtime_error("SSAO indirect light reached unoccluded pixels");
-        scan->updateImageDescriptor(scanSet, 5, sampled, *dark, nearest->vkSampler());
+        scan->updateImageDescriptor(scanSet, "directRadiance", *dark, nearest->vkSampler());
       }
     } else {
       for (size_t i = 0; i < baseline.size(); ++i)
@@ -1458,7 +1456,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     uniform->copyDataToBuffer(&frame, sizeof(frame));
     uniform->upload();
     whzcore::ShaderCompiler compiler({shaders});
-    const auto spirv = compiler.compile("reconstruct_test", R"(
+    auto compiled = compiler.compile("reconstruct_test", R"(
 #define FRAME_BINDING 1
 #include "frame.slang"
 [[vk::binding(0, 0)]] Sampler2D<float> cameraDepth;
@@ -1473,12 +1471,12 @@ void main(uint3 id : SV_DispatchThreadID) {
 }
 )", "main");
     constexpr auto computeStage = VK_SHADER_STAGE_COMPUTE_BIT;
-    auto reconstruct = ctx->createComputePipeline({
+    auto reconstruct = Pipeline::createCompute(*ctx, {
         .sets = {{0,
                   {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, computeStage},
                    {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, computeStage},
                    {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, computeStage}}}},
-        .computeShader = ctx->createShaderModule(spirv, computeStage, "main"),
+        .computeShader = ctx->createShaderModule(compiled.spirv, std::move(compiled.interface)),
     });
     auto reconstructed = ctx->createReadbackBuffer(16 * sizeof(glm::vec4),
                                                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);

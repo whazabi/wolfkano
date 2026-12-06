@@ -10,6 +10,7 @@
 
 #include "core/DynamicRendering.h"
 #include "core/Buffer.h"
+#include "core/Pipeline.h"
 #include "core/ShaderModule.h"
 #include "core/Texture.h"
 #include "engine/Renderer.h"
@@ -48,9 +49,9 @@ int main() {
           VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
           {extent.width, extent.height, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT));
 
-    const auto vs = context.createShaderModule(PARITY_SHADER, VK_SHADER_STAGE_VERTEX_BIT,
+    const auto vs = context.createShaderModule(ATTACHMENT_SHADER, VK_SHADER_STAGE_VERTEX_BIT,
                                                "vertexMain");
-    const auto fs_ = context.createShaderModule(PARITY_SHADER, VK_SHADER_STAGE_FRAGMENT_BIT,
+    const auto fs_ = context.createShaderModule(ATTACHMENT_SHADER, VK_SHADER_STAGE_FRAGMENT_BIT,
                                                 "fragmentMain");
     const VkShaderStageFlags stages =
         VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -62,20 +63,23 @@ int main() {
     desc.viewport = extent;
     desc.cullMode = VK_CULL_MODE_NONE;
     desc.depthTestEnabled = desc.depthWriteEnabled = false;
-    auto base = context.createGraphicsPipeline(desc, "base");
+    auto base = whzcore::Pipeline::createGraphics(context, desc, "base");
 
     auto derivedDesc = desc;
     derivedDesc.pushConstants.clear();
     derivedDesc.layoutFrom = base;
-    const auto derived = context.createGraphicsPipeline(derivedDesc, "derived");
+    const auto derived = whzcore::Pipeline::createGraphics(context, derivedDesc, "derived");
     Check(derived->vkPipelineLayout() == base->vkPipelineLayout(),
           "layoutFrom did not share the layout");
+    Check(&derived->layout() == &base->layout(), "layoutFrom copied layout metadata");
+    Check(base->pushConstantStages() == stages && derived->pushConstantStages() == stages,
+          "layoutFrom did not preserve the push constant stage mask");
 
     bool rejected = false;
     try {
       auto invalid = derivedDesc;
       invalid.pushConstants = desc.pushConstants;
-      context.createGraphicsPipeline(invalid, "invalid");
+      whzcore::Pipeline::createGraphics(context, invalid, "invalid");
     } catch (const std::invalid_argument&) {
       rejected = true;
     }
@@ -93,11 +97,11 @@ int main() {
                                               {.color = {.int32 = {-1, 0, 0, 0}}}}};
     const std::array<VkImageView, 2> views{targets[0]->vkImageView(),
                                            targets[1]->vkImageView()};
-    whzcore::DynamicRendering::beginRenderingCmd(vk, cmd, extent, views, VK_NULL_HANDLE,
-                                                 clears, VK_ATTACHMENT_LOAD_OP_CLEAR);
+    whzcore::beginRenderingCmd(vk, cmd, extent, views, VK_NULL_HANDLE, clears,
+                               VK_ATTACHMENT_LOAD_OP_CLEAR);
     derived->bind(cmd);
     const Draw draw{0.f, .5f, 7};  // id 7 renders red
-    derived->updatePushConstants(cmd, stages, sizeof(draw), &draw);
+    derived->updatePushConstants(cmd, derived->pushConstantStages(), sizeof(draw), &draw);
     vk.vkCmdDraw(cmd, 3, 1, 0, 0);
     vk.vkCmdEndRendering(cmd);
     targets[0]->transitionImageLayout(cmd, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);

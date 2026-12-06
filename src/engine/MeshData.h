@@ -9,7 +9,7 @@
 
 namespace whzengine {
 
-// The mesh examples and deferred renderer upload these records directly to shaders.
+// The deferred renderer uploads these records directly to shaders.
 struct Vertex {
   glm::vec3 position;
   glm::vec3 normal = glm::vec3();
@@ -34,32 +34,6 @@ struct LineVertex {
   glm::vec3 position;
   glm::vec3 color;
 };
-
-struct Material {
-  int32_t baseColorTextureId = -1;
-  int32_t baseColorSamplerId = -1;
-  int32_t metallicRoughnessTextureId = -1;
-  int32_t metallicRoughnessSamplerId = -1;
-  int32_t normalTextureId = -1;
-  int32_t normalSamplerId = -1;
-  int32_t emissiveTextureId = -1;
-  int32_t emissiveSamplerId = -1;
-  float metallicFactor = 1.0f;
-  float roughnessFactor = 1.0f;
-  glm::vec2 padding;
-  glm::vec4 baseColor;
-};
-static_assert(sizeof(Material) == 64 && offsetof(Material, metallicFactor) == 32 &&
-              offsetof(Material, baseColor) == 48);
-
-struct IndirectDrawAndMeshData {
-  VkDrawIndexedIndirectCommand command;
-  uint32_t meshIndex;
-  int32_t materialIndex;
-};
-static_assert(sizeof(IndirectDrawAndMeshData) == 28 &&
-              offsetof(IndirectDrawAndMeshData, meshIndex) == 20 &&
-              offsetof(IndirectDrawAndMeshData, materialIndex) == 24);
 
 // Draw record of the deferred renderer (SurfaceDrawCommand in common.slang).
 // A batch's commands are sorted by bin, one bin per G-buffer shader, and each
@@ -113,8 +87,8 @@ static_assert(sizeof(DefaultMaterialParams) == 32);
 // object-space vertices, so moving an object rewrites only this record.
 struct DrawTransform {
   glm::mat4 model{1};
-  glm::mat4 normal{1};                 // Inverse transpose of the upper 3x3
-  glm::vec4 handedness{1, 0, 0, 0};   // x: -1 for mirroring transforms
+  glm::mat4 normal{1};               // Inverse transpose of the upper 3x3
+  glm::vec4 handedness{1, 0, 0, 0};  // x: -1 for mirroring transforms
 };
 static_assert(sizeof(DrawTransform) == 144);
 inline DrawTransform MakeDrawTransform(const glm::mat4& model) {

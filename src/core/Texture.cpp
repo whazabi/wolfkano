@@ -24,6 +24,8 @@ Texture::Texture(const Context& ctx, VkImageType type, VkFormat format,
       _numLayers(numLayers),
       _multiView(multiView),
       _generateMips(genMips),
+      _viewType(
+          utils::imageTypeToImageViewType(_type, _flags, _multiView || _numLayers > 1)),
       _msaaSamples(msaaSamples),
       _imageTiling(tiling),
       _debugName(name) {
@@ -71,14 +73,9 @@ Texture::Texture(const Context& ctx, VkImageType type, VkFormat format,
 
   _context.setVkObjectName(_image, VK_OBJECT_TYPE_IMAGE, "Image: " + _debugName);
 
-  const VkImageViewType imageViewType =
-      utils::imageTypeToImageViewType(type, flags, multiView);
-
-  _viewType = imageViewType;
-
-  _imageView = createImageView(_context, _viewType, _format, _mipLevels,
-                               _multiView ? VK_REMAINING_ARRAY_LAYERS : _numLayers,
-                               _debugName);
+  _imageView =
+      createImageView(_context, _viewType, _format, _mipLevels,
+                      _multiView ? VK_REMAINING_ARRAY_LAYERS : _numLayers, _debugName);
 }
 
 Texture::Texture(const Context& ctx, VkDevice dev, VkImage img, VkFormat format,
@@ -91,20 +88,19 @@ Texture::Texture(const Context& ctx, VkDevice dev, VkImage img, VkFormat format,
       _numLayers(numLayers),
       _multiView(multiView),
       _ownVkImage(false),
+      _viewType(
+          utils::imageTypeToImageViewType(_type, _flags, _multiView || _numLayers > 1)),
       _debugName(name) {
   _context.setVkObjectName(_image, VK_OBJECT_TYPE_IMAGE, "Image: " + _debugName);
 
-  _imageView = createImageView(
-      _context, !multiView ? VK_IMAGE_VIEW_TYPE_2D : VK_IMAGE_VIEW_TYPE_2D_ARRAY, _format,
-      1, _multiView ? VK_REMAINING_ARRAY_LAYERS : _numLayers, _debugName);
+  _imageView =
+      createImageView(_context, _viewType, _format, 1,
+                      _multiView ? VK_REMAINING_ARRAY_LAYERS : _numLayers, _debugName);
 }
 
 Texture::~Texture() {
   for (const auto& imageView : _layerViews)
     _context.vk().vkDestroyImageView(_context.device(), imageView.second, nullptr);
-  for (const auto& imageView : _imageViewFramebuffers) {
-    _context.vk().vkDestroyImageView(_context.device(), imageView.second, nullptr);
-  }
 
   _context.vk().vkDestroyImageView(_context.device(), _imageView, nullptr);
 
@@ -116,42 +112,10 @@ Texture::~Texture() {
 VkImageView Texture::vkLayerView(uint32_t layer) {
   ASSERT(_type == VK_IMAGE_TYPE_2D && layer < _numLayers, "Invalid 2D texture layer");
   if (auto it = _layerViews.find(layer); it != _layerViews.end()) return it->second;
-  auto view = createImageView(_context, VK_IMAGE_VIEW_TYPE_2D, _format, 1, 1,
-                              _debugName, layer);
+  auto view =
+      createImageView(_context, VK_IMAGE_VIEW_TYPE_2D, _format, 1, 1, _debugName, layer);
   _layerViews.emplace(layer, view);
   return view;
-}
-
-VkImageView Texture::vkImageView(uint32_t mipLevel) {
-  ASSERT(mipLevel == UINT32_MAX || mipLevel < _mipLevels, "Invalid mip level");
-
-  if (mipLevel == UINT32_MAX) {
-    return _imageView;
-  }
-
-  if (!_imageViewFramebuffers.contains(mipLevel)) {
-    const VkImageViewType imageViewType =
-        utils::imageTypeToImageViewType(_type, _flags, _multiView);
-
-    _imageViewFramebuffers[mipLevel] =
-        createImageView(_context, imageViewType, _format, 1, VK_REMAINING_ARRAY_LAYERS,
-                        "Image View for Framebuffer: " + _debugName);
-  }
-  return _imageViewFramebuffers[mipLevel];
-}
-
-void Texture::uploadAndGenMips(VkCommandBuffer cmdBuffer, const Buffer* stagingBuffer,
-                               const void* data) {
-  uploadOnly(cmdBuffer, stagingBuffer, data);
-  _context.beginDebugUtilsLabel(cmdBuffer,
-                                "Transition to Shader_Read_Only & Generate mips",
-                                {1.0f, 0.0f, 0.0f, 1.0f});
-  generateMips(cmdBuffer);
-  if (_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
-    transitionImageLayout(cmdBuffer, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-  }
-
-  _context.endDebugUtilsLabel(cmdBuffer);
 }
 
 void Texture::uploadOnly(VkCommandBuffer cmdBuffer, const Buffer* stagingBuffer,
@@ -401,8 +365,8 @@ void Texture::generateMips(VkCommandBuffer cmdBuffer) {
 
   _context.beginDebugUtilsLabel(cmdBuffer, "Generate Mips", {0.0f, 1.0f, 0.0f, 1.0f});
   VkFormatProperties formatProps;
-  _context.instanceVk().vkGetPhysicalDeviceFormatProperties(_context.physicalDevice().vkPhysicalDevice(),
-                                      _format, &formatProps);
+  _context.instanceVk().vkGetPhysicalDeviceFormatProperties(
+      _context.physicalDevice().vkPhysicalDevice(), _format, &formatProps);
 
   ASSERT(formatProps.optimalTilingFeatures &
              VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT,
@@ -546,8 +510,8 @@ std::vector<std::shared_ptr<VkImageView>> Texture::generateViewForMips() {
             },
     };
 
-    output.emplace_back(new VkImageView(VK_NULL_HANDLE),
-        [context = &_context](VkImageView* view) {
+    output.emplace_back(
+        new VkImageView(VK_NULL_HANDLE), [context = &_context](VkImageView* view) {
           if (*view) context->vk().vkDestroyImageView(context->device(), *view, nullptr);
           delete view;
         });

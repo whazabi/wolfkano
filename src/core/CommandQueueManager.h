@@ -34,7 +34,6 @@ class CommandQueueManager {
 
   void waitForCompletion();
 
-  void waitForAllCompletions();
 
   VkCommandBuffer getCmdBufferToBegin();
 

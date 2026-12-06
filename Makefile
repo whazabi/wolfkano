@@ -5,7 +5,7 @@ GENERATOR ?= auto
 
 .PHONY: all configure build hydra clean rebuild debug release vcpkg-config install \
 	test test-hydra update-hydra-golden \
-	run-triangle run-mesh run-mesh-direct run-mesh-indirect run-gpu-culling run-deferred help
+	run-deferred help
 
 all: build
 
@@ -98,18 +98,9 @@ update-hydra-golden:
 	@echo "The current Hydra tests do not use golden images. Run make test-hydra." >&2
 	@exit 1
 
-run-triangle: EXAMPLE_DIR = triangle
-run-triangle: EXAMPLE = Triangle
-run-mesh: EXAMPLE = Mesh
-run-mesh-direct: EXAMPLE = MeshDirect
-run-mesh-indirect: EXAMPLE = MeshIndirect
-run-gpu-culling: EXAMPLE = MeshGPUCull
-run-deferred: EXAMPLE = Deferred
-
-EXAMPLE_DIR = mesh
-run-triangle run-mesh run-mesh-direct run-mesh-indirect run-gpu-culling run-deferred: build
-	@cd "$(BUILD_DIR)/src/examples/$(EXAMPLE_DIR)" && \
-		if [ -x "$(CONFIG)/$(EXAMPLE)" ]; then "./$(CONFIG)/$(EXAMPLE)"; else "./$(EXAMPLE)"; fi
+run-deferred: build
+	@cd "$(BUILD_DIR)/src/example" && \
+		if [ -x "$(CONFIG)/Deferred" ]; then "./$(CONFIG)/Deferred"; else "./Deferred"; fi
 
 help:
 	@echo "WHAZABI Renderer build targets"
@@ -117,8 +108,7 @@ help:
 	@echo "  hydra builds the hdWolfi plugin (e.g. make hydra CONFIG=Release)"
 	@echo "  vcpkg-config resets the CMake cache and configures with vcpkg"
 	@echo "  install, test, test-hydra"
-	@echo "  run-triangle, run-mesh, run-mesh-direct, run-mesh-indirect"
-	@echo "  run-gpu-culling, run-deferred"
+	@echo "  run-deferred runs the deferred example"
 	@echo ""
 	@echo "Configuration: CONFIG=Debug|Release (default: Debug)"
 	@echo "Unix: GENERATOR=auto|ninja|make (or a full CMake generator name)"

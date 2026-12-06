@@ -4,7 +4,7 @@
 #include <span>
 #include <string>
 
-#include "SlangInclude.h"
+#include "ShaderInterface.h"
 
 namespace whzcore {
 
@@ -14,25 +14,18 @@ class ShaderModule final {
  public:
   ShaderModule(const ShaderModule&) = delete;
   ShaderModule& operator=(const ShaderModule&) = delete;
-  ShaderModule(const Context* ctx, slang::ISession& session, const std::string& filePath,
-               VkShaderStageFlagBits stages, const std::string& entryPointName);
-  // From SPIR-V compiled elsewhere, e.g. by ShaderCompiler on a worker thread.
-  ShaderModule(const Context* ctx, std::span<const uint32_t> spirv,
-               VkShaderStageFlagBits stages, const std::string& entryPointName);
+  ShaderModule(const Context* ctx, std::span<const uint32_t> spirv, ShaderInterface interface);
   ~ShaderModule();
 
   VkShaderModule vkShaderModule() const { return _vkShaderModule; }
-  VkShaderStageFlagBits vkShaderStageFlags() const { return _vkStageFlags; }
-  const std::string& entryPoint() const { return _entryPoint; }
+  VkShaderStageFlagBits vkShaderStageFlags() const { return _interface.stage; }
+  const std::string& entryPoint() const { return _interface.entryPoint; }
+  const ShaderInterface& interface() const { return _interface; }
 
  private:
-  friend class Context;
-  void create(std::span<const uint32_t> spirv);
-
   const Context* _context = nullptr;
   VkShaderModule _vkShaderModule = VK_NULL_HANDLE;
-  VkShaderStageFlagBits _vkStageFlags;
-  std::string _entryPoint;
+  ShaderInterface _interface;
 };
 
 }  // namespace whzcore

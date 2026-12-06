@@ -6,10 +6,8 @@
 #include <span>
 
 #include "core/Buffer.h"
-#include "core/CommandQueueManager.h"
 #include "core/Context.h"
-#include "engine/Camera.h"
-#include "engine/RingBuffer.h"
+#include "core/Pipeline.h"
 
 namespace whzengine {
 
@@ -24,6 +22,10 @@ class CullingComputePass {
     DESCRIPTOR_SET_COUNT,
   };
   using DescriptorSets = std::array<VkDescriptorSet, DESCRIPTOR_SET_COUNT>;
+  // The culling.slang parameter of each set; initPipeline checks the numbers.
+  static constexpr std::array<const char*, DESCRIPTOR_SET_COUNT> setParameters{
+      "meshBboxDatas", "inputIndirectDraws", "outputIndirectDraws", "outputDrawCount",
+      "viewData"};
 
   void initPipeline(whzcore::Context& context, const std::string& shaderDirectory);
   // Compacts visible draws (SurfaceDrawCommand) per bin: bin b's draws start
@@ -34,45 +36,14 @@ class CullingComputePass {
               const whzcore::Buffer& drawCount, uint32_t candidateCount,
               std::span<const uint32_t> binFirst);
   std::shared_ptr<whzcore::Pipeline> pipeline() const { return _pipeline; }
-  struct MeshBBoxBuffer {
-    glm::vec4 center;
-    glm::vec4 extents;
-  };
-
+  // The camera frustum uniform (viewData).
   struct ViewBuffer {
     alignas(16) std::array<glm::vec4, 6> frustumPlanes;
   };
 
-  CullingComputePass() = default;
-
-  void init(whzcore::Context* context, Camera* camera, std::vector<MeshBBoxBuffer> bounds,
-            std::shared_ptr<whzcore::Buffer> inputIndirectBuffer,
-            const std::string& shaderDirectory);
-
-  void upload(whzcore::CommandQueueManager& cmdMgr);
-
-  void cull(VkCommandBuffer cmd, int frameId);
-
-  std::shared_ptr<whzcore::Buffer> culledIndirectDrawBuffer() {
-    return _outputIndirectDrawBuffer;
-  }
-  std::shared_ptr<whzcore::Buffer> culledIndirectDrawCountBuffer() {
-    return _outputIndirectDrawCountBuffer;
-  }
-
  private:
   std::shared_ptr<whzcore::Pipeline> _pipeline;
   whzcore::Context* _context = nullptr;
-  Camera* _camera = nullptr;
-
-  std::shared_ptr<RingBuffer> _camFrustumBuffer;
-  std::vector<DescriptorSets> _windowSets;
-  std::shared_ptr<whzcore::Buffer> _meshBBoxBuffer;
-  std::shared_ptr<whzcore::Buffer> _inputIndirectDrawBuffer;
-  std::shared_ptr<whzcore::Buffer> _outputIndirectDrawBuffer;
-  std::shared_ptr<whzcore::Buffer> _outputIndirectDrawCountBuffer;
-
-  std::vector<MeshBBoxBuffer> _meshesBBoxData;
 };
 
 }  // namespace whzengine

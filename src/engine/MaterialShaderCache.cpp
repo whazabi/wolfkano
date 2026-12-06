@@ -24,14 +24,16 @@ std::string KeyName(uint64_t key) {
   return name;
 }
 
-// SPIR-V cache files: this header, then the G-buffer and shadow words.
+// SPIR-V cache files: this header, then the G-buffer and shadow words, then
+// their serialized interfaces (whzcore::serialize).
 struct SpirvFileHeader {
-  uint32_t magic = 0x56505357;  // "WSPV"
+  uint32_t magic = 0x776F6C66;  // "WSPV"
   uint32_t version = 1;
   uint64_t key = 0, fingerprint = 0;
   uint32_t gbufferWords = 0, shadowWords = 0;
+  uint32_t gbufferInterfaceBytes = 0, shadowInterfaceBytes = 0;
 };
-static_assert(sizeof(SpirvFileHeader) == 32);
+static_assert(sizeof(SpirvFileHeader) == 40);
 
 std::filesystem::path SpirvFile(const std::string& directory, uint64_t key,
                                 uint64_t fingerprint) {
@@ -39,8 +41,10 @@ std::filesystem::path SpirvFile(const std::string& directory, uint64_t key,
          (KeyName(material::ShaderKey(KeyName(key) + KeyName(fingerprint))) + ".spv");
 }
 
+// False for missing, foreign, stale or damaged files, which are then recompiled.
 bool ReadSpirv(const std::filesystem::path& file, uint64_t key, uint64_t fingerprint,
-               std::vector<uint32_t>& gbuffer, std::vector<uint32_t>& shadow) {
+               whzcore::CompiledEntryPoint& gbuffer,
+               whzcore::CompiledEntryPoint& shadow) {
   std::ifstream in(file, std::ios::binary);
   if (!in) return false;
   const std::string data{std::istreambuf_iterator<char>(in), {}};
@@ -51,37 +55,59 @@ bool ReadSpirv(const std::filesystem::path& file, uint64_t key, uint64_t fingerp
       header.key != key || header.fingerprint != fingerprint || !header.gbufferWords ||
       !header.shadowWords ||
       data.size() != sizeof(header) +
-                         4ull * (uint64_t(header.gbufferWords) + header.shadowWords))
+                         4ull * (uint64_t(header.gbufferWords) + header.shadowWords) +
+                         header.gbufferInterfaceBytes + header.shadowInterfaceBytes)
     return false;
-  gbuffer.resize(header.gbufferWords);
-  shadow.resize(header.shadowWords);
-  std::memcpy(gbuffer.data(), data.data() + sizeof(header), gbuffer.size() * 4);
-  std::memcpy(shadow.data(), data.data() + sizeof(header) + gbuffer.size() * 4,
-              shadow.size() * 4);
+  const auto* bytes = reinterpret_cast<const uint8_t*>(data.data()) + sizeof(header);
+  auto words = [&](std::vector<uint32_t>& out, uint32_t count) {
+    out.resize(count);
+    std::memcpy(out.data(), bytes, count * 4ull);
+    bytes += count * 4ull;
+  };
+  words(gbuffer.spirv, header.gbufferWords);
+  words(shadow.spirv, header.shadowWords);
+  try {
+    gbuffer.interface =
+        whzcore::deserializeShaderInterface({bytes, header.gbufferInterfaceBytes});
+    bytes += header.gbufferInterfaceBytes;
+    shadow.interface =
+        whzcore::deserializeShaderInterface({bytes, header.shadowInterfaceBytes});
+  } catch (const std::exception&) {
+    return false;
+  }
   return true;
 }
 
 // Written to a temporary file and renamed, so concurrent writers and crashes
 // never leave a torn file under the final name.
 bool WriteSpirv(const std::filesystem::path& file, uint64_t key, uint64_t fingerprint,
-                const std::vector<uint32_t>& gbuffer, const std::vector<uint32_t>& shadow) {
+                const whzcore::CompiledEntryPoint& gbuffer,
+                const whzcore::CompiledEntryPoint& shadow) {
   static std::atomic<uint64_t> counter{0};
   std::error_code error;
   std::filesystem::create_directories(file.parent_path(), error);
-  const auto temporary =
-      std::filesystem::path(file).concat(".tmp" + std::to_string(counter++) + "-" +
-                                         KeyName(uint64_t(std::hash<std::thread::id>{}(
-                                             std::this_thread::get_id()))));
+  const auto temporary = std::filesystem::path(file).concat(
+      ".tmp" + std::to_string(counter++) + "-" +
+      KeyName(uint64_t(std::hash<std::thread::id>{}(std::this_thread::get_id()))));
+  const auto gbufferInterface = whzcore::serialize(gbuffer.interface);
+  const auto shadowInterface = whzcore::serialize(shadow.interface);
   SpirvFileHeader header;
   header.key = key;
   header.fingerprint = fingerprint;
-  header.gbufferWords = uint32_t(gbuffer.size());
-  header.shadowWords = uint32_t(shadow.size());
+  header.gbufferWords = uint32_t(gbuffer.spirv.size());
+  header.shadowWords = uint32_t(shadow.spirv.size());
+  header.gbufferInterfaceBytes = uint32_t(gbufferInterface.size());
+  header.shadowInterfaceBytes = uint32_t(shadowInterface.size());
   {
     std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-    out.write(reinterpret_cast<const char*>(&header), sizeof(header));
-    out.write(reinterpret_cast<const char*>(gbuffer.data()), std::streamsize(gbuffer.size() * 4));
-    out.write(reinterpret_cast<const char*>(shadow.data()), std::streamsize(shadow.size() * 4));
+    auto write = [&](const void* data, size_t bytes) {
+      out.write(static_cast<const char*>(data), std::streamsize(bytes));
+    };
+    write(&header, sizeof(header));
+    write(gbuffer.spirv.data(), gbuffer.spirv.size() * 4);
+    write(shadow.spirv.data(), shadow.spirv.size() * 4);
+    write(gbufferInterface.data(), gbufferInterface.size());
+    write(shadowInterface.data(), shadowInterface.size());
     if (!out) {
       std::filesystem::remove(temporary, error);
       return false;
@@ -117,7 +143,8 @@ MaterialShaderCache::~MaterialShaderCache() {
   if (_pool) _pool->wait();
 }
 
-bool MaterialShaderCache::Request(const std::shared_ptr<const material::MaterialShader>& shader) {
+bool MaterialShaderCache::Request(
+    const std::shared_ptr<const material::MaterialShader>& shader) {
   if (!shader || !shader->key) return false;
   if (_entries.contains(shader->key)) return true;
   if (_entries.size() >= _options.maxShaders) {
@@ -133,9 +160,11 @@ bool MaterialShaderCache::Request(const std::shared_ptr<const material::Material
 void MaterialShaderCache::Queue(Entry& entry) {
   entry.generation = ++_generation;
   ++_stats.pending;
-  if (!_pool) _pool = std::make_unique<BS::thread_pool<>>(std::max<size_t>(1, _options.threads));
-  _pool->detach_task([this, shader = entry.shader, generation = entry.generation,
-                      fingerprint = _fingerprint] { Compile(shader, generation, fingerprint); });
+  if (!_pool)
+    _pool = std::make_unique<BS::thread_pool<>>(std::max<size_t>(1, _options.threads));
+  _pool->detach_task(
+      [this, shader = entry.shader, generation = entry.generation,
+       fingerprint = _fingerprint] { Compile(shader, generation, fingerprint); });
 }
 
 bool MaterialShaderCache::Reload() {
@@ -147,8 +176,9 @@ bool MaterialShaderCache::Reload() {
   return true;
 }
 
-void MaterialShaderCache::Compile(const std::shared_ptr<const material::MaterialShader>& shader,
-                                  uint64_t generation, uint64_t fingerprint) {
+void MaterialShaderCache::Compile(
+    const std::shared_ptr<const material::MaterialShader>& shader, uint64_t generation,
+    uint64_t fingerprint) {
   Result result{shader->key, generation};
   std::unique_ptr<whzcore::ShaderCompiler> compiler;
   {
@@ -166,25 +196,29 @@ void MaterialShaderCache::Compile(const std::shared_ptr<const material::Material
     const std::string source = material::GBufferModuleSource(*shader);
     if (!_options.dumpDirectory.empty()) {
       std::filesystem::create_directories(_options.dumpDirectory);
-      std::ofstream(std::filesystem::path(_options.dumpDirectory) / (KeyName(shader->key) + ".slang"))
+      std::ofstream(std::filesystem::path(_options.dumpDirectory) /
+                    (KeyName(shader->key) + ".slang"))
           << source;
     }
     auto start = Clock::now();
-    std::vector<std::vector<uint32_t>> spirv(2);
+    std::vector<whzcore::CompiledEntryPoint> compiled(2);
     const bool cached = !_options.spirvCacheDirectory.empty();
     const auto file =
         cached ? SpirvFile(_options.spirvCacheDirectory, shader->key, fingerprint)
                : std::filesystem::path();
-    result.spirvHit = cached && ReadSpirv(file, shader->key, fingerprint, spirv[0], spirv[1]);
+    result.spirvHit =
+        cached && ReadSpirv(file, shader->key, fingerprint, compiled[0], compiled[1]);
     if (!result.spirvHit) {
-      spirv = compiler->compile(
-          name, source, std::vector<std::string>{"fragmentWithPicking", "fragmentShadow"});
+      compiled = compiler->compile(
+          name, source,
+          std::vector<std::string>{"fragmentWithPicking", "fragmentShadow"});
       if (cached)
-        result.spirvWritten = WriteSpirv(file, shader->key, fingerprint, spirv[0], spirv[1]);
+        result.spirvWritten =
+            WriteSpirv(file, shader->key, fingerprint, compiled[0], compiled[1]);
     }
     result.compileMs = Ms(start);
     start = Clock::now();
-    result.pipelines = _factory(spirv[0], spirv[1], name);
+    result.pipelines = _factory(compiled[0], compiled[1], name);
     if (!result.pipelines.gbuffer || !result.pipelines.shadow)
       throw std::runtime_error("pipeline creation failed");
     result.pipelineMs = Ms(start);

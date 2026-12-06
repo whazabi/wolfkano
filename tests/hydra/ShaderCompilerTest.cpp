@@ -46,12 +46,12 @@ int main(int argc, char** argv) {
   whzcore::ShaderCompiler compiler({shaders});
 
   // Include resolution and SPIR-V output.
-  const auto a = compiler.compile("mtl_test", WithScale(1.f), "fragmentMain");
+  const auto a = compiler.compile("mtl_test", WithScale(1.f), "fragmentMain").spirv;
   Check(IsSpirv(a), "output is not SPIR-V");
 
   // The same module name with different source must not return the first
   // module from a session cache.
-  const auto b = compiler.compile("mtl_test", WithScale(2.f), "fragmentMain");
+  const auto b = compiler.compile("mtl_test", WithScale(2.f), "fragmentMain").spirv;
   Check(IsSpirv(b) && a != b, "reused module name returned stale code");
 
   // Errors surface as exceptions with diagnostics, and the compiler stays usable.
@@ -62,7 +62,7 @@ int main(int argc, char** argv) {
     threw = std::string(e.what()).find("mtl_broken") != std::string::npos;
   }
   Check(threw, "syntax error did not throw a labelled error");
-  Check(IsSpirv(compiler.compile("mtl_after", WithScale(3.f), "fragmentMain")),
+  Check(IsSpirv(compiler.compile("mtl_after", WithScale(3.f), "fragmentMain").spirv),
         "compiler unusable after an error");
 
   // One compiler per thread, as MaterialShaderCache will use them.
@@ -72,7 +72,7 @@ int main(int argc, char** argv) {
     threads.emplace_back([&, i] {
       try {
         whzcore::ShaderCompiler local({shaders});
-        ok[i] = IsSpirv(local.compile("mtl_thread", WithScale(float(i)), "fragmentMain"));
+        ok[i] = IsSpirv(local.compile("mtl_thread", WithScale(float(i)), "fragmentMain").spirv);
       } catch (const std::exception& e) {
         std::cerr << e.what() << "\n";
       }

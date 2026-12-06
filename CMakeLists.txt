@@ -15,7 +15,6 @@ find_package(glm REQUIRED)
 find_package(glfw3 REQUIRED)
 find_package(Stb REQUIRED)
 find_package(fastgltf REQUIRED)
-find_package(meshoptimizer REQUIRED)
 find_package(slang REQUIRED)
 # vcpkg's shader-slang installs identical prebuilt binaries in lib/ and
 # debug/lib/ but exports only a Release configuration. Debug targets then
@@ -83,7 +82,7 @@ include_directories(${slang_SOURCE_DIR}/include)
 
 add_subdirectory(src/core)
 add_subdirectory(src/engine)
-add_subdirectory(src/examples)
+add_subdirectory(src/example)
 add_subdirectory(src/hydra)
 
 if(BUILD_TESTING)

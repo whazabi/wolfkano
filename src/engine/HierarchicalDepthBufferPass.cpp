@@ -35,16 +35,9 @@ void HierarchicalDepthBufferPass::init(whzcore::Context* ctx,
   constexpr auto compute = VK_SHADER_STAGE_COMPUTE_BIT;
   const auto shader = ctx->createShaderModule(
       shaderDirectory + "/hierarchicaldepthgen.slang", compute, "main");
-  _pipeline = ctx->createComputePipeline({
-      .sets = {{0,
-                {
-                    {0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, compute},
-                    {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, compute},
-                    {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, compute},
-                }}},
-      .computeShader = shader,
-      .pushConstants = {{compute, 0, sizeof(HierarchicalDepthPushConst)}},
-  });
+  // The layout comes from the shader's reflection.
+  _pipeline = Pipeline::createCompute(*ctx, {.computeShader = shader}, "Depth pyramid");
+  _pipeline->requirePushConstants<HierarchicalDepthPushConst>();
   _views = _outDepthTexture->generateViewForMips();
   for (const auto& view : _views) {
     auto set = _pipeline->allocateDescriptorSet();
@@ -55,12 +48,9 @@ void HierarchicalDepthBufferPass::init(whzcore::Context* ctx,
     const VkDescriptorImageInfo pyramid{
         _sampler->vkSampler(), _outDepthTexture->vkImageView(), VK_IMAGE_LAYOUT_GENERAL};
     const std::array writes{
-        Pipeline::imageDescriptorWrite(set, 0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                                       std::span(&mip, 1)),
-        Pipeline::imageDescriptorWrite(set, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                       std::span(&depth, 1)),
-        Pipeline::imageDescriptorWrite(set, 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                       std::span(&pyramid, 1))};
+        _pipeline->descriptorWrite(set, "outputMip", std::span(&mip, 1)),
+        _pipeline->descriptorWrite(set, "depthTexture", std::span(&depth, 1)),
+        _pipeline->descriptorWrite(set, "previousMip", std::span(&pyramid, 1))};
     _pipeline->updateDescriptorSets(writes);
   }
 }
