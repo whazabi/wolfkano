@@ -10,7 +10,9 @@
 #endif
 
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <glm/glm.hpp>
 #include <iostream>
@@ -22,10 +24,8 @@
 
 #include "Allocator.h"
 #include "CommandQueueManager.h"
-#include "FrameBuffer.h"
-#include "Pipeline.h"
-#include "RenderPass.h"
 #include "Sampler.h"
+#include "ShaderCompiler.h"
 #include "ShaderModule.h"
 #include "Texture.h"
 #include "Utils.h"
@@ -59,6 +59,7 @@ VkPhysicalDeviceVulkan11Features Context::_enable11Features = {
 
 VkPhysicalDeviceVulkan12Features Context::_enable12Features = {
     .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+    .drawIndirectCount = VK_TRUE,
     .shaderSampledImageArrayNonUniformIndexing = VK_TRUE,
     .runtimeDescriptorArray = VK_TRUE,
 };
@@ -81,16 +82,6 @@ VkPhysicalDeviceAccelerationStructureFeaturesKHR Context::_accelStructFeatures =
 
 VkPhysicalDeviceMultiviewFeatures Context::_multiviewFeatures = {
     .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES,
-};
-
-VkPhysicalDeviceFragmentDensityMapFeaturesEXT Context::_fragmentDensityMapFeatures = {
-    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_FEATURES_EXT,
-};
-
-VkPhysicalDeviceFragmentDensityMapOffsetFeaturesQCOM
-    Context::_fragmentDensityMapOffsetFeatures = {
-        .sType =
-            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_OFFSET_FEATURES_QCOM,
 };
 
 bool Context::_enableMultiViewFlag = false;
@@ -257,7 +248,7 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
     _instanceDispatch.vkGetPhysicalDeviceFeatures2(device.vkPhysicalDevice(), &features);
     const auto& core = features.features;
     return !features13.dynamicRendering || !core.multiDrawIndirect ||
-           (_enable12Features.drawIndirectCount && !features12.drawIndirectCount) ||
+           !features12.drawIndirectCount ||
            !core.drawIndirectFirstInstance ||
            !core.shaderSampledImageArrayDynamicIndexing ||
            !features11.shaderDrawParameters || !features12.runtimeDescriptorArray ||
@@ -311,26 +302,9 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
 
   featureChain.push_back(deviceFeatures);
   featureChain.push_back(features11);
-  VkPhysicalDeviceVulkan12Features supported12{
-      VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-  VkPhysicalDeviceFeatures2 supported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-                                      &supported12};
-  _instanceDispatch.vkGetPhysicalDeviceFeatures2(_physicalDevice.vkPhysicalDevice(),
-                                                 &supported);
-  auto features12 = _enable12Features;
-  features12.drawIndirectCount = supported12.drawIndirectCount;
-  _drawIndirectCountEnabled = features12.drawIndirectCount;
-  featureChain.push_back(features12);
+  featureChain.push_back(_enable12Features);
   featureChain.push_back(_enable13Features);
   featureChain.push_back(_swapchainMaintenance1Features);
-
-  if (_physicalDevice.isFragmentDensityMapSupported()) {
-    featureChain.push_back(_fragmentDensityMapFeatures);
-  }
-
-  if (_physicalDevice.isFragmentDensityMapOffsetSupported()) {
-    featureChain.push_back(_fragmentDensityMapOffsetFeatures);
-  }
 
   const VkDeviceCreateInfo createInfo = {
       .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
@@ -403,6 +377,11 @@ Context::Context(void* window, const std::vector<std::string>& requestedLayers,
 
   // Create the allocator
   createMemoryAllocator();
+  const VkPipelineCacheCreateInfo cacheInfo{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+  checkVulkanResult(
+      _deviceDispatch.vkCreatePipelineCache(_device, &cacheInfo, nullptr, &_pipelineCache),
+      "vkCreatePipelineCache");
 
   setVkObjectName(_surface, VK_OBJECT_TYPE_SURFACE_KHR, "Surface: " + name);
   // Standalone examples still use Volk globals. Hydra uses per-context dispatch.
@@ -417,25 +396,11 @@ Context::~Context() {
 }
 
 void Context::destroyVulkan() {
+  if (_pipelineCache) _deviceDispatch.vkDestroyPipelineCache(_device, _pipelineCache, nullptr);
   if (_allocator) vmaDestroyAllocator(_allocator);
   if (_device) _deviceDispatch.vkDestroyDevice(_device, nullptr);
   if (_surface) _instanceDispatch.vkDestroySurfaceKHR(_instance, _surface, nullptr);
   _instanceDispatch.vkDestroyInstance(_instance, nullptr);
-}
-
-void Context::enableDefaultFeatures() {
-  _enable12Features.shaderStorageImageArrayNonUniformIndexing = VK_TRUE;
-  _enable12Features.descriptorBindingUniformBufferUpdateAfterBind = VK_TRUE;
-  _enable12Features.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
-  _enable12Features.descriptorBindingStorageBufferUpdateAfterBind = VK_TRUE;
-  _enable12Features.descriptorBindingUpdateUnusedWhilePending = VK_TRUE;
-  _enable12Features.descriptorBindingPartiallyBound = VK_TRUE;
-  _enable12Features.descriptorBindingVariableDescriptorCount = VK_TRUE;
-  _enable12Features.descriptorIndexing = VK_TRUE;
-}
-
-void Context::enableIndirectRenderingFeature() {
-  _enable12Features.drawIndirectCount = VK_TRUE;
 }
 
 void Context::enableSynchronization2Feature() {
@@ -454,14 +419,6 @@ void Context::enableSwapchainMaintenance1Feature() {
 }
 
 bool Context::isMultiviewEnabled() { return _enableMultiViewFlag; }
-
-void Context::enableFragmentDensityMapFeatures() {
-  _fragmentDensityMapFeatures.fragmentDensityMap = VK_TRUE;
-}
-
-void Context::enableFragmentDensityMapOffsetFeatures() {
-  _fragmentDensityMapOffsetFeatures.fragmentDensityMapOffset = VK_TRUE;
-}
 
 void Context::createSwapchain(VkFormat format, VkColorSpaceKHR colorSpace,
                               VkPresentModeKHR presentMode, const VkExtent2D& extent) {
@@ -563,18 +520,6 @@ std::shared_ptr<Buffer> Context::createStagingBuffer(VkDeviceSize size,
                                   name);
 }
 
-void Context::uploadToGPUBuffer(CommandQueueManager& cmdManager,
-                                VkCommandBuffer cmdBuffer, Buffer* gpuBuffer,
-                                const void* data, long totalSize,
-                                uint64_t gpuBufferOffset) const {
-  auto stagingBuffer = createStagingBuffer(totalSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                                           gpuBuffer, "staging buffer");
-  stagingBuffer->copyDataToBuffer(data, totalSize);
-
-  stagingBuffer->uploadStagingBufferToGPU(cmdBuffer, 0, gpuBufferOffset);
-  cmdManager.disposeWhenSubmitCompletes(std::move(stagingBuffer));
-}
-
 CommandQueueManager Context::createGraphicsCommandQueue(uint32_t count,
                                                         uint32_t concurrentNumCmds,
                                                         const std::string& name,
@@ -602,26 +547,6 @@ CommandQueueManager Context::createTransferCommandQueue(uint32_t count,
       _physicalDevice.transferFamilyIndex().value(),
       transferQueueIdx != -1 ? _transferQueues[transferQueueIdx] : _transferQueues[0],
       VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, name);
-}
-
-std::shared_ptr<RenderPass> Context::createRenderPass(
-    const std::vector<std::shared_ptr<Texture>>& attachments,
-    const std::vector<VkAttachmentLoadOp>& loadOp,
-    const std::vector<VkAttachmentStoreOp>& storeOp,
-    const std::vector<VkImageLayout>& layout, VkPipelineBindPoint bindPoint,
-    const std::vector<std::shared_ptr<Texture>>& resolveAttachments,
-    const std::string& name) const {
-  return std::make_shared<RenderPass>(*this, attachments, resolveAttachments, loadOp,
-                                      storeOp, layout, bindPoint, name);
-}
-
-std::unique_ptr<FrameBuffer> Context::createFramebuffer(
-    VkRenderPass renderPass,
-    const std::vector<std::shared_ptr<Texture>>& colorAttachments,
-    std::shared_ptr<Texture> depthAttachment, std::shared_ptr<Texture> stencilAttachment,
-    const std::string& name) const {
-  return std::make_unique<FrameBuffer>(*this, _device, renderPass, colorAttachments,
-                                       depthAttachment, stencilAttachment, name);
 }
 
 void Context::beginDebugUtilsLabel(VkCommandBuffer cmdBuffer, const std::string& name,
@@ -733,31 +658,72 @@ std::shared_ptr<ShaderModule> Context::createShaderModule(const std::string& fil
     throw std::runtime_error("Cannot initialize Slang for " + path.string());
 
   auto& session = _slangSessions[directory];
-  if (!session) {
-    slang::TargetDesc target{};
-    target.format = SLANG_SPIRV;
-    target.profile = _slangGlobalSession->findProfile("spirv_1_3");
-    target.flags = SLANG_TARGET_FLAG_GENERATE_SPIRV_DIRECTLY;
-    const slang::CompilerOptionEntry options[] = {
-        {slang::CompilerOptionName::VulkanUseEntryPointName,
-         {slang::CompilerOptionValueKind::Int, 1}},
-        {slang::CompilerOptionName::Optimization,
-         {slang::CompilerOptionValueKind::Int, SLANG_OPTIMIZATION_LEVEL_DEFAULT}},
-    };
-    const char* searchPath = directory.c_str();
-    slang::SessionDesc desc{};
-    desc.targets = &target;
-    desc.targetCount = 1;
-    desc.defaultMatrixLayoutMode = SLANG_MATRIX_LAYOUT_ROW_MAJOR;
-    desc.searchPaths = &searchPath;
-    desc.searchPathCount = 1;
-    desc.compilerOptionEntries = options;
-    desc.compilerOptionEntryCount = std::size(options);
-    if (SLANG_FAILED(_slangGlobalSession->createSession(desc, session.writeRef())))
-      throw std::runtime_error("Cannot create Slang session for " + directory);
+  if (!session) session = createSlangSession(*_slangGlobalSession, {directory});
+
+  const auto shaderPath = path.string();
+  auto compiled = linkSlangEntryPoint(*session, loadSlangModule(*session, shaderPath),
+                                      entryPoint, shaderPath);
+  if (compiled.interface.stage != stages)
+    throw std::invalid_argument("Entry point " + entryPoint + " is stage " +
+                                std::to_string(compiled.interface.stage) + ", created as stage " +
+                                std::to_string(stages));
+  return createShaderModule(compiled.spirv, std::move(compiled.interface));
+}
+
+std::shared_ptr<ShaderModule> Context::createShaderModule(std::span<const uint32_t> spirv,
+                                                           ShaderInterface interface) const {
+  return std::make_shared<ShaderModule>(this, spirv, std::move(interface));
+}
+
+bool Context::loadPipelineCache(const std::filesystem::path& file) {
+  std::ifstream in(file, std::ios::binary);
+  if (!in) return false;
+  const std::vector<char> data{std::istreambuf_iterator<char>(in), {}};
+  // Drivers must reject foreign data themselves; check anyway so stale caches
+  // from a driver update are dropped rather than trusted.
+  VkPipelineCacheHeaderVersionOne header{};
+  if (data.size() < sizeof(header)) return false;
+  std::memcpy(&header, data.data(), sizeof(header));
+  const auto& properties = _physicalDevice.properties().properties;
+  if (header.headerSize < sizeof(header) ||
+      header.headerVersion != VK_PIPELINE_CACHE_HEADER_VERSION_ONE ||
+      header.vendorID != properties.vendorID || header.deviceID != properties.deviceID ||
+      std::memcmp(header.pipelineCacheUUID, properties.pipelineCacheUUID, VK_UUID_SIZE) != 0)
+    return false;
+  const VkPipelineCacheCreateInfo info{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+      .initialDataSize = data.size(),
+      .pInitialData = data.data(),
+  };
+  VkPipelineCache loaded = VK_NULL_HANDLE;
+  if (_deviceDispatch.vkCreatePipelineCache(_device, &info, nullptr, &loaded) != VK_SUCCESS)
+    return false;
+  // Keep anything compiled before loading.
+  _deviceDispatch.vkMergePipelineCaches(_device, loaded, 1, &_pipelineCache);
+  _deviceDispatch.vkDestroyPipelineCache(_device, _pipelineCache, nullptr);
+  _pipelineCache = loaded;
+  return true;
+}
+
+bool Context::savePipelineCache(const std::filesystem::path& file) const {
+  size_t size = 0;
+  if (_deviceDispatch.vkGetPipelineCacheData(_device, _pipelineCache, &size, nullptr) !=
+      VK_SUCCESS)
+    return false;
+  std::vector<char> data(size);
+  if (_deviceDispatch.vkGetPipelineCacheData(_device, _pipelineCache, &size, data.data()) !=
+      VK_SUCCESS)
+    return false;
+  std::error_code error;
+  if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), error);
+  // Write a temporary file and rename it, so a crash cannot leave a torn cache.
+  const auto temporary = std::filesystem::path(file).concat(".tmp");
+  {
+    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+    if (!out.write(data.data(), std::streamsize(size))) return false;
   }
-  return std::shared_ptr<ShaderModule>(
-      new ShaderModule(this, *session, path.string(), stages, entryPoint));
+  std::filesystem::rename(temporary, file, error);
+  return !error;
 }
 
 std::shared_ptr<Texture> Context::createTexture(
@@ -787,16 +753,6 @@ std::shared_ptr<Sampler> Context::createSampler(
   return std::make_shared<Sampler>(*this, minFilter, magFilter, addressModeU,
                                    addressModeV, addressModeW, maxLod, compareEnable,
                                    compareOp, name);
-}
-
-std::shared_ptr<Pipeline> Context::createGraphicsPipeline(
-    const Pipeline::GraphicsPipelineDescriptor& desc, const std::string& name) const {
-  return std::make_shared<Pipeline>(*this, desc, name);
-}
-
-std::shared_ptr<Pipeline> Context::createComputePipeline(
-    const Pipeline::ComputePipelineDescriptor& desc, const std::string& name) const {
-  return std::make_shared<Pipeline>(*this, desc, name);
 }
 
 std::vector<std::string> Context::enumerateInstanceExtensions(bool print) {

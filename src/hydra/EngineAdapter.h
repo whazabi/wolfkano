@@ -1,6 +1,7 @@
 #pragma once
 #include <pxr/base/vt/dictionary.h>
 
+#include "MaterialNetwork.h"
 #include "Session.h"
 #include "core/CommandQueueManager.h"
 #include "engine/Renderer.h"
@@ -31,6 +32,8 @@ class HdWolfiEngineAdapter {
                                        const std::set<std::string>& visible,
                                        const glm::mat4* region = nullptr) const;
   void GetStats(VtDictionary* stats) const;
+  // Material shaders still compiling: the image is not final yet.
+  bool MaterialShadersPending() const { return _engine->MaterialShadersPending(); }
 
  private:
   void SubmitImmediate(const std::function<void(VkCommandBuffer)>& record, bool bufferCopy = false);

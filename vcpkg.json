@@ -16,16 +16,22 @@
     },
     "stb",
     "fastgltf",
-    "meshoptimizer",
     "shader-slang",
     "imgui",
     "bshoshany-thread-pool",
+    {
+      "name": "materialx",
+      "features": [
+        "slang-generator"
+      ]
+    },
     {
       "name": "usd",
       "version>=": "26.8",
       "features": [
         "imaging",
-        "vulkan"
+        "vulkan",
+        "materialx"
       ]
     }
   ],

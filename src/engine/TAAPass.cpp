@@ -21,7 +21,6 @@ glm::vec2 TAAPass::Jitter(uint32_t frame, uint32_t cycle) {
 void TAAPass::initPipeline(whzcore::Context& context, const std::string& directory,
                            VkFormat output) {
   constexpr auto fragment = VK_SHADER_STAGE_FRAGMENT_BIT;
-  constexpr auto sampled = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
   constexpr auto clamp = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
   _sampler = context.createSampler(VK_FILTER_LINEAR, VK_FILTER_LINEAR, clamp, clamp, clamp, 0,
                                    "TAA history");
@@ -29,24 +28,18 @@ void TAAPass::initPipeline(whzcore::Context& context, const std::string& directo
       directory + "/fullscreen.slang", VK_SHADER_STAGE_VERTEX_BIT, "vertexMain");
   const auto resolveShader =
       context.createShaderModule(directory + "/taa.slang", fragment, "fragmentMain");
-  _pipeline = context.createGraphicsPipeline({
-      .sets = {{0,
-                {
-                    {0, sampled, 1, fragment},  // Scene color
-                    {1, sampled, 1, fragment},  // G-buffer velocity
-                    {2, sampled, 1, fragment},  // Camera depth
-                    {3, sampled, 1, fragment},  // Previous resolved color
-                }}},
+  _pipeline = whzcore::Pipeline::createGraphics(context, {
+      // Layout from reflection: scene color, G-buffer velocity, camera depth
+      // and the previous resolved color, then Constants.
       .vertexShader = vertexShader,
       .fragmentShader = resolveShader,
-      .pushConstants = {{fragment, 0, constantsSize}},
       .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR},
       .colorTextureFormats = {output},
       .primTopology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
       .cullMode = VK_CULL_MODE_NONE,
       .depthTestEnabled = false,
       .depthWriteEnabled = false,
-      .descriptorSetMode = whzcore::Pipeline::DescriptorSetMode::Recyclable,
-  });
+  }, "TAA resolve");
+  _pipeline->requirePushConstants<Constants>();
 }
 }  // namespace whzengine

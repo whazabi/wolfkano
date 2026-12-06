@@ -2,6 +2,8 @@ cmake_minimum_required(VERSION 3.15)
 
 project(whazabi_engine)
 file(GLOB_RECURSE sources CONFIGURE_DEPENDS *.cpp *.h)
+# material/ is its own library (whazabi_material), see material/CMakeLists.txt.
+list(FILTER sources EXCLUDE REGEX "/material/")
 
 add_library(${PROJECT_NAME} ${sources})
 
@@ -10,6 +12,8 @@ target_compile_features(${PROJECT_NAME} PUBLIC cxx_std_20)
 set_target_properties(${PROJECT_NAME} PROPERTIES CXX_STANDARD 20)
 target_link_libraries(${PROJECT_NAME} PUBLIC
     whazabi_core
+    # MaterialX materials: generation in Sync, glTF documents in GLTFLoader.
+    whazabi_material
     PRIVATE
     fastgltf::fastgltf 
     glfw
@@ -28,3 +32,5 @@ elseif(WIN_MANAGER STREQUAL "X11")
 endif()
 
 set_target_properties(${PROJECT_NAME} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+add_subdirectory(material)

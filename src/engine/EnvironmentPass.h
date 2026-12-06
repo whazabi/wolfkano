@@ -8,6 +8,7 @@
 
 #include "TextureLoading.h"
 #include "core/Context.h"
+#include "core/Pipeline.h"
 #include "core/Sampler.h"
 
 namespace whzengine {

@@ -115,11 +115,8 @@ This document provides comprehensive instructions for building the whazabi_rende
 # Build Release configuration  
 .\make.ps1 release
 
-# Run examples
-.\make.ps1 run-mesh
-.\make.ps1 run-triangle
+# Run the example
 .\make.ps1 run-deferred
-.\make.ps1 run-gpu-culling
 
 # Complete build from scratch
 .\make.ps1
@@ -154,9 +151,8 @@ make install-deps-ubuntu  # or install-deps-fedora, install-deps-arch
 make configure
 make build
 
-# Run examples
-make run-mesh
-make run-triangle
+# Run the example
+make run-deferred
 
 # Complete build from scratch
 make all
@@ -169,7 +165,7 @@ Available Makefile targets:
 - `configure` - Configure CMake with vcpkg
 - `build` - Build the project
 - `clean` - Clean build directory
-- `run-mesh`, `run-triangle` - Run examples
+- `run-deferred` - Run the deferred example
 - `help` - Show all available targets
 
 ### Manual CMake (Advanced)
@@ -203,7 +199,6 @@ The project uses **vcpkg** for dependency management. All dependencies are autom
 - **glfw3** - Cross-platform windowing library
 - **stb** - Single-file public domain libraries
 - **fastgltf** - Fast glTF 2.0 loader and writer
-- **meshoptimizer** - Mesh optimization library
 - **shader-slang** - Slang shading language compiler
 - **imgui** - Immediate mode GUI library
 - **bshoshany-thread-pool** - Fast C++ thread pool library
@@ -213,20 +208,18 @@ All dependencies are managed through vcpkg for better version control and cross-
 
 ### Shader assets
 
-The engine and examples compile Slang source to SPIR-V 1.3 at runtime. The
-example executables load their modules from `resources/shaders/<example>` beside
-the executable. Deferred and hdWolfi load the shared `resources/engine-shaders`
-bundle. The original example shaders live in the
-[deprecated GLSL archive](src/examples/deprecated-glsl/README.md) for reference.
+The engine compiles Slang source to SPIR-V 1.3 at runtime. The deferred example
+and hdWolfi load the shared `resources/engine-shaders` bundle beside the
+executable or plugin.
 
 Renderer installs include the Slang compiler and `slang-glslang`, which Slang
 uses to optimize SPIR-V. The Slang GLSL frontend is excluded. The OpenUSD 26.08
 Vulkan backend retains its own transitive `shaderc`, `glslang`, and `spirv-tools`
 dependencies.
 
-The mesh examples use `resources/models/Bistro.glb` by default. For an installed
+The deferred example uses `resources/models/Bistro.glb` by default. For an installed
 copy, place or link the Git LFS asset at `bin/resources/models/Bistro.glb` under
-the install prefix. Build-tree examples stage the local model automatically.
+the install prefix. The build tree stages the local model automatically.
 
 ## Troubleshooting
 
@@ -234,6 +227,7 @@ the install prefix. Build-tree examples stage the local model automatically.
 
 - **VCPKG_ROOT not set**: On Windows, the build system auto-detects vcpkg from Visual Studio Build Tools. On Linux, ensure the VCPKG_ROOT environment variable points to your vcpkg installation
 - **Missing packages**: vcpkg automatically installs required packages during configuration  
+- **Dependency build killed (out of memory)**: debug OpenUSD files need up to ~3.5 GB each to compile. On Linux the Makefile limits vcpkg to `min(JOBS, (RAM - 8 GB) / 4 GB)` jobs. Lower it with `VCPKG_MEM_PER_JOB_MB=6144 make configure` or set `VCPKG_MAX_CONCURRENCY` directly
 - **Build errors**: Clean build directory: `make clean` (Linux) or `.\make.ps1 clean` (Windows)
 - **Debug vs Release**: Use `.\make.ps1 debug` or `.\make.ps1 release` to build specific configurations
 - **Linking errors**: If you encounter runtime library mismatches, ensure you're using the correct build configuration and clean the build directory
@@ -263,13 +257,13 @@ The Makefile automatically handles library path setup. If manual intervention is
 export LD_LIBRARY_PATH="$VCPKG_ROOT/installed/x64-linux/lib:$LD_LIBRARY_PATH"
 
 # Option 2: Copy libraries to executable directory (handled automatically by Makefile)
-cd build/src/examples/mesh
+cd build/src/example
 cp ../../../vcpkg_installed/x64-linux/lib/*.so . 2>/dev/null || true
 ```
 
 ## Performance Notes
 
-- **Release builds recommended**: Provides significantly better performance (3000+ FPS in mesh example)
+- **Release builds recommended**: Provides significantly better performance
 - **Debug builds**: May have reduced performance due to validation layers
 - **Multi-core building**: Automatically uses all available CPU cores
 - **vcpkg integration**: Ensures consistent library versions across platforms

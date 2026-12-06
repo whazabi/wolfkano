@@ -145,12 +145,7 @@ whzengine::DecodedImage DecodeTexture(const whzengine::TextureBinding& t, int sl
 }
 
 std::string ShaderDirectory() {
-  std::string library;
-  if (!ArchGetAddressInfo(reinterpret_cast<void*>(&ShaderDirectory), &library, nullptr,
-                          nullptr, nullptr))
-    throw std::runtime_error("Cannot locate WOLFI engine shader resources");
-  return (std::filesystem::path(library).parent_path() / "resources" / "engine-shaders")
-      .string();
+  return (HdWolfiResourceDirectory() / "engine-shaders").string();
 }
 }  // namespace
 HdWolfiEngineAdapter::HdWolfiEngineAdapter(Hgi* hgi) {
@@ -191,6 +186,20 @@ HdWolfiEngineAdapter::HdWolfiEngineAdapter(Hgi* hgi) {
   const int requested = TfGetEnvSetting(HD_WOLFI_GEOMETRY_WORKERS);
   info.geometryWorkers = std::min<size_t>(hostLimit, requested > 0 ? requested : 8);
   info.shaderDirectory = ShaderDirectory();
+  // MaterialX standard library and Wolfi's definitions (hdWolfiMaterialXResources).
+  info.materialLibrary = HdWolfiMaterialLibraryRoot().string();
+  // HD_WOLFI_DUMP_SHADERS: a directory, or any other value for a temporary one.
+  if (std::getenv("HD_WOLFI_DUMP_SHADERS"))
+    info.materialDumpDirectory = HdWolfiDumpDirectory().string();
+  // HD_WOLFI_WATCH_SHADERS: recompile material shaders when the bundle's
+  // engine shaders (resources/engine-shaders) are edited.
+  if (const char* watch = std::getenv("HD_WOLFI_WATCH_SHADERS"); watch && *watch && *watch != '0')
+    info.watchShaderSources = true;
+  // Compiled material shaders and pipelines persist across sessions.
+  if (const auto cache = HdWolfiCacheDirectory(); !cache.empty()) {
+    info.shaderCacheDirectory = (cache / "spirv").string();
+    info.pipelineCachePath = (cache / "pipelines.bin").string();
+  }
   info.submitImmediate = [this](const auto& record) { SubmitImmediate(record); };
   info.submitBufferCopies = [this](const auto& record) { SubmitImmediate(record, true); };
   _engine = std::make_unique<whzengine::Renderer>(std::move(info));
@@ -351,20 +360,7 @@ void HdWolfiEngineAdapter::Sync(const HdWolfiSceneSnapshot& snapshot) {
       out.opacity = m.opacity;
       out.opacityThreshold = m.opacityThreshold;
       out.supported = m.supported;
-      for (int i = 0; i < 6; ++i) {
-        auto& t = out.textures[i];
-        const auto& s = m.textures[i];
-        t.file = s.file;
-        t.uvName = s.uvName.GetString();
-        t.wrapS = s.wrapS.GetString();
-        t.wrapT = s.wrapT.GetString();
-        t.scale = s.scale;
-        t.bias = s.bias;
-        t.fallback = s.fallback;
-        t.connected = s.connected;
-        t.srgb = s.srgb;
-        t.channel = s.channel;
-      }
+      out.mtlx = m.mtlx;
       _scene.materials[path.GetString()] = std::move(out);
     }
     _scene.materialVersion = _materialVersion = snapshot.materialVersion;

@@ -15,23 +15,32 @@
 #include <numeric>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 
+#include "BrdfLut.h"
 #include "CullingComputePass.h"
 #include "DeferredShading.h"
 #include "EnvironmentPass.h"
 #include "FrameData.h"
 #include "SSAOPass.h"
+#include "ShadowNearestPass.h"
 #include "Skinning.h"
 #include "SkinningPass.h"
 #include "LightingPass.h"
+#include "MaterialShaderCache.h"
+#include "material/MaterialGenerator.h"
+#include "material/MaterialLibrary.h"
+#include "material/MaterialSource.h"
 #include "TAAPass.h"
+#include "SamplerTable.h"
 #include "SurfaceBatch.h"
 #include "SurfaceGeometry.h"
 #include "TextureLoadQueue.h"
 #include "core/Buffer.h"
 #include "core/DynamicRendering.h"
+#include "core/Pipeline.h"
 #include "core/Sampler.h"
 #include "core/Texture.h"
 
@@ -58,7 +67,7 @@ void TransitionExternalImage(whzcore::Context& c, VkCommandBuffer cmd,
 }
 
 namespace {
-using whzcore::DynamicRendering;
+using whzcore::beginRenderingCmd;
 using whzcore::Pipeline;
 using Clock = std::chrono::steady_clock;
 double Ms(Clock::time_point start) {
@@ -67,21 +76,12 @@ double Ms(Clock::time_point start) {
 struct Constants {
   glm::mat4 vp;
   glm::vec4 camera;
-  float selected;
-  int objectId, instanceId;
-  float padding;
 };
-static_assert(sizeof(Constants) == 96);
+static_assert(sizeof(Constants) == 80);
 using detail::FrameData;
 struct Bounds {
   glm::vec4 center, extents;
 };
-VkSamplerAddressMode Address(const std::string& t) {
-  return t == "clamp"    ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE
-         : t == "mirror" ? VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT
-         : t == "black"  ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER
-                         : VK_SAMPLER_ADDRESS_MODE_REPEAT;
-}
 SurfaceMaterial ReferenceMaterial(SurfaceMaterial m) {
   const auto& rough = m.textures[1];
   const auto& metal = m.textures[2];
@@ -96,8 +96,16 @@ SurfaceMaterial ReferenceMaterial(SurfaceMaterial m) {
     for (auto& t : m.textures) t = {};
   return m;
 }
+SamplerAddress AddressMode(const std::string& wrap) {
+  return wrap == "clamp"    ? SamplerAddress::Clamp
+         : wrap == "mirror" ? SamplerAddress::Mirror
+         : wrap == "black"  ? SamplerAddress::Border
+                            : SamplerAddress::Repeat;
+}
+// Images are cached by file and upload format; address modes and filtering
+// come from the shared sampler table (SamplerTable.h), not from the image.
 std::string Key(const TextureBinding& t, int slot) {
-  std::string k = t.file + "|" + t.wrapS + "|" + t.wrapT + "|" + std::to_string(t.srgb);
+  std::string k = t.file + (t.srgb ? "|srgb" : "|linear");
   if (t.file.empty()) {
     k += "|slot" + std::to_string(slot);
     if (t.connected)
@@ -107,7 +115,6 @@ std::string Key(const TextureBinding& t, int slot) {
 }
 struct Image {
   std::shared_ptr<whzcore::Texture> texture;
-  std::shared_ptr<whzcore::Sampler> sampler;
 };
 using detail::Geometry;
 struct Group {
@@ -115,8 +122,11 @@ struct Group {
   uint64_t materialRevision = 0;
   bool materialSupported = false;
   std::shared_ptr<Geometry> geometry;
-  float metallic = 0, roughness = 0;
   std::array<Image, 6> textures;
+  // The batched material: the default shader's record over textures 0, 1, 3
+  // and 4, and the images of record.textures in order.
+  detail::MaterialRecord record;
+  std::vector<Image> recordImages;
   glm::mat4 transform{1};
   bool selected = false, visible = true;
   int primId = 0, instanceId = -1;
@@ -299,7 +309,13 @@ struct BindlessBatch {
   std::array<std::shared_ptr<whzcore::Buffer>, 4> buffers;
   std::shared_ptr<whzcore::Buffer> pickingIds;
   std::vector<Image> textures;
-  std::vector<IndirectDrawAndMeshData> commands;
+  // Sorted by bin; bin b holds commands [binFirst[b], binFirst[b + 1]) and
+  // draws with the pipeline for binKeys[b]. groups is indexed by meshIndex.
+  std::vector<SurfaceDrawCommand> commands;
+  std::vector<uint64_t> binKeys;
+  std::vector<uint32_t> binFirst;
+  // Bins whose shadows evaluate opacity (SurfaceBatchPlan::binMasked).
+  std::vector<uint8_t> binMasked;
   std::vector<size_t> groups;
   // Where each group part's vertices and indices live, for in-place patches.
   std::vector<detail::SurfaceBatchPlan::Range> ranges;
@@ -322,19 +338,23 @@ struct BindlessDescriptors {
 
   std::shared_ptr<whzcore::Pipeline> pass, cullingPass;
   std::shared_ptr<const BindlessBatches> batches;
-  std::shared_ptr<whzcore::Sampler> sampler;
+  // Set 2: the sampler table, shared by every batch. The samplers are held
+  // so pending command buffers outlive the renderer (frame lifetime tokens).
+  VkDescriptorSet samplers = VK_NULL_HANDLE;
+  std::vector<std::shared_ptr<whzcore::Sampler>> samplerTable;
   std::vector<Batch> draws;
   VkDescriptorSet viewTransforms = VK_NULL_HANDLE;
   VkDescriptorSet cullingFrustum = VK_NULL_HANDLE;
   std::shared_ptr<whzcore::Buffer> transforms, frustum;
   ~BindlessDescriptors() {
     for (const auto& draw : draws) {
-      for (size_t i = 1; i < draw.sets.size(); ++i) pass->freeDescriptorSet(draw.sets[i]);
+      for (size_t i : {1, 3}) pass->freeDescriptorSet(draw.sets[i]);
       pass->freeDescriptorSet(draw.culledStorageSet);
       for (size_t i = 0; i < CullingComputePass::CAMERA_FRUSTUM_SET; ++i)
         cullingPass->freeDescriptorSet(draw.cullingSets[i]);
     }
     if (viewTransforms) pass->freeDescriptorSet(viewTransforms);
+    if (samplers) pass->freeDescriptorSet(samplers);
     if (cullingFrustum) cullingPass->freeDescriptorSet(cullingFrustum);
   }
 };
@@ -362,6 +382,8 @@ struct TaaStillKey {
   // Scene versions and the number of completed texture loads.
   std::array<uint64_t, 6> versions{};
   double textureLoads = 0;
+  // Material shaders published so far: each changes the image.
+  size_t materialShaders = 0;
   bool operator==(const TaaStillKey&) const = default;
 };
 struct TargetSet {
@@ -373,10 +395,16 @@ struct TargetSet {
   std::shared_ptr<whzcore::Texture> ao, indirect, radiance;
   // Linear HDR scene color; the display pass encodes it into the host output.
   std::shared_ptr<whzcore::Texture> sceneColor;
+  // Stencil 1 on visible selected pixels, outlined by the selection passes.
+  std::shared_ptr<whzcore::Texture> selectionStencil;
   std::shared_ptr<whzcore::Texture> cameraDepth, shadow;
+  // Nearest occluders of the shadow maps, for the PCSS blocker search.
+  std::shared_ptr<ShadowNearestPass::Pyramid> shadowNearest;
   std::shared_ptr<EnvironmentPass::Environment> environment;
+  std::shared_ptr<BrdfLut> brdfLut;
   VkDescriptorSet lightingSet = VK_NULL_HANDLE, ssaoSet = VK_NULL_HANDLE,
-                  selectionSet = VK_NULL_HANDLE, displaySet = VK_NULL_HANDLE;
+                  selectionMarkSet = VK_NULL_HANDLE, selectionOutlineSet = VK_NULL_HANDLE,
+                  displaySet = VK_NULL_HANDLE;
   // TAA history these sets were built against (null until TAA first runs).
   // taaSets[i] writes history color[i] from color[i ^ 1]; displayTaaSets[i]
   // displays color[i].
@@ -390,7 +418,8 @@ struct TargetSet {
   ~TargetSet() {
     if (lightingSet) passes[1]->freeDescriptorSet(lightingSet);
     if (ssaoSet) passes[3]->freeDescriptorSet(ssaoSet);
-    if (selectionSet) passes[6]->freeDescriptorSet(selectionSet);
+    if (selectionMarkSet) passes[6]->freeDescriptorSet(selectionMarkSet);
+    if (selectionOutlineSet) passes[10]->freeDescriptorSet(selectionOutlineSet);
     if (displaySet) passes[8]->freeDescriptorSet(displaySet);
     for (auto set : taaSets)
       if (set) passes[9]->freeDescriptorSet(set);
@@ -406,6 +435,8 @@ struct CurveResource {
 // Linear HDR scene color written by lighting, selection and curves. Only the
 // display pass writes the host's color format.
 constexpr VkFormat kSceneColorFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+// Selection mask, written by the selection mark pass and read by its outline.
+constexpr VkFormat kSelectionStencilFormat = VK_FORMAT_S8_UINT;
 // Timestamp pairs: culling, shadow, geometry, SSAO, lighting, curves, direct lighting,
 // display, TAA.
 constexpr uint32_t queryCount = 18;
@@ -438,9 +469,10 @@ void ImageBarrier(whzcore::Context& c, VkCommandBuffer cmd, whzcore::Texture& t,
   b.newLayout = next;
   b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   b.image = t.vkImage();
-  b.subresourceRange = {VkImageAspectFlags(t.isDepth() ? VK_IMAGE_ASPECT_DEPTH_BIT
-                                                       : VK_IMAGE_ASPECT_COLOR_BIT),
-                        0, 1, 0, t.numLayers()};
+  b.subresourceRange = {VkImageAspectFlags(t.isDepth()     ? VK_IMAGE_ASPECT_DEPTH_BIT
+                                           : t.isStencil() ? 0
+                                                           : VK_IMAGE_ASPECT_COLOR_BIT),
+                        0, t.numMipLevels(), 0, t.numLayers()};
   if (t.isStencil()) b.subresourceRange.aspectMask |= VK_IMAGE_ASPECT_STENCIL_BIT;
   b.srcAccessMask = b.oldLayout == VK_IMAGE_LAYOUT_UNDEFINED
                         ? 0
@@ -514,7 +546,26 @@ struct Renderer::Impl {
   std::shared_ptr<whzcore::Context> context;
   std::vector<std::shared_ptr<FrameSlot>> slots;
   DeferredShading deferred, deferredShadow;
+  // MaterialX materials: the library and generator (created on first use),
+  // generated instances by source, and the compiled shaders. Declared after
+  // deferred, whose pipeline the compile workers use, so they stop first.
+  std::shared_ptr<const material::MaterialLibrary> materialLibrary;
+  std::string materialLibraryError;
+  std::unique_ptr<material::MaterialGenerator> materialGenerator;
+  struct GeneratedMaterial {
+    std::shared_ptr<const material::MaterialSource> source;  // Keeps the key's address
+    std::shared_ptr<const material::MaterialInstance> instance;
+  };
+  std::map<const material::MaterialSource*, GeneratedMaterial> generatedMaterials;
+  std::unique_ptr<MaterialShaderCache> materialShaders;
+  // Hot reload (RendererCreateInfo::watchShaderSources): the last check and
+  // the shader files' names, times and sizes then.
+  std::chrono::steady_clock::time_point shaderSourcesChecked{};
+  std::string shaderSourcesStamp;
   LightingPass lighting;
+  // Computed by the first frame recorded (brdfLutRecorded).
+  std::shared_ptr<BrdfLut> brdfLut;
+  bool brdfLutRecorded = false;
   SSAOPass ssao;
   CullingComputePass culling;
   SkinningPass skinning;
@@ -522,14 +573,16 @@ struct Renderer::Impl {
   // patched batches); Record skins again when it differs from skinnedGeneration.
   uint64_t skinGeneration = 0, skinnedGeneration = ~uint64_t(0);
   TAAPass taa;
+  ShadowNearestPass shadowNearestPass;
   EnvironmentPass environmentPass;
   // Dome images by file, plus the uniform white fallback.
   std::map<std::string, std::shared_ptr<EnvironmentPass::Environment>> environments;
   std::shared_ptr<EnvironmentPass::Environment> whiteEnvironment;
   std::shared_ptr<whzcore::Pipeline> geometryPass, lightingPass, directLightingPass, shadowPass,
       ssaoPass,
-      cullingPass, linePass, selectionPass, displayPass, taaPass;
+      cullingPass, linePass, selectionMarkPass, displayPass, taaPass, selectionOutlinePass;
   std::shared_ptr<whzcore::Sampler> nearest, comparison;
+  std::vector<std::shared_ptr<whzcore::Sampler>> samplerTable;
   glm::mat4 previousView{1}, previousProjection{1};
   // TAA history and the camera it accumulated. taaCurrent is the image the
   // next resolve writes; taaValid is false after a frame without TAA.
@@ -548,6 +601,7 @@ struct Renderer::Impl {
   std::shared_ptr<BindlessBatches> batches;
   uint32_t textureCapacity = 0;
   Image defaultImage;
+  std::map<VkFormat, bool> mipFormats;
   std::map<std::string, std::shared_ptr<CurveResource>> curves;
   struct Copy {
     std::shared_ptr<StagingPool::Page> source;
@@ -648,8 +702,10 @@ struct Renderer::Impl {
       const Group &a = *groups[i], &b = *next[i];
       if (a.object != b.object || a.material != b.material ||
           a.materialRevision != b.materialRevision ||
-          a.materialSupported != b.materialSupported || a.metallic != b.metallic ||
-          a.roughness != b.roughness || a.primId != b.primId ||
+          a.materialSupported != b.materialSupported ||
+          std::memcmp(&a.record.header, &b.record.header, sizeof(MaterialHeader)) ||
+          a.record.shaderKey != b.record.shaderKey || a.record.params != b.record.params ||
+          a.primId != b.primId ||
           a.instanceId != b.instanceId)
         return false;
       if (!a.geometry || !b.geometry ||
@@ -658,6 +714,9 @@ struct Renderer::Impl {
         return false;
       for (size_t t = 0; t < a.textures.size(); ++t)
         if (a.textures[t].texture != b.textures[t].texture) return false;
+      if (a.recordImages.size() != b.recordImages.size()) return false;
+      for (size_t t = 0; t < a.recordImages.size(); ++t)
+        if (a.recordImages[t].texture != b.recordImages[t].texture) return false;
       changed[i] = any = true;
     }
     if (!any) return true;
@@ -863,9 +922,6 @@ struct Renderer::Impl {
     if (!context || !info.submitImmediate || !info.frameSlots)
       throw std::invalid_argument(
           "Engine renderer needs context, frame slots and upload submission");
-    if (!context->drawIndirectCountEnabled())
-      throw std::runtime_error(
-          "Deferred engine requires the Vulkan drawIndirectCount feature");
     if (!std::filesystem::is_regular_file(std::filesystem::path(info.shaderDirectory) /
                                           "gbuffer.slang"))
       throw std::runtime_error("Engine shaders not found in " + info.shaderDirectory);
@@ -887,10 +943,12 @@ struct Renderer::Impl {
     stats["bindlessRendering"] = 1;
     if (limits.maxColorAttachments < 8 || limits.maxFragmentOutputAttachments < 8 ||
         limits.maxFragmentCombinedOutputResources < 8 ||
-        limits.maxPerStageDescriptorSamplers < 11 || limits.maxPushConstantsSize < 96)
+        limits.maxPerStageDescriptorSamplers < kSamplerTableSize ||
+        limits.maxDescriptorSetSamplers < kSamplerTableSize ||
+        limits.maxPushConstantsSize < 96)
       throw std::runtime_error(
-          "Deferred engine requires eight color attachments, eleven samplers and 96-byte "
-          "push constants");
+          "Deferred engine requires eight color attachments, a 32-entry sampler table "
+          "and 96-byte push constants");
     slots.resize(info.frameSlots);
     for (auto& f : slots) {
       f = std::make_shared<FrameSlot>();
@@ -921,12 +979,24 @@ struct Renderer::Impl {
     nearest = context->createSampler(
         VK_FILTER_NEAREST, VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
         VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, 0);
+    samplerTable.resize(kSamplerTableSize);
+    for (uint32_t u = 0; u < kSamplerAddressModes; ++u)
+      for (uint32_t v = 0; v < kSamplerAddressModes; ++v)
+        for (uint32_t f = 0; f < kSamplerFilters; ++f) {
+          const auto au = SamplerAddress(u), av = SamplerAddress(v);
+          const auto filter = f == uint32_t(SamplerFilter::Nearest) ? VK_FILTER_NEAREST
+                                                                    : VK_FILTER_LINEAR;
+          samplerTable[SamplerIndex(au, av, SamplerFilter(f))] = context->createSampler(
+              filter, filter, VkAddressMode(au), VkAddressMode(av),
+              VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_LOD_CLAMP_NONE,
+              "material " + std::to_string(SamplerIndex(au, av, SamplerFilter(f))));
+        }
     comparison = std::make_shared<whzcore::Sampler>(
         *context, VK_FILTER_NEAREST, VK_FILTER_NEAREST,
         VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
         VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, 0, true, kDepthCompareOp, "shadow PCF");
     for (auto format : {VK_FORMAT_R32G32_SFLOAT, VK_FORMAT_R16G16B16A16_SFLOAT,
-                        VK_FORMAT_R32G32B32A32_SFLOAT, VK_FORMAT_R32_SINT}) {
+                        VK_FORMAT_R32G32B32A32_UINT, VK_FORMAT_R32_SINT}) {
       VkFormatProperties properties{};
       context->instanceVk().vkGetPhysicalDeviceFormatProperties(
           context->physicalDevice().vkPhysicalDevice(), format, &properties);
@@ -938,6 +1008,203 @@ struct Renderer::Impl {
     stagingPool = std::make_shared<StagingPool>(context);
     stats["curveVertexUploads"] = 0;
     stats["textureWorkingBudgetBytes"] = 512ull * 1024 * 1024;
+    if (!info.pipelineCachePath.empty())
+      stats["pipelineCacheLoaded"] = context->loadPipelineCache(info.pipelineCachePath);
+  }
+  ~Impl() {
+    materialShaders.reset();  // Waits for running compiles
+    if (!info.pipelineCachePath.empty()) {
+      try {
+        context->savePipelineCache(info.pipelineCachePath);
+      } catch (const std::exception& e) {
+        std::cerr << "Wolfi: cannot save the pipeline cache: " << e.what() << "\n";
+      }
+    }
+  }
+  // Materials the scene's meshes and subsets draw with.
+  static std::set<std::string> UsedMaterials(const RenderScene& input) {
+    std::set<std::string> used, sources;
+    for (const auto& [key, m] : input.meshes)
+      if (m.geometry && !m.geometry->indices.empty()) {
+        used.insert(m.material);
+        sources.insert(m.source.empty() ? key : m.source);
+      }
+    for (const auto& [key, s] : input.subsets) {
+      auto slash = key.rfind('/');
+      if (sources.contains(key.substr(0, slash))) used.insert(s.material);
+    }
+    return used;
+  }
+  MaterialShaderCache& MaterialShaders() {
+    if (!materialShaders) {
+      if (!geometryPass) CreatePasses();
+      materialShaders = std::make_unique<MaterialShaderCache>(
+          MaterialShaderCache::Options{info.shaderDirectory,
+                                       std::max<size_t>(1, info.materialShaderThreads), 256,
+                                       info.materialDumpDirectory, info.shaderCacheDirectory},
+          [this](const whzcore::CompiledEntryPoint& gbuffer,
+                 const whzcore::CompiledEntryPoint& shadow, const std::string& name) {
+            return MaterialShaderCache::Pipelines{
+                deferred.materialPipeline(gbuffer, name),
+                deferredShadow.materialPipeline(shadow, name + "_shadow")};
+          });
+    }
+    return *materialShaders;
+  }
+  // Generates the MaterialX materials in use (once per source) and drops
+  // the instances of sources no longer in the scene.
+  void GenerateMaterials(const RenderScene& input, const std::set<std::string>& used) {
+    std::set<const material::MaterialSource*> live;
+    const auto start = Clock::now();
+    for (const auto& key : used) {
+      const auto it = input.materials.find(key);
+      if (it == input.materials.end() || !it->second.mtlx) continue;
+      const auto& source = it->second.mtlx;
+      live.insert(source.get());
+      if (generatedMaterials.contains(source.get())) continue;
+      GeneratedMaterial& generated = generatedMaterials[source.get()];
+      generated.source = source;
+      if (!materialLibrary && materialLibraryError.empty()) {
+        if (info.materialLibrary.empty())
+          materialLibraryError = "no MaterialX library (RendererCreateInfo::materialLibrary)";
+        else
+          materialLibrary = material::MaterialLibrary::Load(info.materialLibrary,
+                                                            &materialLibraryError);
+        if (!materialLibrary)
+          std::cerr << "Wolfi: MaterialX materials draw with their fallback constants: "
+                    << materialLibraryError << "\n";
+      }
+      if (!materialLibrary) {
+        stats["materialGenerateFailures"]++;
+        continue;
+      }
+      if (!materialGenerator)
+        materialGenerator = std::make_unique<material::MaterialGenerator>(materialLibrary);
+      try {
+        const auto element = material::MaterialElement(*source);
+        if (!element)
+          throw std::runtime_error(source->element.empty() ? "no material in the document"
+                                                           : "no element " + source->element);
+        generated.instance = std::make_shared<const material::MaterialInstance>(
+            materialGenerator->Generate(element));
+        stats["materialGenerations"]++;
+      } catch (const std::exception& e) {
+        stats["materialGenerateFailures"]++;
+        std::cerr << "Wolfi: material " << key << " draws with its fallback constants: "
+                  << e.what() << "\n";
+      }
+    }
+    std::erase_if(generatedMaterials,
+                  [&](const auto& item) { return !live.contains(item.first); });
+    stats["materialGenerateMs"] += Ms(start);
+  }
+  const material::MaterialInstance* Instance(const SurfaceMaterial& material) const {
+    if (!material.mtlx) return nullptr;
+    const auto it = generatedMaterials.find(material.mtlx.get());
+    return it == generatedMaterials.end() ? nullptr : it->second.instance.get();
+  }
+  // A generated texture: uploaded unconverted, the shader decodes its color space.
+  // UDIM tiles 1001 to 1100: ten columns by ten rows.
+  static constexpr uint32_t kUdimTiles = 100;
+  static void Store(std::vector<std::byte>& bytes, uint32_t offset, int32_t value) {
+    std::memcpy(bytes.data() + offset, &value, sizeof(value));
+  }
+  static TextureBinding GeneratedTexture(const material::TextureBinding& texture) {
+    TextureBinding binding;
+    binding.file = texture.file;
+    binding.connected = true;
+    return binding;
+  }
+  // The images of a generated texture: itself (tile 0), or for a file name
+  // with a <UDIM> token the tiles 1001 to 1100 that exist on disk.
+  static std::vector<std::pair<int, TextureBinding>> GeneratedImages(
+      const material::TextureBinding& texture) {
+    static const std::string token = "<UDIM>";
+    const auto at = texture.file.find(token);
+    if (at == std::string::npos) return {{0, GeneratedTexture(texture)}};
+    std::vector<std::pair<int, TextureBinding>> tiles;
+    for (int tile = 1001; tile <= 1100; ++tile) {
+      material::TextureBinding one = texture;
+      one.file.replace(at, token.size(), std::to_string(tile));
+      std::error_code error;
+      if (std::filesystem::is_regular_file(one.file, error))
+        tiles.emplace_back(tile, GeneratedTexture(one));
+    }
+    return tiles;
+  }
+  // The mesh UV set feeding a generated material's texture coordinate 0: the
+  // primvar it names, or the first of the mesh's sets the default primvar
+  // table assigns to it ("st" when none does).
+  static std::string Texcoord0(const material::MaterialInstance& instance,
+                               const RenderGeometry* geometry) {
+    for (const auto& binding : instance.primvars)
+      if (binding.slot == material::VertexSlot::Texcoord0 && !binding.primvar.empty())
+        return binding.primvar;
+    static const auto slots = material::DefaultPrimvarSlots();
+    if (geometry && !geometry->cornerUvs.contains("st"))
+      for (const auto& [name, uvs] : geometry->cornerUvs)
+        if (auto it = slots.find(name); it != slots.end() &&
+                                        it->second == material::VertexSlot::Texcoord0)
+          return name;
+    return "st";
+  }
+  // A generated material's record: its parameter block, its textures, and
+  // the SurfaceMaterial constants in the header for the default shader.
+  detail::MaterialRecord GeneratedRecord(const SurfaceMaterial& material,
+                                         const material::MaterialInstance& instance,
+                                         glm::vec3 displayColor, std::vector<Image>& images,
+                                         const ImageProvider& provider) {
+    detail::MaterialRecord record;
+    record.header.baseColor =
+        glm::vec4(material.supported ? material.diffuse : displayColor, material.opacity);
+    record.header.emission = glm::vec4(material.emissive, material.metallic);
+    record.header.roughness = material.roughness;
+    record.header.flags = kMaterialFlagGeneratedParams;
+    if (instance.masked) record.header.flags |= kMaterialFlagShadowMasked;
+    record.shaderKey = instance.shader->key;
+    record.params = instance.params;
+    // images parallels record.textures: batches look images up by index.
+    auto add = [&](Image image, uint32_t offset) {
+      record.textures.push_back(
+          {image.texture ? image.texture->vkImageView() : VK_NULL_HANDLE, offset});
+      images.push_back(std::move(image));
+    };
+    for (const auto& texture : instance.textures) {
+      if (texture.file.empty()) {  // No image: the shader reads zero
+        add({}, texture.offset);
+        continue;
+      }
+      if (texture.file.find("<UDIM>") == std::string::npos) {
+        add(Texture(GeneratedTexture(texture), 0, provider), texture.offset);
+        continue;
+      }
+      // UDIM: a table of the tiles' images (1001 to 1100, -1 where missing)
+      // after the parameter block. The field's image holds -2 minus the
+      // table's distance in words (material_prelude.slang), and its sampler
+      // clamps, so filtering stays within each tile.
+      const auto table = uint32_t(record.params.size());
+      record.params.resize(table + kUdimTiles * sizeof(int32_t));
+      for (uint32_t tile = 0; tile < kUdimTiles; ++tile)
+        Store(record.params, table + tile * 4, int32_t(-1));
+      Store(record.params, texture.offset, int32_t(-2 - int32_t((table - texture.offset) / 4)));
+      Store(record.params, texture.offset + 4,
+            int32_t(SamplerIndex(SamplerAddress::Clamp, SamplerAddress::Clamp)));
+      for (auto& [tile, binding] : GeneratedImages(texture))
+        add(Texture(binding, 0, provider), table + uint32_t(tile - 1001) * 4);
+      stats["materialUdimTextures"]++;
+    }
+    if (!MaterialShaders().Request(instance.shader)) stats["materialShadersRefused"]++;
+    return record;
+  }
+  bool CanGenerateMips(VkFormat format) {
+    if (auto it = mipFormats.find(format); it != mipFormats.end()) return it->second;
+    VkFormatProperties properties{};
+    context->instanceVk().vkGetPhysicalDeviceFormatProperties(
+        context->physicalDevice().vkPhysicalDevice(), format, &properties);
+    constexpr VkFormatFeatureFlags needed = VK_FORMAT_FEATURE_BLIT_SRC_BIT |
+                                            VK_FORMAT_FEATURE_BLIT_DST_BIT |
+                                            VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    return mipFormats[format] = (properties.optimalTilingFeatures & needed) == needed;
   }
   Image Upload(const TextureBinding& t, const DecodedImage& pixels) {
     auto start = Clock::now();
@@ -947,11 +1214,15 @@ struct Renderer::Impl {
                                              : VK_FORMAT_R8G8B8A8_UNORM;
     const auto bytes = pixels.floatingPoint ? std::as_bytes(std::span(pixels.floats))
                                             : std::as_bytes(pixels.BytePixels());
+    // The full mip chain is generated by blits; formats that cannot be blitted
+    // with linear filtering keep a single level.
+    const bool mips = (pixels.width > 1 || pixels.height > 1) && CanGenerateMips(format);
     image.texture = context->createTexture(
         VK_IMAGE_TYPE_2D, format, 0,
-        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+            (mips ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0),
         {uint32_t(pixels.width), uint32_t(pixels.height), 1}, 1, 1,
-        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, mips);
     auto staging =
         context->createStagingBuffer(bytes.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
     staging->copyDataToBuffer(bytes.data(), bytes.size());
@@ -964,13 +1235,14 @@ struct Renderer::Impl {
       context->vk().vkCmdCopyBufferToImage(
           cmd, staging->vkBuffer(), image.texture->vkImage(),
           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-      ImageBarrier(*context, cmd, *image.texture,
-                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+      if (mips)
+        image.texture->generateMips(cmd);  // Leaves every level shader-readable.
+      else
+        ImageBarrier(*context, cmd, *image.texture,
+                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     });
-    image.sampler =
-        context->createSampler(VK_FILTER_LINEAR, VK_FILTER_LINEAR, Address(t.wrapS),
-                               Address(t.wrapT), VK_SAMPLER_ADDRESS_MODE_REPEAT, 0);
     stats["textureLoads"]++;
+    stats["textureMipLevels"] += image.texture->numMipLevels();
     stats["textureBytes"] += bytes.size();
     stats["textureReadMs"] += pixels.readMs;
     stats["textureConvertMs"] += pixels.convertMs;
@@ -1022,17 +1294,8 @@ struct Renderer::Impl {
     }
     return textures[key] = Upload(t, pixels);
   }
-  void Prefetch(const RenderScene& input, const ImageProvider& provider) {
-    std::set<std::string> used, sources;
-    for (const auto& [key, m] : input.meshes)
-      if (m.geometry && !m.geometry->indices.empty()) {
-        used.insert(m.material);
-        sources.insert(m.source.empty() ? key : m.source);
-      }
-    for (const auto& [key, s] : input.subsets) {
-      auto slash = key.rfind('/');
-      if (sources.contains(key.substr(0, slash))) used.insert(s.material);
-    }
+  void Prefetch(const RenderScene& input, const ImageProvider& provider,
+                const std::set<std::string>& used) {
     struct Target {
       std::string key;
       TextureBinding texture;
@@ -1049,10 +1312,18 @@ struct Renderer::Impl {
     auto start = Clock::now();
     for (const auto& key : used) {
       auto it = input.materials.find(key);
-      if (it == input.materials.end() || !it->second.supported) continue;
-      const auto material = ReferenceMaterial(it->second);
-      for (int slot = 0; slot < 6; ++slot) {
-        const auto& t = material.textures[slot];
+      if (it == input.materials.end()) continue;
+      // A generated material's textures, or the default shader's slots.
+      std::vector<std::pair<TextureBinding, int>> bindings;
+      if (const auto* instance = Instance(it->second)) {
+        for (const auto& texture : instance->textures)
+          for (auto& [tile, binding] : GeneratedImages(texture))
+            bindings.emplace_back(std::move(binding), 0);
+      } else if (it->second.supported) {
+        const auto material = ReferenceMaterial(it->second);
+        for (int slot = 0; slot < 6; ++slot) bindings.emplace_back(material.textures[slot], slot);
+      }
+      for (const auto& [t, slot] : bindings) {
         auto k = Key(t, slot);
         if (!t.file.empty() && !textures.contains(k) && pending.insert(k).second) {
           if (provider.decodeByFile) {
@@ -1123,19 +1394,18 @@ struct Renderer::Impl {
         info.shaderDirectory + "/fullscreen.slang", VK_SHADER_STAGE_VERTEX_BIT, "vertexMain");
     const auto displayFragment = context->createShaderModule(
         info.shaderDirectory + "/display.slang", fragment, "fragmentMain");
-    displayPass = context->createGraphicsPipeline({
-        .sets = {{0, {{0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, fragment}}}},
+    // Layout from reflection: the scene color and the encodeSRGB flag.
+    displayPass = Pipeline::createGraphics(*context, {
         .vertexShader = displayVertex,
         .fragmentShader = displayFragment,
-        .pushConstants = {{fragment, 0, sizeof(uint32_t)}},
         .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR},
         .colorTextureFormats = {color},
         .primTopology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
         .cullMode = VK_CULL_MODE_NONE,
         .depthTestEnabled = false,
         .depthWriteEnabled = false,
-        .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
-    });
+    }, "Display");
+    displayPass->requirePushConstants<uint32_t>();
   }
   // Pipelines that render only into internal targets, independent of the host's
   // output format; created once.
@@ -1145,9 +1415,12 @@ struct Renderer::Impl {
     lighting.initPipeline(*context, info.shaderDirectory, kSceneColorFormat, kDepthFormat);
     lightingPass = lighting.pipeline();
     directLightingPass = lighting.directPipeline();
+    brdfLut = std::make_shared<BrdfLut>();
+    brdfLut->init(*context, info.shaderDirectory);
     deferredShadow.initPipeline(*context, info.shaderDirectory, kDepthFormat, textureCapacity,
                                 true);
     shadowPass = deferredShadow.pipeline();
+    shadowNearestPass.init(context, info.shaderDirectory);
     ssao.initPipeline(*context, info.shaderDirectory);
     ssaoPass = ssao.pipeline();
     culling.initPipeline(*context, info.shaderDirectory);
@@ -1168,11 +1441,10 @@ struct Renderer::Impl {
     const auto lineVertex = context->createShaderModule(lines, vertex, "vertexMain");
     const auto lineFragment =
         context->createShaderModule(lines, fragment, "fragmentMain");
-    linePass = context->createGraphicsPipeline({
-        .sets = {{0, {}}},
+    // Layout from reflection: Constants only.
+    linePass = Pipeline::createGraphics(*context, {
         .vertexShader = lineVertex,
         .fragmentShader = lineFragment,
-        .pushConstants = {{vertex | fragment, 0, sizeof(Constants)}},
         .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR},
         .colorTextureFormats = {kSceneColorFormat},
         .depthTextureFormat = kDepthFormat,
@@ -1189,31 +1461,67 @@ struct Renderer::Impl {
                 .vertexAttributeDescriptionCount = std::size(lineAttributes),
                 .pVertexAttributeDescriptions = lineAttributes,
             },
-        .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
-    });
+    }, "Lines");
+    linePass->requirePushConstants<Constants>();
 
+    // The selection outline: a stencil mask of the visible selected pixels,
+    // then a color ring around it (selection.slang).
+    VkFormatProperties stencilProperties;
+    context->instanceVk().vkGetPhysicalDeviceFormatProperties(
+        context->physicalDevice().vkPhysicalDevice(), kSelectionStencilFormat,
+        &stencilProperties);
+    constexpr VkFormatFeatureFlags stencilFeatures =
+        VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+    if ((stencilProperties.optimalTilingFeatures & stencilFeatures) != stencilFeatures)
+      throw std::runtime_error(
+          "Selection outline requires a sampled VK_FORMAT_S8_UINT stencil attachment");
+    const auto selection = info.shaderDirectory + "/selection.slang";
     const auto selectionVertex = context->createShaderModule(
         info.shaderDirectory + "/fullscreen.slang", vertex, "vertexMain");
-    const auto selectionFragment = context->createShaderModule(
-        info.shaderDirectory + "/selection.slang", fragment, "fragmentMain");
-    selectionPass = context->createGraphicsPipeline({
-        .sets = {{0,
-                  {
-                      {0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, fragment},
-                      {1, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, fragment},
-                      {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, fragment},
-                  }}},
+    const auto selectionMark = context->createShaderModule(selection, fragment, "markMain");
+    const auto selectionOutline =
+        context->createShaderModule(selection, fragment, "outlineMain");
+    // Layouts from reflection. Mark: prim and instance ids, the selected
+    // ids and their count. Outline: the stencil mask.
+    selectionMarkPass = Pipeline::createGraphics(*context, {
         .vertexShader = selectionVertex,
-        .fragmentShader = selectionFragment,
-        .pushConstants = {{vertex | fragment, 0, sizeof(uint32_t)}},
+        .fragmentShader = selectionMark,
         .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR},
-        .colorTextureFormats = {kSceneColorFormat},
+        .stencilTextureFormat = kSelectionStencilFormat,
         .primTopology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
         .cullMode = VK_CULL_MODE_NONE,
         .depthTestEnabled = false,
         .depthWriteEnabled = false,
-        .descriptorSetMode = Pipeline::DescriptorSetMode::Recyclable,
-    });
+        .stencilTestEnabled = true,
+        .stencilOp = {.failOp = VK_STENCIL_OP_KEEP,
+                      .passOp = VK_STENCIL_OP_REPLACE,
+                      .depthFailOp = VK_STENCIL_OP_KEEP,
+                      .compareOp = VK_COMPARE_OP_ALWAYS,
+                      .compareMask = 1,
+                      .writeMask = 1,
+                      .reference = 1},
+    }, "Selection mark");
+    selectionMarkPass->requirePushConstants<uint32_t>();
+    selectionOutlinePass = Pipeline::createGraphics(*context, {
+        .vertexShader = selectionVertex,
+        .fragmentShader = selectionOutline,
+        .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR},
+        .colorTextureFormats = {kSceneColorFormat},
+        .stencilTextureFormat = kSelectionStencilFormat,
+        .primTopology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
+        .cullMode = VK_CULL_MODE_NONE,
+        .depthTestEnabled = false,
+        .depthWriteEnabled = false,
+        // Only unmarked pixels can be outline.
+        .stencilTestEnabled = true,
+        .stencilOp = {.failOp = VK_STENCIL_OP_KEEP,
+                      .passOp = VK_STENCIL_OP_KEEP,
+                      .depthFailOp = VK_STENCIL_OP_KEEP,
+                      .compareOp = VK_COMPARE_OP_EQUAL,
+                      .compareMask = 1,
+                      .writeMask = 0,
+                      .reference = 0},
+    }, "Selection outline");
   }
   // Every geometry part fits one batch. Skinning binds a batch's whole vertex
   // buffer (both streams and their alignment gap) and the shaders bind the
@@ -1239,9 +1547,8 @@ struct Renderer::Impl {
         partLimits.vertices, partLimits.indices,
         std::min({size_t(limits.maxDrawIndirectCount),
                   size_t(limits.maxComputeWorkGroupCount[0]) * 256,
-                  limits.maxStorageBufferRange / sizeof(Material)}),
-        textureCapacity};
-    constexpr std::array<int, 4> slots{0, 1, 3, 4};
+                  limits.maxStorageBufferRange / sizeof(SurfaceDrawCommand)}),
+        textureCapacity, limits.maxStorageBufferRange};
     std::vector<detail::BatchSource> sources;
     sources.reserve(nextGroups.size());
     for (const auto& group : nextGroups) {
@@ -1252,12 +1559,7 @@ struct Renderer::Impl {
       source.indices = geometry.indices;
       source.parts = geometry.parts;
       source.ids = {group->primId, group->instanceId};
-      source.supported = group->materialSupported;
-      source.metallic = group->metallic;
-      source.roughness = group->roughness;
-      for (size_t i = 0; i < slots.size(); ++i)
-        if (const auto& texture = group->textures[slots[i]].texture)
-          source.views[i] = texture->vkImageView();
+      source.material = &group->record;
     }
     double vertexCount = 0, indexCount = 0;
     detail::PlanSurfaceBatches(
@@ -1271,10 +1573,13 @@ struct Renderer::Impl {
           indexCount += plan.indexCount;
           constexpr auto storage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
           BindlessBatch batch;
-          for (auto [group, slot] : plan.textures)
-            batch.textures.push_back(nextGroups[group]->textures[slots[slot]]);
+          for (auto [group, texture] : plan.textures)
+            batch.textures.push_back(nextGroups[group]->recordImages[texture]);
           if (batch.textures.empty()) batch.textures.push_back(defaultImage);
           batch.commands = std::move(plan.commands);
+          batch.binKeys = std::move(plan.binKeys);
+          batch.binFirst = std::move(plan.binFirst);
+          batch.binMasked = std::move(plan.binMasked);
           batch.groups = std::move(plan.groups);
           batch.ranges = std::move(plan.ranges);
           batch.layout = data.layout;
@@ -1284,10 +1589,8 @@ struct Renderer::Impl {
                            std::max<size_t>(plan.indexCount, 1) * sizeof(uint32_t),
                            storage | VK_BUFFER_USAGE_INDEX_BUFFER_BIT),
               UploadBuffer(batch.commands.data(),
-                           batch.commands.size() * sizeof(IndirectDrawAndMeshData),
-                           storage),
-              UploadBuffer(plan.materials.data(),
-                           plan.materials.size() * sizeof(Material), storage),
+                           batch.commands.size() * sizeof(SurfaceDrawCommand), storage),
+              UploadBuffer(plan.materials.data(), plan.materials.size(), storage),
           };
           batch.pickingIds = UploadBuffer(plan.ids.data(),
                                           plan.ids.size() * sizeof(glm::ivec2), storage);
@@ -1316,21 +1619,28 @@ struct Renderer::Impl {
     descriptors->pass = geometryPass;
     descriptors->cullingPass = cullingPass;
     descriptors->batches = batches;
-    descriptors->sampler = defaultImage.sampler;
     auto& pass = *descriptors->pass;
+    descriptors->samplers = pass.allocateDescriptorSet(pass.setOf("BindlessSampler"));
+    {
+      descriptors->samplerTable = samplerTable;
+      std::vector<VkDescriptorImageInfo> table;
+      for (const auto& sampler : samplerTable) table.push_back({sampler->vkSampler()});
+      const std::array writes{pass.descriptorWrite(descriptors->samplers, "BindlessSampler",
+                                                   std::span<const VkDescriptorImageInfo>(table))};
+      pass.updateDescriptorSets(writes);
+    }
     descriptors->transforms = context->createPersistentBuffer(
         sizeof(ExampleTransforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
-    descriptors->viewTransforms = pass.allocateDescriptorSet();
-    pass.updateBufferDescriptor(descriptors->viewTransforms, 0,
-                                VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                                *descriptors->transforms);
+    descriptors->viewTransforms = pass.allocateDescriptorSet(pass.setOf("MVP"));
+    pass.updateBufferDescriptor(descriptors->viewTransforms, "MVP", *descriptors->transforms);
     descriptors->frustum = context->createPersistentBuffer(
         sizeof(CullingComputePass::ViewBuffer), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     descriptors->cullingFrustum =
         cullingPass->allocateDescriptorSet(CullingComputePass::CAMERA_FRUSTUM_SET);
-    cullingPass->updateBufferDescriptor(descriptors->cullingFrustum, 0,
-                                        VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                                        *descriptors->frustum);
+    cullingPass->updateBufferDescriptor(
+        descriptors->cullingFrustum,
+        CullingComputePass::setParameters[CullingComputePass::CAMERA_FRUSTUM_SET],
+        *descriptors->frustum);
     constexpr auto storage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     constexpr auto indirect = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
     descriptors->draws.reserve(batches->size());
@@ -1338,13 +1648,14 @@ struct Renderer::Impl {
       auto& draw = descriptors->draws.emplace_back();
       auto& sets = draw.sets;
       sets[0] = descriptors->viewTransforms;
-      for (uint32_t i = 1; i < sets.size(); ++i) sets[i] = pass.allocateDescriptorSet(i);
+      sets[1] = pass.allocateDescriptorSet(pass.setOf("BindlessImage2D"));
+      sets[2] = descriptors->samplers;
+      sets[3] = pass.allocateDescriptorSet(pass.setOf("bindlessBuffers"));
       std::vector<VkDescriptorImageInfo> images;
       for (const auto& image : batch.textures)
         images.push_back({VK_NULL_HANDLE, image.texture->vkImageView(),
                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
       images.resize(textureCapacity, images.front());
-      const VkDescriptorImageInfo sampler{descriptors->sampler->vkSampler()};
       // Positions, indices, draws, materials, attributes (common.slang).
       std::array<VkDescriptorBufferInfo, 5> buffers;
       for (size_t i = 0; i < batch.buffers.size(); ++i)
@@ -1359,46 +1670,44 @@ struct Renderer::Impl {
           batch.commands.size() * sizeof(DrawTransform), storage, "draw transforms");
       const VkDescriptorBufferInfo transforms{draw.transforms->vkBuffer(), 0,
                                               draw.transforms->size()};
-      constexpr auto storageBuffer = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+      // The writes point into buffers, ids and transforms. They are applied
+      // before buffers[2] is switched to the culled commands below, so the
+      // culled set's writes pick up the new buffer.
+      const auto storageWrites = [&](VkDescriptorSet set) {
+        return std::array{
+            pass.descriptorWrite(set, "bindlessBuffers", buffers),
+            pass.descriptorWrite(set, "pickingIds", std::span(&ids, 1)),
+            pass.descriptorWrite(set, "drawTransforms", std::span(&transforms, 1))};
+      };
+      const auto [bufferWrite, pickingWrite, transformWrite] = storageWrites(sets[3]);
       const std::array writes{
-          Pipeline::imageDescriptorWrite(sets[1], 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-                                         images),
-          Pipeline::imageDescriptorWrite(sets[2], 0, VK_DESCRIPTOR_TYPE_SAMPLER,
-                                         std::span(&sampler, 1)),
-          Pipeline::bufferDescriptorWrite(sets[3], 0, storageBuffer, buffers),
-          Pipeline::bufferDescriptorWrite(sets[3], 1, storageBuffer, std::span(&ids, 1)),
-          Pipeline::bufferDescriptorWrite(sets[3], 2, storageBuffer,
-                                          std::span(&transforms, 1))};
+          pass.descriptorWrite(sets[1], "BindlessImage2D", images),
+          bufferWrite, pickingWrite, transformWrite};
       pass.updateDescriptorSets(writes);
 
-      const size_t commandBytes = batch.commands.size() * sizeof(IndirectDrawAndMeshData);
+      const size_t commandBytes = batch.commands.size() * sizeof(SurfaceDrawCommand);
       draw.commands = context->createPersistentBuffer(commandBytes, storage | indirect);
       draw.bounds = context->createPersistentBuffer(
           batch.commands.size() * sizeof(Bounds), storage);
       draw.culled = context->createBuffer(commandBytes, storage | indirect,
                                           VMA_MEMORY_USAGE_GPU_ONLY);
+      // Per bin: the visible count, then the first slot (CullingComputePass).
       draw.drawCount = context->createBuffer(
-          sizeof(uint32_t), storage | indirect | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+          2 * sizeof(uint32_t) * batch.binKeys.size(), storage | indirect | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
           VMA_MEMORY_USAGE_GPU_ONLY);
       std::array cullingBuffers{draw.bounds, draw.commands, draw.culled, draw.drawCount};
       for (uint32_t i = 0; i < cullingBuffers.size(); ++i) {
         draw.cullingSets[i] = cullingPass->allocateDescriptorSet(i);
-        cullingPass->updateBufferDescriptor(draw.cullingSets[i], 0, storageBuffer,
+        cullingPass->updateBufferDescriptor(draw.cullingSets[i],
+                                            CullingComputePass::setParameters[i],
                                             *cullingBuffers[i]);
       }
       draw.cullingSets[CullingComputePass::CAMERA_FRUSTUM_SET] =
           descriptors->cullingFrustum;
 
-      draw.culledStorageSet = pass.allocateDescriptorSet(3);
+      draw.culledStorageSet = pass.allocateDescriptorSet(pass.setOf("bindlessBuffers"));
       buffers[2] = {draw.culled->vkBuffer(), 0, draw.culled->size()};
-      const std::array culledWrites{
-          Pipeline::bufferDescriptorWrite(draw.culledStorageSet, 0, storageBuffer,
-                                          buffers),
-          Pipeline::bufferDescriptorWrite(draw.culledStorageSet, 1, storageBuffer,
-                                          std::span(&ids, 1)),
-          Pipeline::bufferDescriptorWrite(draw.culledStorageSet, 2, storageBuffer,
-                                          std::span(&transforms, 1))};
-      pass.updateDescriptorSets(culledWrites);
+      pass.updateDescriptorSets(storageWrites(draw.culledStorageSet));
     }
     return frame.bindless = descriptors;
   }
@@ -1445,14 +1754,14 @@ struct Renderer::Impl {
     t->sampler = nearest;
     t->comparison = comparison;
     t->passes = {geometryPass, lightingPass, shadowPass,   ssaoPass,
-                 cullingPass,  linePass,     selectionPass, directLightingPass,
-                 displayPass,  taaPass};
+                 cullingPass,  linePass,     selectionMarkPass, directLightingPass,
+                 displayPass,  taaPass,      selectionOutlinePass};
     t->outputs = images;
     t->extent = extent;
     for (int i = 0; i < 6; ++i)
       t->gbuffer[i] = context->createTexture(
           VK_IMAGE_TYPE_2D,
-          i == 4   ? VK_FORMAT_R32G32B32A32_SFLOAT
+          i == 4   ? VK_FORMAT_R32G32B32A32_UINT  // gbuffer_pack.slang
           : i == 5 ? VK_FORMAT_R32G32_SFLOAT
                    : VK_FORMAT_R16G16B16A16_SFLOAT,
           0, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
@@ -1473,6 +1782,10 @@ struct Renderer::Impl {
         VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
         {extent.width, extent.height, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     t->sceneColorView = {t->sceneColor->vkImageView()};
+    t->selectionStencil = context->createTexture(
+        VK_IMAGE_TYPE_2D, kSelectionStencilFormat, 0,
+        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        {extent.width, extent.height, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     t->cameraDepth = context->createTexture(
         VK_IMAGE_TYPE_2D, kDepthFormat, 0,
         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
@@ -1482,6 +1795,7 @@ struct Renderer::Impl {
         VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
         VkExtent3D{shadowSize, shadowSize, 1}, 1, shadowLayers,
         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false, VK_SAMPLE_COUNT_1_BIT, "Shadow maps", true);
+    t->shadowNearest = shadowNearestPass.create(t->shadow);
     for (size_t i = 0; i < t->gbuffer.size(); ++i)
       t->geometryViews[i] = t->gbuffer[i]->vkImageView();
     t->geometryViews[6] = request.outputs[2].view;
@@ -1489,99 +1803,97 @@ struct Renderer::Impl {
     t->outputColorView = {request.outputs[0].view};
     t->outputDepthView = request.outputs[1].view;
     t->lightingSet = lightingPass->allocateDescriptorSet();
-    const std::array lightingTextures{t->gbuffer[1].get(), t->gbuffer[3].get(),
-                                      t->gbuffer[0].get(), t->cameraDepth.get(),
-                                      t->gbuffer[4].get(), t->ao.get(),
-                                      t->shadow.get(),     t->gbuffer[2].get()};
-    std::array<VkDescriptorImageInfo, lightingTextures.size()> lightingImages;
-    std::array<VkWriteDescriptorSet, lightingTextures.size() + 2> lightingWrites;
-    for (uint32_t i = 0; i < lightingTextures.size(); ++i) {
-      lightingImages[i] = {i == 6 ? comparison->vkSampler() : nearest->vkSampler(),
-                           lightingTextures[i]->vkImageView(),
-                           (i == 3 || i == 6)
-                               ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
-                               : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-      lightingWrites[i] = Pipeline::imageDescriptorWrite(
-          t->lightingSet, i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-          std::span(&lightingImages[i], 1));
-    }
-    const VkDescriptorBufferInfo frameData{slot.uniform->vkBuffer(), 0,
-                                           slot.uniform->size()};
-    lightingWrites[lightingTextures.size()] = Pipeline::bufferDescriptorWrite(
-        t->lightingSet, 8, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, std::span(&frameData, 1));
-    // The shadow maps again, without depth comparison, for the PCSS blocker search.
-    const VkDescriptorImageInfo shadowDepth{nearest->vkSampler(), t->shadow->vkImageView(),
-                                            VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
-    lightingWrites.back() = Pipeline::imageDescriptorWrite(
-        t->lightingSet, 13, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-        std::span(&shadowDepth, 1));
-    lightingPass->updateDescriptorSets(lightingWrites);
     t->environment = environment;
+    t->brdfLut = brdfLut;
     constexpr auto readOnly = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    // Dome background, indirect diffuse, direct radiance and world probe.
-    const std::array<VkDescriptorImageInfo, 4> extraImages{{
-        {environmentPass.cubeSampler(), environment->background->vkImageView(), readOnly},
-        {nearest->vkSampler(), t->indirect->vkImageView(), readOnly},
-        {nearest->vkSampler(), t->radiance->vkImageView(), readOnly},
-        {environmentPass.cubeSampler(), environment->probe->vkImageView(), readOnly},
-    }};
-    std::array<VkWriteDescriptorSet, extraImages.size()> extraWrites;
-    for (uint32_t i = 0; i < extraImages.size(); ++i)
-      extraWrites[i] = Pipeline::imageDescriptorWrite(
-          t->lightingSet, 9 + i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-          std::span(&extraImages[i], 1));
-    lightingPass->updateDescriptorSets(extraWrites);
-    t->ssaoSet = ssaoPass->allocateDescriptorSet();
-    constexpr auto sampled = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    constexpr auto storage = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    ssaoPass->updateImageDescriptor(t->ssaoSet, 0, sampled, *t->gbuffer[4],
-                                       nearest->vkSampler());
-    ssaoPass->updateImageDescriptor(t->ssaoSet, 1, sampled, *t->gbuffer[1],
-                                       nearest->vkSampler());
-    ssaoPass->updateImageDescriptor(t->ssaoSet, 2, storage, *t->ao,
-                                       VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);
-    ssaoPass->updateImageDescriptor(t->ssaoSet, 3, sampled, *t->gbuffer[3],
-                                       nearest->vkSampler());
-    ssaoPass->updateBufferDescriptor(t->ssaoSet, 4, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                                        *slot.uniform);
-    ssaoPass->updateImageDescriptor(t->ssaoSet, 5, sampled, *t->radiance,
-                                       nearest->vkSampler());
-    ssaoPass->updateImageDescriptor(t->ssaoSet, 6, storage, *t->indirect,
-                                       VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);
-    t->selectionSet = selectionPass->allocateDescriptorSet();
-    std::array<VkDescriptorImageInfo, 2> selectionImages;
-    std::array<VkWriteDescriptorSet, selectionImages.size()> selectionWrites;
-    for (uint32_t i = 0; i < selectionImages.size(); ++i) {
-      selectionImages[i] = {VK_NULL_HANDLE, request.outputs[i + 2].view,
-                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-      selectionWrites[i] = Pipeline::imageDescriptorWrite(
-          t->selectionSet, i, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-          std::span(&selectionImages[i], 1));
+    constexpr auto depthReadOnly = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    {
+      // Every lighting.slang texture; the composite and direct pipelines share
+      // this set's layout.
+      const std::array<std::pair<const char*, VkDescriptorImageInfo>, 15> images{{
+          {"gBufferNormals", {nearest->vkSampler(), t->gbuffer[1]->vkImageView(), readOnly}},
+          {"gBufferMaterial", {nearest->vkSampler(), t->gbuffer[3]->vkImageView(), readOnly}},
+          {"gBufferBaseColor", {nearest->vkSampler(), t->gbuffer[0]->vkImageView(), readOnly}},
+          {"gBufferDepth", {nearest->vkSampler(), t->cameraDepth->vkImageView(), depthReadOnly}},
+          {"gBufferLayers", {nearest->vkSampler(), t->gbuffer[4]->vkImageView(), readOnly}},
+          {"ambientOcclusion", {nearest->vkSampler(), t->ao->vkImageView(), readOnly}},
+          {"shadowMap", {comparison->vkSampler(), t->shadow->vkImageView(), depthReadOnly}},
+          {"gBufferEmission", {nearest->vkSampler(), t->gbuffer[2]->vkImageView(), readOnly}},
+          {"domeBackground",
+           {environmentPass.cubeSampler(), environment->background->vkImageView(), readOnly}},
+          {"indirectDiffuse", {nearest->vkSampler(), t->indirect->vkImageView(), readOnly}},
+          {"directRadiance", {nearest->vkSampler(), t->radiance->vkImageView(), readOnly}},
+          {"worldProbe",
+           {environmentPass.cubeSampler(), environment->probe->vkImageView(), readOnly}},
+          // The shadow maps again, without depth comparison, for the PCSS blocker search.
+          {"shadowDepth", {nearest->vkSampler(), t->shadow->vkImageView(), depthReadOnly}},
+          {"brdfLut", {brdfLut->sampler(), brdfLut->texture()->vkImageView(), readOnly}},
+          {"shadowNearest",
+           {shadowNearestPass.sampler().vkSampler(), t->shadowNearest->sampledView,
+            VK_IMAGE_LAYOUT_GENERAL}},
+      }};
+      std::array<VkWriteDescriptorSet, images.size() + 1> writes;
+      for (size_t i = 0; i < images.size(); ++i)
+        writes[i] = lightingPass->descriptorWrite(t->lightingSet, images[i].first,
+                                                  std::span(&images[i].second, 1));
+      const VkDescriptorBufferInfo frameData{slot.uniform->vkBuffer(), 0,
+                                             slot.uniform->size()};
+      writes.back() = lightingPass->descriptorWrite(t->lightingSet, "frame",
+                                                    std::span(&frameData, 1));
+      lightingPass->updateDescriptorSets(writes);
     }
-    selectionPass->updateDescriptorSets(selectionWrites);
+    t->ssaoSet = ssaoPass->allocateDescriptorSet();
+    ssaoPass->updateImageDescriptor(t->ssaoSet, "gBufferDepth", *t->cameraDepth,
+                                    nearest->vkSampler(), depthReadOnly);
+    ssaoPass->updateImageDescriptor(t->ssaoSet, "gBufferNormals", *t->gbuffer[1],
+                                    nearest->vkSampler());
+    ssaoPass->updateImageDescriptor(t->ssaoSet, "outputHorizon", *t->ao, VK_NULL_HANDLE,
+                                    VK_IMAGE_LAYOUT_GENERAL);
+    ssaoPass->updateBufferDescriptor(t->ssaoSet, "frame", *slot.uniform);
+    ssaoPass->updateImageDescriptor(t->ssaoSet, "directRadiance", *t->radiance,
+                                    nearest->vkSampler());
+    ssaoPass->updateImageDescriptor(t->ssaoSet, "outputIndirect", *t->indirect,
+                                    VK_NULL_HANDLE, VK_IMAGE_LAYOUT_GENERAL);
+    t->selectionMarkSet = selectionMarkPass->allocateDescriptorSet();
+    // The prim and instance id outputs.
+    const std::array<VkDescriptorImageInfo, 2> selectionImages{{
+        {VK_NULL_HANDLE, request.outputs[2].view, readOnly},
+        {VK_NULL_HANDLE, request.outputs[3].view, readOnly},
+    }};
+    const std::array selectionWrites{
+        selectionMarkPass->descriptorWrite(t->selectionMarkSet, "primIds",
+                                           std::span(&selectionImages[0], 1)),
+        selectionMarkPass->descriptorWrite(t->selectionMarkSet, "instanceIds",
+                                           std::span(&selectionImages[1], 1))};
+    selectionMarkPass->updateDescriptorSets(selectionWrites);
+    // Sampled while also bound, read-only, for the outline pass's stencil test.
+    t->selectionOutlineSet = selectionOutlinePass->allocateDescriptorSet();
+    selectionOutlinePass->updateImageDescriptor(t->selectionOutlineSet, "stencil",
+                                                *t->selectionStencil, VK_NULL_HANDLE,
+                                                depthReadOnly);
     t->displaySet = displayPass->allocateDescriptorSet();
-    displayPass->updateImageDescriptor(t->displaySet, 0, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-                                       *t->sceneColor, VK_NULL_HANDLE);
+    displayPass->updateImageDescriptor(t->displaySet, "sceneColor", *t->sceneColor,
+                                       VK_NULL_HANDLE);
     if (request.enableTAA && taaHistory) {
       t->history = taaHistory;
       for (uint32_t i = 0; i < 2; ++i) {
         t->taaSets[i] = taaPass->allocateDescriptorSet();
-        const std::array<VkDescriptorImageInfo, 4> taaImages{{
-            {nearest->vkSampler(), t->sceneColor->vkImageView(), readOnly},
-            {nearest->vkSampler(), t->gbuffer[5]->vkImageView(), readOnly},
-            {nearest->vkSampler(), t->cameraDepth->vkImageView(),
-             VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
-            {taa.historySampler()->vkSampler(), taaHistory->color[i ^ 1]->vkImageView(),
-             readOnly},
+        const std::array<std::pair<std::string_view, VkDescriptorImageInfo>, 4> taaImages{{
+            {"sceneColor", {nearest->vkSampler(), t->sceneColor->vkImageView(), readOnly}},
+            {"velocity", {nearest->vkSampler(), t->gbuffer[5]->vkImageView(), readOnly}},
+            {"depth", {nearest->vkSampler(), t->cameraDepth->vkImageView(), depthReadOnly}},
+            {"history",
+             {taa.historySampler()->vkSampler(), taaHistory->color[i ^ 1]->vkImageView(),
+              readOnly}},
         }};
         std::array<VkWriteDescriptorSet, taaImages.size()> taaWrites;
-        for (uint32_t b = 0; b < taaImages.size(); ++b)
-          taaWrites[b] = Pipeline::imageDescriptorWrite(t->taaSets[i], b, sampled,
-                                                        std::span(&taaImages[b], 1));
+        for (size_t b = 0; b < taaImages.size(); ++b) {
+          const auto& [name, image] = taaImages[b];
+          taaWrites[b] = taaPass->descriptorWrite(t->taaSets[i], name, std::span(&image, 1));
+        }
         taaPass->updateDescriptorSets(taaWrites);
         t->displayTaaSets[i] = displayPass->allocateDescriptorSet();
-        displayPass->updateImageDescriptor(t->displayTaaSets[i], 0,
-                                           VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+        displayPass->updateImageDescriptor(t->displayTaaSets[i], "sceneColor",
                                            *taaHistory->color[i], VK_NULL_HANDLE);
       }
     }
@@ -1594,6 +1906,26 @@ Renderer::~Renderer() = default;
 void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
   auto& r = *impl;
   auto start = Clock::now();
+  if (r.info.watchShaderSources && r.materialShaders &&
+      start - r.shaderSourcesChecked >= std::chrono::milliseconds(500)) {
+    r.shaderSourcesChecked = start;
+    std::map<std::string, std::string> files;  // Sorted: directory order is unspecified
+    std::error_code error;
+    for (const auto& entry :
+         std::filesystem::directory_iterator(r.info.shaderDirectory, error))
+      if (entry.path().extension() == ".slang")
+        files[entry.path().filename().string()] =
+            std::to_string(entry.last_write_time(error).time_since_epoch().count()) + ":" +
+            std::to_string(entry.file_size(error));
+    std::string stamp;
+    for (const auto& [name, state] : files) stamp += name + ":" + state + ";";
+    // Reload compares the sources' contents, so a touched but unchanged file
+    // recompiles nothing.
+    if (stamp != r.shaderSourcesStamp) {
+      r.shaderSourcesStamp = std::move(stamp);
+      r.materialShaders->Reload();
+    }
+  }
   if (r.scene.sceneVersion != input.sceneVersion) {
     for (auto it = r.curves.begin(); it != r.curves.end();)
       if (!input.curves.contains(it->first))
@@ -1649,7 +1981,9 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
     r.lightVersion = input.lightingVersion;
   }
   if (surfacesUnchanged) return;
-  r.Prefetch(input, images);
+  const auto used = Impl::UsedMaterials(input);
+  r.GenerateMaterials(input, used);
+  r.Prefetch(input, images, used);
   // Index subsets by their mesh path once, instead of scanning all subsets per mesh.
   std::map<std::string_view, std::vector<std::pair<const std::string*, const RenderSubset*>>>
       subsetsBySource;
@@ -1722,7 +2056,13 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
       group->material = materialKey;
       group->materialRevision = material.revision;
       group->materialSupported = material.supported;
+      const material::MaterialInstance* instance =
+          materialKey.empty() ? nullptr : [&]() -> const material::MaterialInstance* {
+        const auto it = input.materials.find(materialKey);
+        return it == input.materials.end() ? nullptr : r.Instance(it->second);
+      }();
       std::array uvNames{material.textures[0].uvName, material.textures[1].uvName};
+      if (instance) uvNames = {Impl::Texcoord0(*instance, mesh.geometry.get()), ""};
       if (mesh.skin && mesh.geometry) newSkins.emplace_back(group.get(), &mesh);
       auto geometryKey = Impl::CacheKey(mesh.geometry.get(), uvNames, list);
       if (auto hit = r.geometries.find(geometryKey); hit != r.geometries.end())
@@ -1743,11 +2083,32 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
       group->visible = mesh.visible;
       group->primId = mesh.primId;
       group->instanceId = mesh.instanceId;
-      group->metallic = material.metallic;
-      group->roughness = material.roughness;
+      if (instance) {
+        group->record = r.GeneratedRecord(material, *instance, mesh.displayColor,
+                                          group->recordImages, images);
+        next.push_back(group);
+        ++changedGroups;
+        continue;
+      }
+      // Without a usable material, UsdPreviewSurface's fallbacks apply
+      // (SurfaceMaterial's defaults) with displayColor as the diffuse color.
       for (int s = 0; s < 6; ++s)
         if (const auto& texture = material.textures[s]; !texture.file.empty())
           group->textures[s] = r.Texture(texture, s, images);
+      constexpr std::array<int, 4> slots{0, 1, 3, 4};  // DefaultMaterialParams order
+      std::array<VkImageView, 4> views{};
+      std::array<uint32_t, 4> samplers{};
+      for (size_t i = 0; i < slots.size(); ++i) {
+        const auto& binding = material.textures[slots[i]];
+        samplers[i] = SamplerIndex(AddressMode(binding.wrapS), AddressMode(binding.wrapT));
+        if (const auto& image = group->textures[slots[i]]; image.texture) {
+          views[i] = image.texture->vkImageView();
+          group->recordImages.push_back(image);
+        }
+      }
+      group->record = detail::DefaultMaterialRecord(
+          material.supported ? material.diffuse : mesh.displayColor, material.metallic,
+          material.roughness, views, samplers);
       next.push_back(group);
       ++changedGroups;
     }
@@ -1795,6 +2156,12 @@ void Renderer::Sync(const RenderScene& input, const ImageProvider& images) {
     }
   }
   r.groups = std::move(groups);
+  if (r.materialShaders) {
+    std::set<uint64_t> live;
+    for (const auto& group : r.groups)
+      if (group->record.shaderKey) live.insert(group->record.shaderKey);
+    r.materialShaders->Retain(live);
+  }
   std::erase_if(r.meshes, [&](const auto& item) {
     return !input.meshes.contains(item.first) || updates.contains(item.first);
   });
@@ -1831,6 +2198,8 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
     throw std::invalid_argument(
         "Engine frame depth output requires VK_FORMAT_D32_SFLOAT");
   r.PreparePasses(request.outputs[0].format);
+  // Material shaders compiled since the last frame draw from this one on.
+  if (r.materialShaders) r.materialShaders->Collect();
   if (!std::isfinite(request.lightDistanceScale) || request.lightDistanceScale <= 0)
     throw std::invalid_argument("Light distance scale must be finite and positive");
   if (!std::isfinite(request.ssaoDistance) || request.ssaoDistance <= 0)
@@ -1862,6 +2231,10 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
       data.dome.irradiance[k] = glm::vec4(environment->lighting.irradiance[k], 0);
   std::vector<std::shared_ptr<whzcore::Buffer>> environmentUploads;
   r.environmentPass.record(cmd, *environment, environmentUploads);
+  if (!r.brdfLutRecorded) {
+    r.brdfLut->record(cmd);
+    r.brdfLutRecorded = true;
+  }
   std::vector<std::shared_ptr<const void>> deferredStaging;
   r.RecordDeferredCopies(cmd, deferredStaging);
   r.RecordSkinning(cmd, f);
@@ -1940,7 +2313,8 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
                     {r.scene.sceneVersion, r.scene.meshVersion, r.scene.materialVersion,
                      r.scene.subsetVersion, r.scene.lightingVersion,
                      r.scene.transformVersion},
-                    r.stats.contains("textureLoads") ? r.stats.at("textureLoads") : 0.};
+                    r.stats.contains("textureLoads") ? r.stats.at("textureLoads") : 0.,
+                    r.materialShaders ? r.materialShaders->GetStats().published : 0};
     taaStill = taaHistoryValid && key == r.taaKey;
     r.taaStillFrames = taaStill ? std::min(r.taaStillFrames + 1, TAAPass::stillSamples + 1)
                                 : 0;
@@ -1969,6 +2343,9 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   data.noise.x = !request.enableTAA ? 0.f
                  : taaStill         ? float(r.taaStillFrames)
                                     : float(r.frameIndex % 64);
+  // The camera depth is rendered with the jittered projection.
+  data.noise.y = jitter[3][0];
+  data.noise.z = jitter[3][1];
   f.uniform->copyDataToBuffer(&data, sizeof(data));
   f.uniform->upload();
   stamp(0);
@@ -1978,7 +2355,7 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
       bindless->frustum->copyDataToBuffer(&frustum, sizeof(frustum));
       bindless->frustum->upload();
     }
-    std::vector<IndirectDrawAndMeshData> commands;
+    std::vector<SurfaceDrawCommand> commands;
     std::vector<Bounds> boxes;
     std::vector<DrawTransform> drawTransforms;
     // Transforms and bounds only change with Sync; static frames skip them.
@@ -1989,18 +2366,18 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
       const auto& batch = (*r.batches)[i];
       const auto& gpu = bindless->draws[i];
       commands = batch.commands;
-      for (size_t j = 0; j < commands.size(); ++j) {
-        const auto& group = *r.groups[batch.groups[j]];
-        commands[j].command.instanceCount =
+      for (auto& command : commands) {
+        const auto& group = *r.groups[batch.groups[command.meshIndex]];
+        command.command.instanceCount =
             group.visible && request.visibleMeshes.contains(group.object) ? 1 : 0;
       }
       gpu.commands->copyDataToBuffer(commands.data(),
-                                     commands.size() * sizeof(IndirectDrawAndMeshData));
+                                     commands.size() * sizeof(SurfaceDrawCommand));
       gpu.commands->upload();
       if (uploadTransforms) {
-        // Command j's meshIndex is j.
-        drawTransforms.resize(commands.size());
-        for (size_t j = 0; j < commands.size(); ++j)
+        // Indexed by meshIndex, like batch.groups.
+        drawTransforms.resize(batch.groups.size());
+        for (size_t j = 0; j < batch.groups.size(); ++j)
           drawTransforms[j] = MakeDrawTransform(r.groups[batch.groups[j]]->transform);
         gpu.transforms->copyDataToBuffer(drawTransforms.data(),
                                          drawTransforms.size() * sizeof(DrawTransform));
@@ -2017,14 +2394,19 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
         gpu.bounds->upload();
       }
       r.culling.record(cmd, gpu.cullingSets, *gpu.drawCount,
-                       static_cast<uint32_t>(commands.size()));
+                       static_cast<uint32_t>(commands.size()), batch.binFirst);
     }
     bindless->transformGeneration = r.drawDataGeneration;
     if (request.enableCulling) bindless->boundsGeneration = r.drawDataGeneration;
   }
   stamp(1);
+  // Material pipelines this frame binds; the frame's lifetime keeps them.
+  std::vector<std::shared_ptr<whzcore::Pipeline>> materialPipelines;
   auto draw = [&](const std::shared_ptr<whzcore::Pipeline>& pass, bool shadows) {
     if (!bindless) return;
+    // Material pipelines share pass's layout, so bound sets and push
+    // constants survive switching between them.
+    const whzcore::Pipeline* bound = pass.get();
     const bool useCulled = !shadows && request.enableCulling;
     for (size_t i = 0; i < r.batches->size(); ++i) {
       const auto& batch = (*r.batches)[i];
@@ -2033,14 +2415,77 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
       if (useCulled) sets[3] = gpu.culledStorageSet;
       pass->bindDescriptorSets(cmd, sets);
       pass->bindIndexBuffer(cmd, batch.buffers[1]->vkBuffer());
-      const auto drawCount = static_cast<uint32_t>(batch.commands.size());
-      if (useCulled)
-        v.vkCmdDrawIndexedIndirectCount(cmd, gpu.culled->vkBuffer(), 0,
-                                        gpu.drawCount->vkBuffer(), 0, drawCount,
-                                        sizeof(IndirectDrawAndMeshData));
-      else
-        v.vkCmdDrawIndexedIndirect(cmd, gpu.commands->vkBuffer(), 0, drawCount,
-                                   sizeof(IndirectDrawAndMeshData));
+      constexpr auto stride = sizeof(SurfaceDrawCommand);
+      if (shadows) {
+        // Opaque depth from positions in one draw over every bin, unless a
+        // bin has masked materials and its shader's shadow pipeline is ready.
+        auto maskedShadow = [&](size_t b) {
+          return b < batch.binMasked.size() && batch.binMasked[b] && batch.binKeys[b] &&
+                         r.materialShaders
+                     ? r.materialShaders->FindShadow(batch.binKeys[b])
+                     : nullptr;
+        };
+        bool masked = false;
+        for (size_t b = 0; b < batch.binKeys.size() && !masked; ++b)
+          masked = maskedShadow(b) != nullptr;
+        if (!masked) {
+          if (bound != pass.get()) {
+            pass->bind(cmd);
+            bound = pass.get();
+          }
+          const uint32_t first = 0;
+          pass->updatePushConstants(cmd, VK_SHADER_STAGE_VERTEX_BIT, sizeof(glm::mat4),
+                                    sizeof(first), &first);
+          v.vkCmdDrawIndexedIndirect(cmd, gpu.commands->vkBuffer(), 0,
+                                     uint32_t(batch.commands.size()), stride);
+          continue;
+        }
+        for (size_t b = 0; b < batch.binKeys.size(); ++b) {
+          const uint32_t first = batch.binFirst[b], count = batch.binFirst[b + 1] - first;
+          if (!count) continue;
+          std::shared_ptr<whzcore::Pipeline> pipeline = maskedShadow(b);
+          const whzcore::Pipeline* use = pipeline ? pipeline.get() : pass.get();
+          if (use != bound) {
+            (pipeline ? pipeline : pass)->bind(cmd);
+            bound = use;
+          }
+          if (pipeline &&
+              std::find(materialPipelines.begin(), materialPipelines.end(), pipeline) ==
+                  materialPipelines.end())
+            materialPipelines.push_back(std::move(pipeline));
+          pass->updatePushConstants(cmd, VK_SHADER_STAGE_VERTEX_BIT, sizeof(glm::mat4),
+                                    sizeof(first), &first);
+          v.vkCmdDrawIndexedIndirect(cmd, gpu.commands->vkBuffer(), first * stride, count,
+                                     stride);
+        }
+        continue;
+      }
+      // Each bin draws its own range; drawBase locates its records (gbuffer.slang).
+      for (size_t b = 0; b < batch.binKeys.size(); ++b) {
+        const uint32_t first = batch.binFirst[b], count = batch.binFirst[b + 1] - first;
+        if (!count) continue;
+        // A bin's own pipeline once compiled, the default shader until then.
+        std::shared_ptr<whzcore::Pipeline> pipeline;
+        if (batch.binKeys[b] && r.materialShaders)
+          pipeline = r.materialShaders->Find(batch.binKeys[b]);
+        const whzcore::Pipeline* use = pipeline ? pipeline.get() : pass.get();
+        if (use != bound) {
+          (pipeline ? pipeline : pass)->bind(cmd);
+          bound = use;
+        }
+        if (pipeline &&
+            std::find(materialPipelines.begin(), materialPipelines.end(), pipeline) ==
+                materialPipelines.end())
+          materialPipelines.push_back(std::move(pipeline));
+        pass->updatePushConstants(cmd, VK_SHADER_STAGE_VERTEX_BIT, sizeof(first), &first);
+        if (useCulled)
+          v.vkCmdDrawIndexedIndirectCount(cmd, gpu.culled->vkBuffer(), first * stride,
+                                          gpu.drawCount->vkBuffer(), b * sizeof(uint32_t),
+                                          count, stride);
+        else
+          v.vkCmdDrawIndexedIndirect(cmd, gpu.commands->vkBuffer(), first * stride, count,
+                                     stride);
+      }
     }
   };
   stamp(2);
@@ -2058,9 +2503,8 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
                                  ? static_cast<uint32_t>(data.lights[i + 1].direction.w)
                                  : shadowFaces;
       for (uint32_t layer = firstLayer; layer < nextLayer; ++layer) {
-        DynamicRendering::beginRenderingCmd(v, cmd, {extent.width, extent.height}, {},
-                                             targets->shadow->vkLayerView(layer),
-                                             std::span(&shadowClear, 1));
+        beginRenderingCmd(v, cmd, {extent.width, extent.height}, {},
+                          targets->shadow->vkLayerView(layer), std::span(&shadowClear, 1));
         r.shadowPass->bind(cmd);
         r.shadowPass->updatePushConstants(cmd, VK_SHADER_STAGE_VERTEX_BIT, sizeof(glm::mat4),
                                           &light.shadowVp[layer - firstLayer]);
@@ -2071,6 +2515,11 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   }
   ImageBarrier(*r.context, cmd, *targets->shadow,
                VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+  // Only PCSS reads the nearest-occluder pyramid.
+  bool pcss = false;
+  for (uint32_t i = 0; shadowFaces && i < static_cast<uint32_t>(data.ambientCount.w); ++i)
+    pcss = pcss || static_cast<int>(data.lights[i].shadow.w) != FrameData::ShadowPCF;
+  r.shadowNearestPass.record(cmd, *targets->shadowNearest, pcss);
   stamp(3);
   stamp(4);
   for (auto& g : targets->gbuffer)
@@ -2082,8 +2531,8 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   clears[6].color.int32[0] = request.clearPrimId;
   clears[7].color.int32[0] = request.clearInstanceId;
   clears[8].depthStencil = {cameraClearDepth, 0};
-  DynamicRendering::beginRenderingCmd(v, cmd, targets->extent, targets->geometryViews,
-                                      targets->cameraDepth->vkImageView(), clears);
+  beginRenderingCmd(v, cmd, targets->extent, targets->geometryViews,
+                    targets->cameraDepth->vkImageView(), clears);
   r.geometryPass->bind(cmd);
   draw(r.geometryPass, false);
   v.vkCmdEndRendering(cmd);
@@ -2096,8 +2545,8 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   stamp(12);
   ImageBarrier(*r.context, cmd, *targets->radiance, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
   const VkClearValue radianceClear{};
-  DynamicRendering::beginRenderingCmd(v, cmd, targets->extent, targets->radianceView,
-                                      VK_NULL_HANDLE, std::span(&radianceClear, 1));
+  beginRenderingCmd(v, cmd, targets->extent, targets->radianceView, VK_NULL_HANDLE,
+                    std::span(&radianceClear, 1));
   r.directLightingPass->bind(cmd);
   // The lighting set's layout is identical to the direct pipeline's.
   r.directLightingPass->bindDescriptorSets(cmd, std::span(&targets->lightingSet, 1));
@@ -2111,15 +2560,8 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   if (request.enableSSAO) {
     r.ssaoPass->bind(cmd);
     r.ssaoPass->bindDescriptorSets(cmd, std::span(&targets->ssaoSet, 1));
-    struct SSAOConstants {
-      glm::mat4 projection;
-      glm::uvec2 resolution;
-      uint32_t frame;
-      float radius;
-    };
-    static_assert(sizeof(SSAOConstants) == SSAOPass::constantsSize);
     // Stable screen-space noise; the composite resolves it spatially.
-    const SSAOConstants constants{request.projection,
+    const SSAOPass::Constants constants{request.projection,
                                      {extent.width, extent.height},
                                      0,
                                      request.ssaoDistance / request.lightDistanceScale};
@@ -2143,8 +2585,8 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   std::memcpy(outputClears[0].color.float32, &request.clearColor, sizeof(glm::vec4));
   outputClears[1].depthStencil = {outputClearDepth, 0};
   ImageBarrier(*r.context, cmd, *targets->sceneColor, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-  DynamicRendering::beginRenderingCmd(v, cmd, targets->extent, targets->sceneColorView,
-                                      targets->outputDepthView, outputClears);
+  beginRenderingCmd(v, cmd, targets->extent, targets->sceneColorView,
+                    targets->outputDepthView, outputClears);
   r.lightingPass->bind(cmd);
   r.lightingPass->bindDescriptorSets(cmd, std::span(&targets->lightingSet, 1));
   v.vkCmdDraw(cmd, 4, 1, 0, 0);
@@ -2159,8 +2601,10 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
     std::vector<std::shared_ptr<whzcore::Buffer>> buffers;
     std::shared_ptr<FrameSlot> slot;
     std::shared_ptr<BindlessDescriptors> bindless;
+    std::vector<std::shared_ptr<whzcore::Pipeline>> pipelines;
   };
   auto lifetime = std::make_shared<Lifetime>();
+  lifetime->pipelines = std::move(materialPipelines);
   lifetime->slot = slot;
   lifetime->staging = std::move(deferredStaging);
   lifetime->bindless = bindless;
@@ -2183,11 +2627,26 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
     f.selection->copyDataToBuffer(selectedIds.data(), bytes);
     f.selection->upload();
     lifetime->buffers.push_back(f.selection);
-    r.selectionPass->updateBufferDescriptor(
-        targets->selectionSet, 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, *f.selection);
+    r.selectionMarkPass->updateBufferDescriptor(targets->selectionMarkSet, "selected",
+                                                *f.selection);
     for (int i = 2; i < 4; ++i)
       TransitionExternalImage(*r.context, cmd, request.outputs[i],
                               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    // Mark: stencil 1 on the visible selected pixels.
+    auto& stencil = *targets->selectionStencil;
+    ImageBarrier(*r.context, cmd, stencil, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    const VkClearValue stencilClear{.depthStencil = {0, 0}};
+    beginRenderingCmd(v, cmd, extent, {}, VK_NULL_HANDLE, std::span(&stencilClear, 1),
+                      VK_ATTACHMENT_LOAD_OP_CLEAR, stencil.vkImageView());
+    r.selectionMarkPass->bind(cmd);
+    r.selectionMarkPass->bindDescriptorSets(cmd, std::span(&targets->selectionMarkSet, 1));
+    uint32_t count = selectedIds.size();
+    r.selectionMarkPass->updatePushConstants(
+        cmd, r.selectionMarkPass->pushConstantStages(), sizeof(count), &count);
+    v.vkCmdDraw(cmd, 4, 1, 0, 0);
+    v.vkCmdEndRendering(cmd);
+    // Outline: the ring of unmarked pixels near marked ones, over the lit scene.
+    ImageBarrier(*r.context, cmd, stencil, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
     VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
     barrier.dstAccessMask =
@@ -2195,14 +2654,12 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
     v.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 1, &barrier,
                            0, nullptr, 0, nullptr);
-    DynamicRendering::beginRenderingCmd(v, cmd, extent, targets->sceneColorView,
-                                        VK_NULL_HANDLE, {}, VK_ATTACHMENT_LOAD_OP_LOAD);
-    r.selectionPass->bind(cmd);
-    r.selectionPass->bindDescriptorSets(cmd, std::span(&targets->selectionSet, 1));
-    uint32_t count = selectedIds.size();
-    r.selectionPass->updatePushConstants(
-        cmd, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(count),
-        &count);
+    beginRenderingCmd(v, cmd, extent, targets->sceneColorView, VK_NULL_HANDLE, {},
+                      VK_ATTACHMENT_LOAD_OP_LOAD, stencil.vkImageView(),
+                      VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    r.selectionOutlinePass->bind(cmd);
+    r.selectionOutlinePass->bindDescriptorSets(cmd,
+                                               std::span(&targets->selectionOutlineSet, 1));
     v.vkCmdDraw(cmd, 4, 1, 0, 0);
     v.vkCmdEndRendering(cmd);
     for (int i = 2; i < 4; ++i) {
@@ -2228,19 +2685,17 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
                                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                            0, 1, &barrier, 0, nullptr, 0, nullptr);
 
-    DynamicRendering::beginRenderingCmd(v, cmd, targets->extent, targets->sceneColorView,
-                                        targets->cameraDepth->vkImageView(), {},
-                                        VK_ATTACHMENT_LOAD_OP_LOAD);
+    beginRenderingCmd(v, cmd, targets->extent, targets->sceneColorView,
+                      targets->cameraDepth->vkImageView(), {}, VK_ATTACHMENT_LOAD_OP_LOAD);
     r.linePass->bind(cmd);
     for (const auto& key : request.visibleCurves) {
       auto it = r.curves.find(key);
       auto c = r.scene.curves.find(key);
       if (it == r.curves.end() || c == r.scene.curves.end()) continue;
       r.linePass->bindVertexBuffer(cmd, it->second->vertices->vkBuffer());
-      Constants push{vp * c->second.transform, glm::vec4(request.camera, 1), 0, 0, -1, 0};
-      r.linePass->updatePushConstants(
-          cmd, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(push),
-          &push);
+      Constants push{vp * c->second.transform, glm::vec4(request.camera, 1)};
+      r.linePass->updatePushConstants(cmd, r.linePass->pushConstantStages(), sizeof(push),
+                                      &push);
       v.vkCmdDraw(cmd, it->second->count, 1, 0, 0);
       lifetime->buffers.push_back(it->second->vertices);
     }
@@ -2276,8 +2731,8 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
     // (counting the moving history as one).
     constants.stillWeight = taaStill ? 1.f / float(r.taaStillFrames + 1) : 0.f;
     const std::array<VkImageView, 1> resolveView{history.color[taaCurrent]->vkImageView()};
-    DynamicRendering::beginRenderingCmd(v, cmd, targets->extent, resolveView, VK_NULL_HANDLE,
-                                        {}, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
+    beginRenderingCmd(v, cmd, targets->extent, resolveView, VK_NULL_HANDLE, {},
+                      VK_ATTACHMENT_LOAD_OP_DONT_CARE);
     r.taaPass->bind(cmd);
     r.taaPass->bindDescriptorSets(cmd, std::span(&targets->taaSets[taaCurrent], 1));
     r.taaPass->updatePushConstants(cmd, VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(constants),
@@ -2293,8 +2748,8 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   stamp(17);
   // Display transform: the one write of the host color output.
   stamp(14);
-  DynamicRendering::beginRenderingCmd(v, cmd, targets->extent, targets->outputColorView,
-                                      VK_NULL_HANDLE, {}, VK_ATTACHMENT_LOAD_OP_DONT_CARE);
+  beginRenderingCmd(v, cmd, targets->extent, targets->outputColorView, VK_NULL_HANDLE, {},
+                    VK_ATTACHMENT_LOAD_OP_DONT_CARE);
   r.displayPass->bind(cmd);
   r.displayPass->bindDescriptorSets(
       cmd, std::span(request.enableTAA ? &targets->displayTaaSets[taaDisplayed]
@@ -2335,7 +2790,32 @@ std::map<std::string, double> Renderer::GetStats() const {
     if (f->targets)
       for (const auto& image : f->targets->gbuffer)
         stats["gbufferBytes"] += image->vkDeviceSize();
+  stats["materialInstances"] = double(std::count_if(
+      impl->generatedMaterials.begin(), impl->generatedMaterials.end(),
+      [](const auto& item) { return item.second.instance != nullptr; }));
+  if (impl->materialShaders) {
+    const auto shaders = impl->materialShaders->GetStats();
+    stats["materialShadersPending"] = double(shaders.pending);
+    stats["materialPipelines"] = double(shaders.ready);
+    stats["materialShadersFailed"] = double(shaders.failed);
+    stats["materialShadersRejected"] = double(shaders.rejected);
+    stats["materialShaderCompileMs"] = shaders.compileMs;
+    stats["materialShaderReloads"] = double(shaders.reloads);
+    stats["materialShaderReloadFailures"] = double(shaders.reloadFailures);
+    stats["materialSpirvCacheHits"] = double(shaders.spirvHits);
+    stats["materialSpirvCacheWrites"] = double(shaders.spirvWrites);
+    stats["materialPipelineMs"] = shaders.pipelineMs;
+  }
   return stats;
+}
+bool Renderer::ReloadMaterialShaders() {
+  return impl->materialShaders && impl->materialShaders->Reload();
+}
+bool Renderer::MaterialShadersPending() const {
+  return impl->materialShaders && impl->materialShaders->GetStats().pending > 0;
+}
+void Renderer::WaitForMaterialShaders() {
+  if (impl->materialShaders) impl->materialShaders->Wait();
 }
 std::vector<PickHit> Renderer::Pick(const glm::vec3& origin, const glm::vec3& direction,
                                     const std::set<std::string>& visible,

@@ -26,10 +26,6 @@ class PhysicalDevice final {
 
   const VkPhysicalDeviceProperties2& properties() const { return _properties; }
 
-  const VkPhysicalDeviceFragmentDensityMapPropertiesEXT& fragmentDensityMapProperties()
-      const {
-    return _fragmentDensityMapProperties;
-  }
 
   const std::unordered_set<std::string>& enabledExtensions() const {
     return _enabledExtensions;
@@ -62,13 +58,6 @@ class PhysicalDevice final {
   [[nodiscard]] uint32_t presentFamilyCount() const { return _presentQueueCount; }
 
   bool isMultiviewSupported() const { return _multiviewFeature.multiview; }
-  bool isFragmentDensityMapSupported() const {
-    return _fragmentDensityMapFeature.fragmentDensityMap == VK_TRUE;
-  }
-
-  bool isFragmentDensityMapOffsetSupported() const {
-    return _fragmentDensityMapOffsetFeature.fragmentDensityMapOffset == VK_TRUE;
-  }
 
  private:
   void enumerateSurfaceFormats(VkSurfaceKHR surface);
@@ -100,32 +89,9 @@ class PhysicalDevice final {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
   };
 
-  VkPhysicalDeviceFragmentDensityMapOffsetPropertiesQCOM
-      _fragmentDensityMapOffsetProperties{
-          .sType =
-              VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_OFFSET_PROPERTIES_QCOM,
-          .pNext = nullptr,
-      };
-
-  VkPhysicalDeviceFragmentDensityMapPropertiesEXT _fragmentDensityMapProperties{
-      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_PROPERTIES_EXT,
-      .pNext = &_fragmentDensityMapOffsetProperties,
-  };
-
-  VkPhysicalDeviceFragmentDensityMapOffsetFeaturesQCOM _fragmentDensityMapOffsetFeature =
-      {
-          .sType =
-              VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_OFFSET_FEATURES_QCOM,
-          .pNext = nullptr,
-  };
-
-  VkPhysicalDeviceFragmentDensityMapFeaturesEXT _fragmentDensityMapFeature = {
-      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_FEATURES_EXT,
-      .pNext = &_fragmentDensityMapOffsetFeature,
-  };
   VkPhysicalDeviceMultiviewFeatures _multiviewFeature = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES,
-      .pNext = &_fragmentDensityMapFeature,
+      .pNext = nullptr,
   };
   VkPhysicalDeviceAccelerationStructureFeaturesKHR _accelStructFeature = {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,

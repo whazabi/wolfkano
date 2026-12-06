@@ -12,6 +12,9 @@
 #include "MeshData.h"
 
 namespace whzengine {
+namespace material {
+struct MaterialSource;
+}
 // These records are independent of asset format, window system and host API.
 struct TextureBinding {
   std::string file, uvName = "st", wrapS = "repeat", wrapT = "repeat";
@@ -22,10 +25,19 @@ struct TextureBinding {
 // Scene material whose texture bindings are resolved into GPU material records.
 struct SurfaceMaterial {
   uint64_t revision = 0;
+  // diffuse multiplies the base color texture (textures[0]) when one is bound,
+  // as glTF's baseColorFactor does. Sources whose texture replaces the
+  // constant (UsdPreviewSurface) pass 1.
   glm::vec3 diffuse{.18f}, emissive{0};
   float roughness = .5f, metallic = 0, opacity = 1, opacityThreshold = 0;
   std::array<TextureBinding, 6> textures;
   bool supported = false;
+  // A MaterialX material (material/MaterialSource.h): the renderer generates
+  // and compiles its shader and draws it with the constants above (diffuse,
+  // emissive, metallic, roughness, opacity) until the shader is ready, or
+  // for good when generation or compilation fails. Replace the pointer to
+  // publish an edit; bump revision with it.
+  std::shared_ptr<const material::MaterialSource> mtlx;
 };
 struct RenderGeometry {
   std::shared_ptr<const void> owner;

@@ -83,13 +83,29 @@ target_compile_definitions(WhazabiEngineRendererTest PRIVATE
 add_test(NAME WhazabiEngineRendererTest COMMAND WhazabiEngineRendererTest)
 set_tests_properties(WhazabiEngineRendererTest PROPERTIES LABELS "engine;gpu" TIMEOUT 60)
 
-add_executable(WhazabiDynamicRenderingParityTest DynamicRenderingParityTest.cpp)
-target_include_directories(WhazabiDynamicRenderingParityTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(WhazabiDynamicRenderingParityTest PRIVATE whazabi_engine)
-target_compile_definitions(WhazabiDynamicRenderingParityTest PRIVATE
-    PARITY_SHADER="${CMAKE_CURRENT_SOURCE_DIR}/resources/render-pass-parity.slang")
-add_test(NAME WhazabiDynamicRenderingParityTest COMMAND WhazabiDynamicRenderingParityTest)
-set_tests_properties(WhazabiDynamicRenderingParityTest PROPERTIES LABELS "engine;gpu" TIMEOUT 30)
+add_executable(WhazabiEngineShadowPrecisionTest EngineShadowPrecisionTest.cpp)
+target_include_directories(WhazabiEngineShadowPrecisionTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(WhazabiEngineShadowPrecisionTest PRIVATE whazabi_engine)
+target_compile_definitions(WhazabiEngineShadowPrecisionTest PRIVATE
+    ENGINE_TEST_SHADERS="${CMAKE_SOURCE_DIR}/src/engine/shaders")
+add_test(NAME WhazabiEngineShadowPrecisionTest COMMAND WhazabiEngineShadowPrecisionTest)
+set_tests_properties(WhazabiEngineShadowPrecisionTest PROPERTIES LABELS "engine;gpu" TIMEOUT 60)
+
+add_executable(WhazabiDynamicRenderingTest DynamicRenderingTest.cpp)
+target_include_directories(WhazabiDynamicRenderingTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(WhazabiDynamicRenderingTest PRIVATE whazabi_engine)
+target_compile_definitions(WhazabiDynamicRenderingTest PRIVATE
+    ATTACHMENT_SHADER="${CMAKE_CURRENT_SOURCE_DIR}/resources/attachment-draw.slang")
+add_test(NAME WhazabiDynamicRenderingTest COMMAND WhazabiDynamicRenderingTest)
+set_tests_properties(WhazabiDynamicRenderingTest PROPERTIES LABELS "engine;gpu" TIMEOUT 30)
+
+add_executable(WhazabiPipelineTest PipelineTest.cpp)
+target_include_directories(WhazabiPipelineTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(WhazabiPipelineTest PRIVATE whazabi_engine)
+target_compile_definitions(WhazabiPipelineTest PRIVATE
+    ATTACHMENT_SHADER="${CMAKE_CURRENT_SOURCE_DIR}/resources/attachment-draw.slang")
+add_test(NAME WhazabiPipelineTest COMMAND WhazabiPipelineTest)
+set_tests_properties(WhazabiPipelineTest PROPERTIES LABELS "engine;gpu" TIMEOUT 30)
 
 add_executable(WhazabiEngineDepthPyramidTest EngineDepthPyramidTest.cpp)
 target_include_directories(WhazabiEngineDepthPyramidTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
@@ -114,6 +130,73 @@ target_compile_definitions(WhazabiEngineShaderReferenceTest PRIVATE
     ENGINE_TEST_SHADERS="${CMAKE_SOURCE_DIR}/src/engine/shaders")
 add_test(NAME WhazabiEngineShaderReferenceTest COMMAND WhazabiEngineShaderReferenceTest)
 set_tests_properties(WhazabiEngineShaderReferenceTest PROPERTIES LABELS "engine;gpu" TIMEOUT 60)
+
+# M0 of materialx-implementation-plan.md: libraries load, stock MaterialX
+# Slang generation works and its output compiles to SPIR-V.
+whazabi_material_library_target(WhazabiMaterialXTestLibraries
+    "${CMAKE_CURRENT_BINARY_DIR}/materialx")
+add_executable(WhazabiMaterialXToolchainTest MaterialXToolchainTest.cpp)
+target_link_libraries(WhazabiMaterialXToolchainTest PRIVATE whazabi_material slang::slang)
+add_dependencies(WhazabiMaterialXToolchainTest WhazabiMaterialXTestLibraries)
+add_test(NAME WhazabiMaterialXToolchainTest
+    COMMAND WhazabiMaterialXToolchainTest
+        "${CMAKE_CURRENT_BINARY_DIR}/materialx"
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/mtlx/examples"
+        "${CMAKE_CURRENT_BINARY_DIR}/materialx-generated")
+set_tests_properties(WhazabiMaterialXToolchainTest PROPERTIES LABELS "engine;cpu" TIMEOUT 120)
+
+# M3: genwolfi generation, normalization keys and parameter layouts.
+add_executable(WhazabiMaterialGeneratorTest MaterialGeneratorTest.cpp)
+target_include_directories(WhazabiMaterialGeneratorTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(WhazabiMaterialGeneratorTest PRIVATE whazabi_material whazabi_engine)
+add_dependencies(WhazabiMaterialGeneratorTest WhazabiMaterialXTestLibraries)
+add_test(NAME WhazabiMaterialGeneratorTest
+    COMMAND WhazabiMaterialGeneratorTest
+        "${CMAKE_CURRENT_BINARY_DIR}/materialx"
+        "${CMAKE_SOURCE_DIR}/src/engine/shaders"
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/mtlx/examples"
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/mtlx/wolfi"
+        "${CMAKE_CURRENT_BINARY_DIR}/materialx-wolfi")
+set_tests_properties(WhazabiMaterialGeneratorTest PROPERTIES LABELS "engine;gpu" TIMEOUT 180)
+
+# M4: the renderer draws MaterialX materials with generated shaders.
+add_executable(WhazabiEngineMaterialXTest EngineMaterialXTest.cpp)
+target_include_directories(WhazabiEngineMaterialXTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(WhazabiEngineMaterialXTest PRIVATE whazabi_engine)
+add_dependencies(WhazabiEngineMaterialXTest WhazabiMaterialXTestLibraries)
+add_test(NAME WhazabiEngineMaterialXTest
+    COMMAND WhazabiEngineMaterialXTest
+        "${CMAKE_SOURCE_DIR}/src/engine/shaders"
+        "${CMAKE_CURRENT_BINARY_DIR}/materialx"
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/gltf/emissive_quad.gltf")
+set_tests_properties(WhazabiEngineMaterialXTest PROPERTIES LABELS "engine;gpu" TIMEOUT 120)
+
+# M5: Hydra material networks (UsdPreviewSurface, inline MaterialX and .mtlx
+# references) through hdMtlx to generated shaders.
+add_executable(HdWolfiMaterialXTest HydraMaterialXTest.cpp)
+target_compile_features(HdWolfiMaterialXTest PRIVATE cxx_std_20)
+target_include_directories(HdWolfiMaterialXTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(HdWolfiMaterialXTest PRIVATE
+    ${HD_WOLFI_HOST_VULKAN} hdWolfi hd hdx hgi usd usdImaging)
+add_test(NAME HdWolfiMaterialXTest
+    COMMAND HdWolfiMaterialXTest
+        "${CMAKE_CURRENT_SOURCE_DIR}/resources/mtlx/hydra/materials.usda")
+set_tests_properties(HdWolfiMaterialXTest PROPERTIES
+    LABELS "hydra;gpu" TIMEOUT 120 SKIP_RETURN_CODE 77)
+
+add_executable(WhazabiShaderCompilerTest ShaderCompilerTest.cpp)
+target_include_directories(WhazabiShaderCompilerTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(WhazabiShaderCompilerTest PRIVATE whazabi_core)
+add_test(NAME WhazabiShaderCompilerTest
+    COMMAND WhazabiShaderCompilerTest "${CMAKE_SOURCE_DIR}/src/engine/shaders")
+set_tests_properties(WhazabiShaderCompilerTest PROPERTIES LABELS "engine;cpu" TIMEOUT 120)
+
+add_executable(WhazabiShaderReflectionTest ShaderReflectionTest.cpp)
+target_include_directories(WhazabiShaderReflectionTest PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(WhazabiShaderReflectionTest PRIVATE whazabi_engine)
+add_test(NAME WhazabiShaderReflectionTest
+    COMMAND WhazabiShaderReflectionTest "${CMAKE_SOURCE_DIR}/src/engine/shaders")
+set_tests_properties(WhazabiShaderReflectionTest PROPERTIES LABELS "engine;cpu" TIMEOUT 120)
 
 if(SLANGC_EXECUTABLE AND NOT Python3_EXECUTABLE)
     find_package(Python3 QUIET COMPONENTS Interpreter)
@@ -149,3 +232,13 @@ target_link_libraries(HdWolfiSkinningSceneIndexTest PRIVATE
     ${HD_WOLFI_HOST_VULKAN} hdWolfi whazabi_engine usdImaging hdsi hd usd Threads::Threads)
 add_test(NAME HdWolfiSkinningSceneIndexTest COMMAND HdWolfiSkinningSceneIndexTest)
 set_tests_properties(HdWolfiSkinningSceneIndexTest PROPERTIES LABELS "hydra;cpu" TIMEOUT 60)
+
+# Hydra renderers cache compiled shaders in the user's cache directory by
+# default (HdWolfiCacheDirectory); tests use one in the build tree.
+get_property(_wolfi_tests DIRECTORY PROPERTY TESTS)
+foreach(_wolfi_test IN LISTS _wolfi_tests)
+  if(_wolfi_test MATCHES "^HdWolfi")
+    set_property(TEST ${_wolfi_test} APPEND PROPERTY ENVIRONMENT
+                 "HD_WOLFI_SHADER_CACHE=${CMAKE_CURRENT_BINARY_DIR}/hdwolfi-cache")
+  endif()
+endforeach()

@@ -6,6 +6,7 @@ struct IndirectDrawDataAndMeshData {
     uint firstInstance;
     uint meshId;
     int materialIndex;
+    uint bin;
 };
 
 struct MeshBboxData {
@@ -21,6 +22,7 @@ struct ViewData
 struct CullingPushConstants
 {
     uint count;
+    uint binCount;
 };
 
 // ------------------------------------------------------------------
@@ -39,7 +41,7 @@ StructuredBuffer<IndirectDrawDataAndMeshData> inputIndirectDraws;
 [[vk::binding(0, 2)]]
 RWStructuredBuffer<IndirectDrawDataAndMeshData> outputIndirectDraws;
 
-// Set 3: Output Draw Count
+// Set 3: per bin the visible count, then (from binCount on) the bin's first slot
 [[vk::binding(0, 3)]]
 RWStructuredBuffer<uint> outputDrawCount;
 
@@ -109,8 +111,9 @@ void main(uint3 globalID : SV_DispatchThreadID)
     uint index = globalID.x;
     if (index >= cullData.count) return;
     IndirectDrawDataAndMeshData draw = inputIndirectDraws[index];
-    if (draw.instanceCount == 0 || !isVisible(index)) return;
+    // Bounds are indexed by meshId: sorting by bin moves commands, not meshes.
+    if (draw.instanceCount == 0 || !isVisible(draw.meshId)) return;
     uint outputIndex;
-    InterlockedAdd(outputDrawCount[0], 1, outputIndex);
-    outputIndirectDraws[outputIndex] = draw;
+    InterlockedAdd(outputDrawCount[draw.bin], 1, outputIndex);
+    outputIndirectDraws[outputDrawCount[cullData.binCount + draw.bin] + outputIndex] = draw;
 }

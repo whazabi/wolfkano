@@ -3,20 +3,23 @@
 //   plus emission, which SSAO reads for indirect light.
 // - fragmentMain composites direct light with world (dome probe and ambient
 //   fill) and indirect light, occluded by SSAO.
-layout(set = 0, binding = 0) Sampler2D gBufferWorldNormal;
-layout(set = 0, binding = 1) Sampler2D gBufferSpecular;
+// G-buffer targets (gbuffer_pack.slang): RT1, RT3, RT0, camera depth, RT4.
+layout(set = 0, binding = 0) Sampler2D gBufferNormals;
+layout(set = 0, binding = 1) Sampler2D gBufferMaterial;
 layout(set = 0, binding = 2) Sampler2D gBufferBaseColor;
+// Camera depth (reversed); world positions are reconstructed from it.
 layout(set = 0, binding = 3) Sampler2D<float> gBufferDepth;
-layout(set = 0, binding = 4) Sampler2D gBufferPosition;
+layout(set = 0, binding = 4) Sampler2D<uint4> gBufferLayers;
 // SSAO: world-space bent normal (zero for the surface normal) and visibility.
 layout(set = 0, binding = 5) Sampler2D ambientOcclusion;
 
 layout(set = 0, binding = 6) Sampler2DArrayShadow shadowMap;
-layout(set = 0, binding = 7) Sampler2D emissive;
+layout(set = 0, binding = 7) Sampler2D gBufferEmission;  // RT2
 
 #define FRAME_BINDING 8
 #include "frame.slang"
 #include "dome.slang"
+#include "bsdf.slang"
 
 // Dome light image as a mipmapped cube in dome space, shown behind geometry.
 layout(set = 0, binding = 9) SamplerCube domeBackground;
@@ -28,63 +31,84 @@ layout(set = 0, binding = 11) Sampler2D directRadiance;
 layout(set = 0, binding = 12) SamplerCube worldProbe;
 // The shadow maps without depth comparison, for the PCSS blocker search.
 layout(set = 0, binding = 13) Sampler2DArray<float> shadowDepth;
+// Directional albedos of the BSDF lobes (brdf_lut.slang), linear and clamped.
+layout(set = 0, binding = 14) Sampler2D brdfLut;
+// Nearest-occluder pyramid of the shadow maps (shadow_nearest.slang): level 0
+// is half their width, each texel the largest reversed depth it covers.
+layout(set = 0, binding = 15) Sampler2DArray<float> shadowNearest;
 
 struct FragmentInput {
   float2 texCoord : TEXCOORD0;
 };
 
-// BRDF Functions
-// Calculates Fresnel-Schlick approximation.
-// Determines how much light is reflected vs refracted based on the view angle.
-float3 fresnelSchlick(float cosTheta, float3 F0) {
-  return F0 + (1.0 - F0) * pow(1.0 - cosTheta, 5.0);
+// Pixel-center UV of a camera pixel. The G-buffer is read with nearest
+// samplers at this UV, like the other full-resolution inputs.
+float2 pixelUv(int2 pixel) {
+  float2 size;
+  gBufferDepth.GetDimensions(size.x, size.y);
+  return (float2(pixel) + 0.5) / size;
 }
 
-// GGX/Trowbridge-Reitz
-// Determines the distribution of microfacets on the surface.
-// It models how rough or smooth a surface appears.
-float distributionGGX(float NdotH, float roughness) {
-  float a = roughness * roughness;
-  float a2 = a * a;
-  float NdotH2 = NdotH * NdotH;
-
-  float nom = a2;
-  float denom = (NdotH2 * (a2 - 1.0) + 1.0);
-  denom = 3.14159265359 * denom * denom;
-
-  return nom / denom;
+GBufferSurface loadSurface(int2 pixel) {
+  const float2 uv = pixelUv(pixel);
+  return unpackGBuffer(gBufferBaseColor.SampleLevel(uv, 0.0),
+                       gBufferNormals.SampleLevel(uv, 0.0),
+                       gBufferEmission.SampleLevel(uv, 0.0),
+                       gBufferMaterial.SampleLevel(uv, 0.0),
+                       gBufferLayers.SampleLevel(uv, 0.0));
 }
 
-// Calculates geometric attenuation.
-// It represents the probability that light isn't blocked by microfacets.
-float geometrySchlickGGX(float NdotV, float roughness) {
-  float r = (roughness + 1.0) * 0.5;
-  float r2 = r * r;
-
-  return NdotV / (NdotV * (1.0 - r2) + r2);
+// World position of a pixel's surface; w is 0 for background pixels.
+float4 surfacePosition(int2 pixel) {
+  float2 size;
+  gBufferDepth.GetDimensions(size.x, size.y);
+  pixel = clamp(pixel, int2(0), int2(size) - 1);
+  const float depth = gBufferDepth.Load(int3(pixel, 0));
+  if (isBackgroundDepth(depth)) return float4(0.0);
+  return float4(worldPositionFromDepth((float2(pixel) + 0.5) / size, depth), 1.0);
 }
 
-float geometrySmith(float NdotV, float NdotL, float roughness) {
-  float ggx2 = geometrySchlickGGX(NdotV, roughness);
-  float ggx1 = geometrySchlickGGX(NdotL, roughness);
+// Curved surfaces are tessellated into triangles whose neighbors bend out of
+// the receiver's triangle plane. Within a filter footprint the bend reaches
+// above the plane, and the surface shadows itself in lines along its
+// triangle edges. The receiver plane is therefore raised along its normal by
+// a cone: shadowBendTolerance times the distance along the surface from the
+// receiver, starting shadowBendTexels texels wide. A blocker shading a
+// receiver at distance r stands about r times (light distance / light radius)
+// above it, far steeper than the cone, so it hides only the surface itself.
+static const float shadowBendTolerance = 0.1;
+static const float shadowBendTexels = 0.5;
 
-  return ggx1 * ggx2;
-}
+// The receiver's triangle plane as seen in a shadow map layer.
+struct ReceiverPlane {
+  float2 gradient;  // Depth per unit of shadow UV
+  float tolerance;  // Depth of the bend cone per unit of shadow UV
+};
 
-float2 receiverDepthGradient(float4x4 shadowVp, float3 ndc, float3 geometricNormal) {
+ReceiverPlane receiverPlane(float4x4 shadowVp, float4 clip, float3 geometricNormal) {
+  ReceiverPlane plane = {float2(0.0), 0.0};
+  float3 ndc = clip.xyz / clip.w;
   float3 axis = abs(geometricNormal.z) < 0.9 ? float3(0, 0, 1) : float3(0, 1, 0);
   float3 tangent = normalize(cross(axis, geometricNormal));
   float3 bitangent = cross(geometricNormal, tangent);
+  // Derivatives of the NDC position per world unit along each direction.
   float4 t = mul(shadowVp, float4(tangent, 0.0));
   float4 b = mul(shadowVp, float4(bitangent, 0.0));
-  // These quotient derivatives share a factor of 1/w, which cancels when
-  // solving for the change in receiver depth per unit of shadow UV.
-  float3 dt = t.xyz - ndc * t.w;
-  float3 db = b.xyz - ndc * b.w;
+  float4 n = mul(shadowVp, float4(geometricNormal, 0.0));
+  float3 dt = (t.xyz - ndc * t.w) / clip.w;
+  float3 db = (b.xyz - ndc * b.w) / clip.w;
+  float3 dn = (n.xyz - ndc * n.w) / clip.w;
   float determinant = dt.x * db.y - dt.y * db.x;
-  if (abs(determinant) <= 1e-5 * length(dt.xy) * length(db.xy)) return float2(0.0);
-  return float2(2.0, -2.0) *
-         float2(dt.z * db.y - dt.y * db.z, dt.x * db.z - dt.z * db.x) / determinant;
+  float scale = length(dt.xy) * length(db.xy);
+  if (abs(determinant) > 1e-5 * scale)
+    plane.gradient = float2(2.0, -2.0) *
+                     float2(dt.z * db.y - dt.y * db.z, dt.x * db.z - dt.z * db.x) / determinant;
+  // World distance along the surface per unit of shadow UV, in its most
+  // stretched direction (UV is half of NDC), capped near edge-on receivers.
+  float surfacePerUv = 2.0 * sqrt(dot(dt.xy, dt.xy) + dot(db.xy, db.xy)) /
+                       max(abs(determinant), 0.1 * scale);
+  plane.tolerance = shadowBendTolerance * abs(dn.z) * surfacePerUv;
+  return plane;
 }
 
 float4 pcfWeights(float coordinate, float firstTexel) {
@@ -99,6 +123,7 @@ struct ShadowLookup {
   float2 uv;
   float depth;      // Reversed depth, 1 at the near plane
   float2 gradient;  // Receiver plane depth per unit of shadow UV
+  float tolerance;  // Bend cone depth per unit of shadow UV (receiverPlane)
   float2 texSize;
   int layer;
 };
@@ -114,15 +139,18 @@ bool shadowLookup(float4x4 shadowVp, int layer, float4 worldPos, float3 geometri
   s.depth = ndc.z;
   float layers;
   shadowMap.GetDimensions(s.texSize.x, s.texSize.y, layers);
-  s.gradient = receiverDepthGradient(shadowVp, ndc, geometricNormal);
+  const ReceiverPlane plane = receiverPlane(shadowVp, clip, geometricNormal);
+  s.gradient = plane.gradient;
+  s.tolerance = plane.tolerance;
   s.layer = layer;
   return true;
 }
 
-// Evaluate the receiver plane at the exact depth texel being compared.
-// The remaining bias covers depth rounding rather than surface slope.
+// Evaluate the receiver plane at the exact depth texel being compared,
+// raised by the bend cone. The remaining bias covers depth rounding.
 float receiverDepthAt(ShadowLookup s, float2 uv) {
-  return saturate(s.depth + dot(s.gradient, uv - s.uv)) + 2.4e-7;
+  float cone = s.tolerance * (length(uv - s.uv) + shadowBendTexels / s.texSize.x);
+  return saturate(s.depth + dot(s.gradient, uv - s.uv) + cone) + 2.4e-7;
 }
 
 // Fixed-size percentage-closer filter: a 4x4 tent over about 1.5 texels.
@@ -185,6 +213,53 @@ float2 spiralTap(int index, int count, float2 rotation) {
                          direction.x * rotation.y + direction.y * rotation.x);
 }
 
+// Blocker search taps: the first at the receiver itself, the rest on a golden
+// angle spiral whose radius grows quadratically. Where narrowSearch cannot
+// shrink the search disc, it can be hundreds of texels wide, and uniform taps
+// over it step tens of texels apart and miss thin occluders such as posts and
+// bollards, even directly over the receiver. A blocker's reach shrinks with
+// its distance from the light, so the near ones that need distant taps are
+// seen over a wide area; dense taps near the receiver find the thin, close ones.
+float2 searchTap(int index, int count, float2 rotation) {
+  float t = float(index) / float(count - 1);
+  float angle = float(index) * 2.39996323;
+  float2 direction = float2(cos(angle), sin(angle));
+  return t * t * float2(direction.x * rotation.x - direction.y * rotation.y,
+                        direction.x * rotation.y + direction.y * rotation.x);
+}
+
+// Shrink the blocker search radius with the nearest-occluder pyramid. At the
+// level whose texels span the search diameter, the 2x2 texels around the
+// receiver cover the whole search disc, so nothing in it is nearer the light
+// than their maximum. An occluder farther from the light shades a smaller
+// area around itself, so none beyond the penumbra radius of that nearest one
+// can shade the receiver, and every step is conservative. The smaller disc
+// selects a finer level for the next step, down to the receiver's own surface.
+float narrowSearch(ShadowLookup s, float4 shadow, float receiver, float radius,
+                   float minRadius) {
+  uint width, height, layers, levels;
+  shadowNearest.GetDimensions(0, width, height, layers, levels);
+  for (int step = 0; step < 3 && radius > minRadius; ++step) {
+    // Level texels span 2^(level + 1) shadow map texels.
+    int level = int(clamp(ceil(log2(radius * s.texSize.x)), 0.0, float(levels - 1)));
+    shadowNearest.GetDimensions(uint(level), width, height, layers, levels);
+    int2 last = int2(uint2(width, height)) - 1;
+    int2 corner = int2(round(s.uv * float2(uint2(width, height))));
+    float nearest = 0.0;
+    for (int k = 0; k < 4; ++k) {
+      int2 texel = clamp(corner - 1 + int2(k & 1, k >> 1), 0, last);
+      nearest = max(nearest, shadowNearest.Load(int4(texel, s.layer, level)));
+    }
+    float bound = clamp(penumbraRadius(shadow, receiver, shadowDistance(shadow, nearest)),
+                        minRadius, radius);
+    // A finer level rarely helps much once the disc stops shrinking quickly.
+    bool settled = bound > 0.5 * radius;
+    radius = bound;
+    if (settled) break;
+  }
+  return radius;
+}
+
 // Percentage-closer soft shadows (Fernando 2005): find the average depth of
 // the blockers between the receiver and the light, estimate the penumbra
 // from it and the light's size, then filter over that radius.
@@ -202,6 +277,7 @@ float PCSS(ShadowLookup s, float4 shadow, float2 pixel) {
   float receiver = shadowDistance(shadow, s.depth);
   // Blockers nearest the light cast the widest penumbra; search that far.
   float searchRadius = clamp(penumbraRadius(shadow, receiver, shadow.y), minRadius, maxRadius);
+  searchRadius = narrowSearch(s, shadow, receiver, searchRadius, minRadius);
 
   float blockerSum = 0.0, blockerCount = 0.0;
   // The occluder nearest the receiver in UV, for when no blocker is within reach.
@@ -209,7 +285,7 @@ float PCSS(ShadowLookup s, float4 shadow, float2 pixel) {
   for (int i = 0; i < pcssBlockerTaps; ++i) {
     int2 first;
     float2 weight;
-    bilinearTexels(s.uv + searchRadius * spiralTap(i, pcssBlockerTaps, rotation), s.texSize,
+    bilinearTexels(s.uv + searchRadius * searchTap(i, pcssBlockerTaps, rotation), s.texSize,
                    first, weight);
     for (int k = 0; k < 4; ++k) {
       int2 texel = clamp(first + int2(k & 1, k >> 1), 0, lastTexel);
@@ -314,15 +390,6 @@ float3 domeIrradianceAt(float3 direction) {
   return max(irradiance, 0.0);
 }
 
-// Analytic split-sum environment BRDF (Karis, "Physically Based Shading on Mobile").
-float2 environmentBrdf(float NdotV, float roughness) {
-  const float4 c0 = float4(-1.0, -0.0275, -0.572, 0.022);
-  const float4 c1 = float4(1.0, 0.0425, 1.04, -0.04);
-  float4 r = roughness * c0 + c1;
-  float a004 = min(r.x * r.x, exp2(-9.28 * NdotV)) * r.x + r.y;
-  return float2(-1.04, 1.04) * a004 + r.zw;
-}
-
 // Interreflections inside occluded regions brighten AO on light surfaces
 // (Jimenez et al. 2016, "Practical Real-Time Strategies for Accurate Indirect Occlusion").
 float3 multiBounce(float visibility, float3 albedo) {
@@ -345,18 +412,19 @@ struct HorizonResult {
 
 // SSAO rotates its horizon slices in a 4x4 pattern. Average each 4x4
 // neighborhood over samples on the same surface to resolve the pattern.
-HorizonResult resolveHorizon(float2 texCoord, float3 position, float3 normal) {
+HorizonResult resolveHorizon(int2 pixel, float3 position, float3 normal) {
   float2 size;
-  gBufferPosition.GetDimensions(size.x, size.y);
+  gBufferDepth.GetDimensions(size.x, size.y);
   const float tolerance = 0.02 * length(frame.camera.xyz - position) + 1e-6;
   HorizonResult result = {float3(0.0), 0.0, float3(0.0)};
   float weightSum = 0.0;
   for (int y = -2; y < 2; ++y) {
     for (int x = -2; x < 2; ++x) {
-      float2 uv = texCoord + float2(x, y) / size;
-      float4 samplePosition = gBufferPosition.SampleLevel(uv, 0.0);
+      const int2 samplePixel = clamp(pixel + int2(x, y), int2(0), int2(size) - 1);
+      float2 uv = (float2(samplePixel) + 0.5) / size;
+      float4 samplePosition = surfacePosition(samplePixel);
       if (samplePosition.w == 0.0) continue;
-      float3 sampleNormal = normalize(gBufferWorldNormal.SampleLevel(uv, 0.0).xyz);
+      float3 sampleNormal = gbufferOctDecode(gBufferNormals.SampleLevel(uv, 0.0).xy);
       float plane = abs(dot(normal, samplePosition.xyz - position)) / tolerance;
       float weight = x == 0 && y == 0
           ? 1.0
@@ -375,18 +443,18 @@ HorizonResult resolveHorizon(float2 texCoord, float3 position, float3 normal) {
 }
 
 // Direct light of scene lights and dome suns, plus emission. Background is black.
-float3 shadeDirect(float2 texCoord, float4 worldPos, float2 pixel) {
+float3 shadeDirect(float4 worldPos, float2 pixel) {
   if (worldPos.w == 0.0) return float3(0.0);
-  float3 basecolor = gBufferBaseColor.Sample(texCoord).rgb;
-  float3 finalColor = emissive.Sample(texCoord).rgb;
-  float4 specularData = gBufferSpecular.Sample(texCoord);
-  float4 normalData = gBufferWorldNormal.Sample(texCoord);
-  float3 geometricNormal = float3(specularData.ba, normalData.a);
-  float3 N = normalize(normalData.xyz);
-  float3 V = normalize(frame.camera.xyz - worldPos.xyz);
-  float NdotV = saturate(dot(N, V));
-  float3 F0 = lerp(float3(0.04), basecolor, specularData.r);
-  float roughness = max(specularData.g, 0.04);
+  const GBufferSurface s = loadSurface(int2(pixel));
+  float3 finalColor = s.emission;
+  const float3 V = normalize(frame.camera.xyz - worldPos.xyz);
+  const BsdfSetup bsdf = setupBsdf(s, V, brdfLut);
+  // The shadow comparison's bias only covers shadow-map rounding, so shadow
+  // lookups move the reconstructed position off its surface by the camera
+  // depth's rounding. Without this, whole triangles shadow themselves where
+  // the reconstruction lands just behind the surface the shadow map holds.
+  const float positionError =
+      worldPositionError(pixelUv(int2(pixel)), gBufferDepth.Load(int3(int2(pixel), 0)));
 
   for (int i = 0; i < int(frame.ambientCount.w); ++i) {
     Lights light = frame.lights[i];
@@ -411,40 +479,38 @@ float3 shadeDirect(float2 texCoord, float4 worldPos, float2 pixel) {
       }
       if (light.cone.z != 0.0) face = cubeFace(-L);
     }
-    float NdotL = saturate(dot(N, L));
-    if (NdotL <= 0.0 || attenuation <= 0.0) continue;
-    float vis = shadowVisibility(light, face, layer + face, worldPos, geometricNormal, pixel);
+    // The coat may face the light where the base does not, and transmission
+    // passes light from behind.
+    const bool lit = dot(s.shadingNormal, L) > 0.0 || s.transmission > 0.0 ||
+                     (s.coatWeight > 0.0 && dot(s.coatNormal, L) > 0.0);
+    if (!lit || attenuation <= 0.0) continue;
+    // Toward the light's side: transmission also lights from behind.
+    const float3 offset = (dot(s.geometricNormal, L) >= 0.0 ? positionError : -positionError) *
+                          s.geometricNormal;
+    float vis = shadowVisibility(light, face, layer + face, float4(worldPos.xyz + offset, 1.0),
+                                 s.geometricNormal, pixel);
     if (vis <= 0.001) continue;
-
-    float3 H = normalize(V + L);
-    float3 F = fresnelSchlick(saturate(dot(V, H)), F0);
-    float D = distributionGGX(saturate(dot(N, H)), roughness);
-    float G = geometrySmith(NdotV, NdotL, roughness);
-    float3 specular = D * G * F / (4.0 * NdotV * NdotL + 0.0001);
-    float3 diffuse = (1.0 - F) * basecolor / 3.14159265359;
-    finalColor += (diffuse + specular) * light.color.rgb * (NdotL * attenuation * vis);
+    finalColor += evaluateBsdf(bsdf, L) * light.color.rgb * (attenuation * vis);
   }
   return finalColor;
 }
 
-float4 shade(FragmentInput input, float4 worldPos, float3 background) {
-  float3 basecolor = gBufferBaseColor.Sample(input.texCoord).rgb;
+float4 shade(FragmentInput input, int2 pixel, float4 worldPos, float3 background) {
   if (worldPos.w == 0.0) {
     if (frame.dome.flags.x != 0.0) return float4(background, 1.0);
-    return float4(basecolor, 1.0);
+    // The base color target keeps the clear color.
+    return float4(gBufferBaseColor.SampleLevel(pixelUv(pixel), 0.0).rgb, 1.0);
   }
-  float3 finalColor = directRadiance.SampleLevel(input.texCoord, 0.0).rgb;
-  float4 specularData = gBufferSpecular.Sample(input.texCoord);
-  float4 normalData = gBufferWorldNormal.Sample(input.texCoord);
-  float3 geometricNormal = normalize(float3(specularData.ba, normalData.a));
-  float3 N = normalize(normalData.xyz);
+  const GBufferSurface s = loadSurface(pixel);
+  float3 basecolor = s.baseColor;
+  float3 finalColor = directRadiance.SampleLevel(pixelUv(pixel), 0.0).rgb;
+  float3 geometricNormal = s.geometricNormal;
+  float3 N = s.shadingNormal;
   float3 V = normalize(frame.camera.xyz - worldPos.xyz);
-  float NdotV = saturate(dot(N, V));
-  float metallic = specularData.r;
-  float3 F0 = lerp(float3(0.04), basecolor, metallic);
-  float roughness = max(specularData.g, 0.04);
+  const BsdfSetup bsdf = setupBsdf(s, V, brdfLut);
+  const float roughness = max(s.roughness, bsdfMinRoughness);
 
-  HorizonResult h = resolveHorizon(input.texCoord, worldPos.xyz, N);
+  HorizonResult h = resolveHorizon(pixel, worldPos.xyz, N);
   // Bend the shading normal as the scan bent the geometric normal.
   float3 bentNormal = dot(h.bentNormal, h.bentNormal) > 0.25
       ? normalize(N + normalize(h.bentNormal) - geometricNormal)
@@ -454,25 +520,35 @@ float4 shade(FragmentInput input, float4 worldPos, float3 background) {
   // Fill light: the scene's ambient color, unaffected by the surface material.
   finalColor += frame.ambientCount.rgb * basecolor * occlusion;
   // Dome world probe and screen-space indirect light.
-  float3 F = F0 + (max(float3(1.0 - roughness), F0) - F0) * pow(1.0 - NdotV, 5.0);
-  float3 diffuseAlbedo = (1.0 - F) * (1.0 - metallic) * basecolor;
   float3 worldRadiance = frame.dome.scaleMips.rgb * domeIrradianceAt(bentNormal) / domePi;
-  finalColor += diffuseAlbedo * (worldRadiance * occlusion + h.indirect);
+  float3 specularRadiance = float3(0.0), coatRadiance = float3(0.0),
+         transmittedRadiance = float3(0.0);
   if (frame.dome.scaleMips.w > 0.0) {
-    float3 R = reflect(-V, N);
-    float lod = roughness * (frame.dome.scaleMips.w - 1.0);
-    float3 prefiltered = worldProbe.SampleLevel(toDome(R), lod).rgb * frame.dome.scaleMips.rgb;
-    float2 brdf = environmentBrdf(NdotV, roughness);
-    finalColor += prefiltered * (F0 * brdf.x + brdf.y) *
-                  specularOcclusion(NdotV, h.visibility, roughness);
+    // The probe's mips are prefiltered for GGX roughness.
+    const float lodScale = frame.dome.scaleMips.w - 1.0;
+    const float3 scale = frame.dome.scaleMips.rgb;
+    specularRadiance =
+        worldProbe.SampleLevel(toDome(reflect(-V, N)), roughness * lodScale).rgb * scale;
+    if (s.coatWeight > 0.0) {
+      const float coatRoughness = max(s.coatRoughness, bsdfMinRoughness);
+      coatRadiance = worldProbe.SampleLevel(toDome(reflect(-V, s.coatNormal)),
+                                            coatRoughness * lodScale).rgb * scale;
+    }
+    // Thin-walled: the world behind the surface, blurred by its roughness.
+    if (s.transmission > 0.0)
+      transmittedRadiance =
+          worldProbe.SampleLevel(toDome(-V), roughness * lodScale).rgb * scale;
   }
+  finalColor += evaluateAmbient(bsdf, specularRadiance, coatRadiance, transmittedRadiance,
+                                worldRadiance * occlusion + h.indirect,
+                                specularOcclusion(bsdf.NdotV, h.visibility, roughness));
   return float4(finalColor, 1.0);
 }
 
 [shader("fragment")]
 float4 fragmentDirect(FragmentInput input, float4 position : SV_Position) : SV_Target {
   return float4(
-      shadeDirect(input.texCoord, gBufferPosition.Sample(input.texCoord), position.xy), 1.0);
+      shadeDirect(surfacePosition(int2(position.xy)), position.xy), 1.0);
 }
 
 struct FragmentOutput {
@@ -482,11 +558,12 @@ struct FragmentOutput {
 
 [shader("fragment")]
 FragmentOutput fragmentMain(FragmentInput input, float4 position : SV_Position) {
-  float4 worldPos = gBufferPosition.Sample(input.texCoord);
+  const int2 pixel = int2(position.xy);
+  float4 worldPos = surfacePosition(pixel);
   FragmentOutput output;
   // Sampled before shade() branches on coverage, for valid derivatives.
   const float3 background = domeBackgroundColor(input.texCoord);
-  output.color = shade(input, worldPos, background);
+  output.color = shade(input, pixel, worldPos, background);
   output.depth = frame.settings.z;
   if (worldPos.w != 0.0) {
     float depth = gBufferDepth.Load(int3(int2(position.xy), 0));

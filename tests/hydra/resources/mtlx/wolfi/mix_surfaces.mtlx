@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<materialx version="1.39" colorspace="lin_rec709">
+  <!-- Two surfaces blended by a texture read through a primvar. -->
+  <geompropvalue name="uv" type="vector2">
+    <input name="geomprop" type="string" value="st" uniform="true" />
+  </geompropvalue>
+  <image name="mask" type="float">
+    <input name="file" type="filename" value="mask.png" />
+    <input name="texcoord" type="vector2" nodename="uv" />
+  </image>
+  <geomcolor name="tint" type="color3" />
+  <standard_surface name="paint" type="surfaceshader">
+    <input name="base_color" type="color3" nodename="tint" />
+    <input name="coat" type="float" value="1.0" />
+  </standard_surface>
+  <open_pbr_surface name="metal" type="surfaceshader">
+    <input name="base_metalness" type="float" value="1.0" />
+    <input name="fuzz_weight" type="float" value="0.5" />
+  </open_pbr_surface>
+  <mix name="blend" type="surfaceshader">
+    <input name="fg" type="surfaceshader" nodename="metal" />
+    <input name="bg" type="surfaceshader" nodename="paint" />
+    <input name="mix" type="float" nodename="mask" />
+  </mix>
+  <surfacematerial name="Mixed" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodename="blend" />
+  </surfacematerial>
+</materialx>

@@ -1,16 +1,15 @@
 #include "Pipeline.h"
 
+#include <algorithm>
 #include <map>
 #include <stdexcept>
 
 #include "Buffer.h"
 #include "Context.h"
-#include "Sampler.h"
+#include "ShaderModule.h"
 #include "Texture.h"
 
 namespace whzcore {
-
-static constexpr int MAX_DESCRIPTOR_SETS = 4096 * 3;
 
 static void checkPipelineCreation(VkResult result, const char* operation) {
   if (result != VK_SUCCESS)
@@ -18,32 +17,42 @@ static void checkPipelineCreation(VkResult result, const char* operation) {
                              std::to_string(result));
 }
 
+std::shared_ptr<Pipeline> Pipeline::createGraphics(
+    const Context& context, const GraphicsPipelineDescriptor& desc, const std::string& name) {
+  return std::make_shared<Pipeline>(context, desc, name);
+}
+
+std::shared_ptr<Pipeline> Pipeline::createCompute(
+    const Context& context, const ComputePipelineDescriptor& desc, const std::string& name) {
+  return std::make_shared<Pipeline>(context, desc, name);
+}
+
 // Delegating construction lets the destructor release handles if pipeline creation throws.
 Pipeline::Pipeline(const Context& context, const GraphicsPipelineDescriptor& desc,
                    const std::string& name)
-    : Pipeline(context, VK_PIPELINE_BIND_POINT_GRAPHICS, desc.descriptorSetMode, desc.sets, name) {
+    : Pipeline(context, VK_PIPELINE_BIND_POINT_GRAPHICS, desc.sets, name) {
   createGraphicsPipeline(desc);
 }
 
 Pipeline::Pipeline(const Context& context, const ComputePipelineDescriptor& desc,
                    const std::string& name)
-    : Pipeline(context, VK_PIPELINE_BIND_POINT_COMPUTE, desc.descriptorSetMode, desc.sets, name) {
+    : Pipeline(context, VK_PIPELINE_BIND_POINT_COMPUTE, desc.sets, name) {
   createComputePipeline(desc);
 }
 
-Pipeline::Pipeline(const Context& context, VkPipelineBindPoint bindPoint, DescriptorSetMode mode,
+Pipeline::Pipeline(const Context& context, VkPipelineBindPoint bindPoint,
                    const std::vector<SetDescriptor>& sets, const std::string& name)
     : _context(&context),
       _name(name),
-      _setDescriptors(sets),
-      _bindPoint(bindPoint),
-      _descriptorSetMode(mode) {}
+      _layout{.sets = sets},
+      _bindPoint(bindPoint) {}
 
 Pipeline::~Pipeline() {
   const auto device = _context->device();
 
   _context->vk().vkDestroyPipeline(device, _vkPipeline, nullptr);
-  _context->vk().vkDestroyPipelineLayout(device, _vkPipelineLayout, nullptr);
+  if (!_layoutOwner)
+    _context->vk().vkDestroyPipelineLayout(device, _vkPipelineLayout, nullptr);
   for (auto pool : _descriptorPools)
     _context->vk().vkDestroyDescriptorPool(device, pool, nullptr);
 
@@ -57,31 +66,20 @@ void Pipeline::updatePushConstants(VkCommandBuffer cmdBuffer, VkShaderStageFlags
   _context->vk().vkCmdPushConstants(cmdBuffer, _vkPipelineLayout, flags, 0, size, data);
 }
 
-void Pipeline::bind(VkCommandBuffer cmdBuffer) {
-  _context->vk().vkCmdBindPipeline(cmdBuffer, _bindPoint, _vkPipeline);
-
-  updateDescriptorSets();
+void Pipeline::updatePushConstants(VkCommandBuffer cmdBuffer, VkShaderStageFlags flags,
+                                   uint32_t offset, uint32_t size, const void* data) {
+  _context->vk().vkCmdPushConstants(cmdBuffer, _vkPipelineLayout, flags, offset, size, data);
 }
 
-void Pipeline::allocateDescriptors(const std::vector<SetAndCount>& setAndCount) {
-  const std::lock_guard lock(_descriptorPoolMutex);
-  for (const auto& set : setAndCount) {
-    auto& slots = _descriptorSets.at(set.set).vkSets;
-    slots.reserve(slots.size() + set.count);
-    for (size_t i = 0; i < set.count; ++i) {
-      auto descSet = allocateOneDescriptorSet(set.set).first;
-      slots.push_back(descSet);
-      _context->setVkObjectName(descSet, VK_OBJECT_TYPE_DESCRIPTOR_SET,
-                                "DescriptorSet: " + set.name + " " + std::to_string(i));
-    }
-  }
+void Pipeline::bind(VkCommandBuffer cmdBuffer) {
+  _context->vk().vkCmdBindPipeline(cmdBuffer, _bindPoint, _vkPipeline);
 }
 
 VkDescriptorSet Pipeline::allocateDescriptorSet(uint32_t setIndex) {
   const std::lock_guard lock(_descriptorPoolMutex);
   auto [set, pool] = allocateOneDescriptorSet(setIndex);
   try {
-    _descriptorSetOwners.emplace(set, pool);
+    _descriptorSetOwners.emplace(set, DescriptorSetOwner{pool, setIndex});
   } catch (...) {
     VK_CHECK(_context->vk().vkFreeDescriptorSets(_context->device(), pool, 1, &set));
     throw;
@@ -94,20 +92,11 @@ void Pipeline::freeDescriptorSet(VkDescriptorSet set) {
   const auto owner = _descriptorSetOwners.find(set);
   if (owner != _descriptorSetOwners.end()) {
     const auto freeResult =
-        _context->vk().vkFreeDescriptorSets(_context->device(), owner->second, 1, &set);
+        _context->vk().vkFreeDescriptorSets(_context->device(), owner->second.pool, 1, &set);
     if (freeResult == VK_SUCCESS)
       _descriptorSetOwners.erase(owner);
     else
       VK_CHECK(freeResult);
-  }
-}
-
-void Pipeline::bindDescriptorSets(VkCommandBuffer cmdBuffer,
-                                  const std::vector<SetAndBindIndex>& sets) {
-  for (const auto& set : sets) {
-    _context->vk().vkCmdBindDescriptorSets(
-        cmdBuffer, _bindPoint, _vkPipelineLayout, set.set, 1u,
-        &_descriptorSets[set.set].vkSets[set.bindIdx], 0, nullptr);
   }
 }
 
@@ -118,117 +107,6 @@ void Pipeline::bindDescriptorSets(VkCommandBuffer cmdBuffer,
   _context->vk().vkCmdBindDescriptorSets(cmdBuffer, _bindPoint, _vkPipelineLayout,
                                          firstSet, static_cast<uint32_t>(sets.size()),
                                          sets.data(), 0, nullptr);
-}
-
-void Pipeline::updateSamplersDescriptorSets(uint32_t set, uint32_t idx,
-                                            const std::vector<SetBindings>& bindings) {
-  ASSERT(!bindings.empty(), "bindings are empty");
-  std::vector<std::vector<VkDescriptorImageInfo>> samplerInfo(bindings.size());
-  std::vector<VkWriteDescriptorSet> writeDescSets;
-  writeDescSets.reserve(bindings.size());
-
-  for (size_t idx = 0; auto& binding : bindings) {
-    samplerInfo[idx].reserve(binding.samplers.size());
-    for (const auto& sampler : binding.samplers) {
-      samplerInfo[idx].emplace_back(VkDescriptorImageInfo{
-          .sampler = sampler->vkSampler(),
-      });
-    }
-
-    const VkWriteDescriptorSet writeDescSet = {
-        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        .dstSet = _descriptorSets[set].vkSets[idx],
-        .dstBinding = binding.binding,
-        .dstArrayElement = 0,
-        .descriptorCount = static_cast<uint32_t>(samplerInfo[idx].size()),
-        .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER,
-        .pImageInfo = samplerInfo[idx].data(),
-        .pBufferInfo = nullptr,
-    };
-
-    writeDescSets.emplace_back(std::move(writeDescSet));
-    ++idx;
-  }
-
-  vkUpdateDescriptorSets(_context->device(), writeDescSets.size(), writeDescSets.data(),
-                         0, nullptr);
-}
-
-void Pipeline::updateTexturesDescriptorSets(uint32_t set, uint32_t idx,
-                                            const std::vector<SetBindings>& bindings) {
-  ASSERT(!bindings.empty(), "bindings are empty");
-  std::vector<std::vector<VkDescriptorImageInfo>> imageInfo(bindings.size());
-
-  std::vector<VkWriteDescriptorSet> writeDescSets;
-  writeDescSets.reserve(bindings.size());
-
-  for (size_t idx = 0; auto& binding : bindings) {
-    imageInfo[idx].reserve(binding.textures.size());
-    for (const auto& texture : binding.textures) {
-      imageInfo[idx].emplace_back(VkDescriptorImageInfo{
-          .imageView = texture->vkImageView(),
-          .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-      });
-    }
-    const VkWriteDescriptorSet writeDescSet = {
-        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        .dstSet = _descriptorSets[set].vkSets[idx],
-        .dstBinding = binding.binding,
-        .dstArrayElement = 0,
-        .descriptorCount = static_cast<uint32_t>(imageInfo[idx].size()),
-        .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-        .pImageInfo = imageInfo[idx].data(),
-        .pBufferInfo = nullptr,
-    };
-    writeDescSets.emplace_back(std::move(writeDescSet));
-    ++idx;
-  }
-
-  vkUpdateDescriptorSets(_context->device(), writeDescSets.size(), writeDescSets.data(),
-                         0, nullptr);
-}
-
-void Pipeline::updateBuffersDescriptorSets(uint32_t set, uint32_t idx,
-                                           VkDescriptorType type,
-                                           const std::vector<SetBindings>& bindings) {
-  ASSERT(!bindings.empty(), "bindings are empty");
-  std::vector<VkDescriptorBufferInfo> bufferInfo;
-  bufferInfo.reserve(bindings.size());
-  std::vector<VkWriteDescriptorSet> writeDescSets;
-  writeDescSets.reserve(bindings.size());
-
-  for (auto& binding : bindings) {
-    bufferInfo.emplace_back(VkDescriptorBufferInfo{
-        .buffer = binding.buffer->vkBuffer(), .offset = 0, .range = binding.bufferBytes});
-
-    const VkWriteDescriptorSet writeDescSet = {
-        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-        .dstSet = _descriptorSets[set].vkSets[idx],
-        .dstBinding = binding.binding,
-        .dstArrayElement = 0,
-        .descriptorCount = 1,
-        .descriptorType = type,
-        .pImageInfo = nullptr,
-        .pBufferInfo = &bufferInfo.back(),
-    };
-    writeDescSets.emplace_back(writeDescSet);
-  }
-
-  vkUpdateDescriptorSets(_context->device(), writeDescSets.size(), writeDescSets.data(),
-                         0, nullptr);
-}
-
-void Pipeline::updateDescriptorSets() {
-  if (!_writeDescSets.empty()) {
-    std::unique_lock<std::mutex> lock(_mutex);
-    vkUpdateDescriptorSets(_context->device(), _writeDescSets.size(),
-                           _writeDescSets.data(), 0, nullptr);
-    _writeDescSets.clear();
-    _bufferInfo.clear();
-    _bufferViewInfo.clear();
-    _imageInfo.clear();
-    _accelerationStructureInfo.clear();
-  }
 }
 
 VkWriteDescriptorSet Pipeline::imageDescriptorWrite(
@@ -268,254 +146,87 @@ void Pipeline::updateBufferDescriptor(VkDescriptorSet set, uint32_t binding, VkD
   updateDescriptorSets(std::span(&write, 1));
 }
 
+const ShaderBinding& Pipeline::bindingFor(VkDescriptorSet set, std::string_view name) const {
+  const ShaderBinding& b = binding(name);
+  const std::lock_guard lock(_descriptorPoolMutex);
+  const auto owner = _descriptorSetOwners.find(set);
+  if (owner != _descriptorSetOwners.end() && owner->second.set != b.set)
+    throw std::invalid_argument("Pipeline '" + _name + "': '" + b.name + "' is in set " +
+                                std::to_string(b.set) + ", written to a set " +
+                                std::to_string(owner->second.set) + " descriptor set");
+  return b;
+}
+
+VkWriteDescriptorSet Pipeline::descriptorWrite(VkDescriptorSet set, std::string_view name,
+                                               std::span<const VkDescriptorImageInfo> images,
+                                               uint32_t firstElement) const {
+  const ShaderBinding& b = bindingFor(set, name);
+  auto write = imageDescriptorWrite(set, b.binding, b.type, images);
+  write.dstArrayElement = firstElement;
+  return write;
+}
+
+VkWriteDescriptorSet Pipeline::descriptorWrite(VkDescriptorSet set, std::string_view name,
+                                               std::span<const VkDescriptorBufferInfo> buffers,
+                                               uint32_t firstElement) const {
+  const ShaderBinding& b = bindingFor(set, name);
+  auto write = bufferDescriptorWrite(set, b.binding, b.type, buffers);
+  write.dstArrayElement = firstElement;
+  return write;
+}
+
+void Pipeline::updateImageDescriptor(VkDescriptorSet set, std::string_view name,
+                                     Texture& texture, VkSampler sampler,
+                                     VkImageLayout layout) const {
+  const VkDescriptorImageInfo info{sampler, texture.vkImageView(), layout};
+  const auto write = descriptorWrite(set, name, std::span(&info, 1));
+  updateDescriptorSets(std::span(&write, 1));
+}
+
+void Pipeline::updateBufferDescriptor(VkDescriptorSet set, std::string_view name,
+                                      const Buffer& buffer) const {
+  const VkDescriptorBufferInfo info{buffer.vkBuffer(), 0, buffer.size()};
+  const auto write = descriptorWrite(set, name, std::span(&info, 1));
+  updateDescriptorSets(std::span(&write, 1));
+}
+
 void Pipeline::updateDescriptorSets(std::span<const VkWriteDescriptorSet> writes) const {
   if (writes.empty()) return;
+  {
+    // _bindings and _name are immutable, so errors are formatted under the lock.
+    const std::lock_guard lock(_descriptorPoolMutex);
+    for (const auto& write : writes) {
+      const auto owner = _descriptorSetOwners.find(write.dstSet);
+      if (owner == _descriptorSetOwners.end()) continue;  // Not allocated here.
+      const uint32_t setIndex = owner->second.set;
+      const auto* binding = layout().findBinding(setIndex, write.dstBinding);
+      if (binding && binding->descriptorType == write.descriptorType &&
+          write.dstArrayElement <= binding->descriptorCount &&
+          write.descriptorCount <= binding->descriptorCount - write.dstArrayElement)
+        continue;
+
+      const auto parameter = std::find_if(_bindings.rbegin(), _bindings.rend(),
+                                         [&](const ShaderBinding& b) {
+                                           return b.set == setIndex && b.binding == write.dstBinding;
+                                         });
+      const auto name = parameter == _bindings.rend()
+                            ? "binding " + std::to_string(write.dstBinding)
+                            : "'" + parameter->name + "'";
+      const auto where = "Pipeline '" + _name + "', set " + std::to_string(setIndex) + ": ";
+      if (!binding)
+        throw std::invalid_argument(where + "write to " + name + ", which the layout does not have");
+      if (binding->descriptorType != write.descriptorType)
+        throw std::invalid_argument(where + "write of descriptor type " +
+                                    std::to_string(write.descriptorType) + " to " + name +
+                                    ", which is type " + std::to_string(binding->descriptorType));
+      throw std::invalid_argument(where + "write past the " +
+                                  std::to_string(binding->descriptorCount) +
+                                  " elements of " + name);
+    }
+  }
   _context->vk().vkUpdateDescriptorSets(_context->device(),
                                         static_cast<uint32_t>(writes.size()),
                                         writes.data(), 0, nullptr);
-}
-
-void Pipeline::bindResource(uint32_t set, uint32_t binding, uint32_t idx,
-                            std::shared_ptr<Buffer> buffer, uint32_t offset,
-                            uint32_t size, VkDescriptorType type, VkFormat format) {
-  _bufferInfo.emplace_back(std::vector<VkDescriptorBufferInfo>{VkDescriptorBufferInfo{
-      .buffer = buffer->vkBuffer(), .offset = offset, .range = size}});
-
-  if (type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER ||
-      type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER) {
-    ASSERT(format != VK_FORMAT_UNDEFINED, "format must be specified");
-    _bufferViewInfo.emplace_back(buffer->requestBufferView(format));
-  }
-
-  ASSERT(_descriptorSets[set].vkSets[idx] != VK_NULL_HANDLE,
-         "Descriptor set must be allocated before binding");
-
-  const VkWriteDescriptorSet writeDescSet = {
-      .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      .dstSet = _descriptorSets[set].vkSets[idx],
-      .dstBinding = binding,
-      .dstArrayElement = 0,
-      .descriptorCount = 1,
-      .descriptorType = type,
-      .pImageInfo = nullptr,
-      .pBufferInfo = (type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER ||
-                      type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER)
-                         ? VK_NULL_HANDLE
-                         : _bufferInfo.back().data(),
-      .pTexelBufferView = (type == VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER ||
-                           type == VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER)
-                              ? &_bufferViewInfo.back()
-                              : VK_NULL_HANDLE,
-  };
-
-  _writeDescSets.emplace_back(std::move(writeDescSet));
-}
-
-void Pipeline::bindResource(uint32_t set, uint32_t binding, uint32_t index,
-                            std::span<std::shared_ptr<Texture>> textures,
-                            std::shared_ptr<Sampler> sampler, uint32_t dstArrayElement) {
-  if (textures.size() == 0) {
-    return;
-  }
-
-  std::unique_lock<std::mutex> mlock(_mutex);
-
-  _imageInfo.push_back(std::vector<VkDescriptorImageInfo>());
-  _imageInfo.back().reserve(textures.size());
-  for (const auto& texture : textures) {
-    if (texture) {
-      _imageInfo.back().emplace_back(VkDescriptorImageInfo{
-          .sampler = sampler ? sampler->vkSampler() : VK_NULL_HANDLE,
-          .imageView = texture->vkImageView(),
-          .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-      });
-    }
-  }
-
-  if (_imageInfo.back().size() == 0) {
-    return;
-  }
-
-  ASSERT(_descriptorSets[set].vkSets[index] != VK_NULL_HANDLE,
-         "Did you allocate the descriptor set before binding to it?");
-
-  const VkWriteDescriptorSet writeDescSet = {
-      .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      .dstSet = _descriptorSets[set].vkSets[index],
-      .dstBinding = binding,
-      .dstArrayElement = dstArrayElement,
-      .descriptorCount = static_cast<uint32_t>(_imageInfo.back().size()),
-      .descriptorType = sampler ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
-                                : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-      .pImageInfo = _imageInfo.back().data(),
-      .pBufferInfo = nullptr,
-  };
-
-  _writeDescSets.emplace_back(std::move(writeDescSet));
-}
-
-void Pipeline::bindResource(uint32_t set, uint32_t binding, uint32_t index,
-                            std::span<std::shared_ptr<Sampler>> samplers) {
-  _imageInfo.push_back(std::vector<VkDescriptorImageInfo>());
-  _imageInfo.back().reserve(samplers.size());
-  for (const auto& sampler : samplers) {
-    _imageInfo.back().emplace_back(VkDescriptorImageInfo{
-        .sampler = sampler->vkSampler(),
-    });
-  }
-
-  ASSERT(_descriptorSets[set].vkSets[index] != VK_NULL_HANDLE,
-         "Did you allocate the descriptor set before binding to it?");
-
-  const VkWriteDescriptorSet writeDescSet = {
-      .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      .dstSet = _descriptorSets[set].vkSets[index],
-      .dstBinding = binding,
-      .dstArrayElement = 0,
-      .descriptorCount = static_cast<uint32_t>(_imageInfo.back().size()),
-      .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER,
-      .pImageInfo = _imageInfo.back().data(),
-      .pBufferInfo = nullptr,
-  };
-
-  _writeDescSets.emplace_back(writeDescSet);
-}
-
-void Pipeline::bindResource(uint32_t set, uint32_t binding, uint32_t index,
-                            std::vector<std::shared_ptr<Buffer>> buffers,
-                            VkDescriptorType type) {
-  std::vector<VkDescriptorBufferInfo> bufferInfos;
-
-  for (auto& buffer : buffers) {
-    bufferInfos.emplace_back(VkDescriptorBufferInfo{
-        .buffer = buffer->vkBuffer(),
-        .offset = 0,
-        .range = buffer->size(),
-    });
-  }
-
-  _bufferInfo.emplace_back(bufferInfos);
-
-  ASSERT(_descriptorSets[set].vkSets[index] != VK_NULL_HANDLE,
-         "Did you allocate the descriptor set before binding to it?");
-
-  const VkWriteDescriptorSet writeDescSet = {
-      .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      .dstSet = _descriptorSets[set].vkSets[index],
-      .dstBinding = binding,
-      .dstArrayElement = 0,
-      .descriptorCount = uint32_t(bufferInfos.size()),
-      .descriptorType = type,
-      .pImageInfo = nullptr,
-      .pBufferInfo = _bufferInfo.back().data(),
-  };
-
-  _writeDescSets.emplace_back(std::move(writeDescSet));
-}
-
-void Pipeline::bindResource(uint32_t set, uint32_t binding, uint32_t index,
-                            std::shared_ptr<Texture> texture, VkDescriptorType type) {
-  _imageInfo.push_back(std::vector<VkDescriptorImageInfo>());
-  _imageInfo.back().push_back(VkDescriptorImageInfo{
-      .imageView = texture->vkImageView(),
-      .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
-  });
-
-  ASSERT(_descriptorSets[set].vkSets[index] != VK_NULL_HANDLE,
-         "Did you allocate the descriptor set before binding to it?");
-
-  const VkWriteDescriptorSet writeDescSet = {
-      .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      .dstSet = _descriptorSets[set].vkSets[index],
-      .dstBinding = binding,
-      .dstArrayElement = 0,
-      .descriptorCount = static_cast<uint32_t>(_imageInfo.back().size()),
-      .descriptorType = type,
-      .pImageInfo = _imageInfo.back().data(),
-      .pBufferInfo = nullptr,
-  };
-
-  _writeDescSets.emplace_back(writeDescSet);
-}
-
-void Pipeline::bindResource(uint32_t set, uint32_t binding, uint32_t index,
-                            std::span<std::shared_ptr<VkImageView>> imageViews,
-                            VkDescriptorType type) {
-  _imageInfo.push_back(std::vector<VkDescriptorImageInfo>());
-  _imageInfo.back().reserve(imageViews.size());
-  for (const auto& imview : imageViews) {
-    _imageInfo.back().emplace_back(VkDescriptorImageInfo{
-        .imageView = *imview,
-        .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
-    });
-  }
-
-  ASSERT(_descriptorSets[set].vkSets[index] != VK_NULL_HANDLE,
-         "Did you allocate the descriptor set before binding to it?");
-
-  const VkWriteDescriptorSet writeDescSet = {
-      .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      .dstSet = _descriptorSets[set].vkSets[index],
-      .dstBinding = binding,
-      .dstArrayElement = 0,
-      .descriptorCount = static_cast<uint32_t>(_imageInfo.back().size()),
-      .descriptorType = type,
-      .pImageInfo = _imageInfo.back().data(),
-      .pBufferInfo = nullptr,
-  };
-
-  _writeDescSets.emplace_back(writeDescSet);
-}
-
-void Pipeline::bindResource(uint32_t set, uint32_t binding, uint32_t index,
-                            std::shared_ptr<Texture> texture,
-                            std::shared_ptr<Sampler> sampler, VkDescriptorType type) {
-  _imageInfo.push_back(std::vector<VkDescriptorImageInfo>());
-  _imageInfo.back().push_back(VkDescriptorImageInfo{
-      .sampler = sampler->vkSampler(),
-      .imageView = texture->vkImageView(),
-      .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
-  });
-
-  ASSERT(_descriptorSets[set].vkSets[index] != VK_NULL_HANDLE,
-         "Did you allocate the descriptor set before binding to it?");
-
-  const VkWriteDescriptorSet writeDescSet = {
-      .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      .dstSet = _descriptorSets[set].vkSets[index],
-      .dstBinding = binding,
-      .dstArrayElement = 0,
-      .descriptorCount = static_cast<uint32_t>(_imageInfo.back().size()),
-      .descriptorType = type,
-      .pImageInfo = _imageInfo.back().data(),
-      .pBufferInfo = nullptr,
-  };
-
-  _writeDescSets.emplace_back(writeDescSet);
-}
-
-void Pipeline::bindResource(uint32_t set, uint32_t binding, uint32_t index,
-                            VkAccelerationStructureKHR* accelStructHandle) {
-  _accelerationStructureInfo.push_back(VkWriteDescriptorSetAccelerationStructureKHR{
-      .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR,
-      .accelerationStructureCount = 1,
-      .pAccelerationStructures = accelStructHandle,
-  });
-
-  ASSERT(_descriptorSets[set].vkSets[index] != VK_NULL_HANDLE,
-         "Did you allocate the descriptor set before binding to it?");
-
-  const VkWriteDescriptorSet writeDescSet = {
-      .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      .pNext = &_accelerationStructureInfo.back(),
-      .dstSet = _descriptorSets[set].vkSets[index],
-      .dstBinding = binding,
-      .dstArrayElement = 0,
-      .descriptorCount = 1u,
-      .descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
-  };
-
-  _writeDescSets.emplace_back(writeDescSet);
 }
 
 void Pipeline::bindVertexBuffer(VkCommandBuffer commandBuffer, VkBuffer vertexBuffer) {
@@ -662,9 +373,9 @@ void Pipeline::createGraphicsPipeline(const GraphicsPipelineDescriptor& desc) {
       .depthWriteEnable = desc.depthWriteEnabled,
       .depthCompareOp = desc.depthCompareOp,
       .depthBoundsTestEnable = VK_FALSE,
-      .stencilTestEnable = VK_FALSE,
-      .front = {},
-      .back = {},
+      .stencilTestEnable = desc.stencilTestEnabled,
+      .front = desc.stencilOp,
+      .back = desc.stencilOp,
       .minDepthBounds = 0.0f,
       .maxDepthBounds = 1.0f,
   };
@@ -684,11 +395,15 @@ void Pipeline::createGraphicsPipeline(const GraphicsPipelineDescriptor& desc) {
       .stencilAttachmentFormat = desc.stencilTextureFormat,
   };
 
-  createLayout(desc.pushConstants);
+  if (desc.layoutFrom &&
+      (!desc.sets.empty() || !desc.pushConstants.empty()))
+    throw std::invalid_argument("layoutFrom excludes sets and push constants: " + _name);
+  const ShaderInterface* stages[] = {&vertShader->interface(), &fragShader->interface()};
+  resolveLayout(stages, desc.pushConstants, desc.layoutOptions, desc.layoutFrom);
 
   const VkGraphicsPipelineCreateInfo pipelineInfo = {
       .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
-      .pNext = desc.renderPass == VK_NULL_HANDLE ? &pipelineRenderingCreateInfo : nullptr,
+      .pNext = &pipelineRenderingCreateInfo,
       .stageCount = uint32_t(shaderStages.size()),
       .pStages = shaderStages.data(),
       .pVertexInputState = &desc.vertexInputInfo,
@@ -700,13 +415,13 @@ void Pipeline::createGraphicsPipeline(const GraphicsPipelineDescriptor& desc) {
       .pColorBlendState = &colorBlending,
       .pDynamicState = &dynamicState,
       .layout = _vkPipelineLayout,
-      .renderPass = desc.renderPass,
       .basePipelineHandle = VK_NULL_HANDLE,  // Optional
       .basePipelineIndex = -1,               // Optional
   };
 
   const auto result = _context->vk().vkCreateGraphicsPipelines(
-      _context->device(), VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &_vkPipeline);
+      _context->device(), _context->pipelineCache(), 1, &pipelineInfo, nullptr,
+      &_vkPipeline);
   checkPipelineCreation(result, "vkCreateGraphicsPipelines");
   _context->setVkObjectName(_vkPipeline, VK_OBJECT_TYPE_PIPELINE, "Graphics pipeline: " + _name);
 }
@@ -716,7 +431,8 @@ void Pipeline::createComputePipeline(const ComputePipelineDescriptor& desc) {
   if (!computeShader)
     throw std::invalid_argument("Compute pipeline requires a live compute shader module");
 
-  createLayout(desc.pushConstants);
+  const ShaderInterface* stages[] = {&computeShader->interface()};
+  resolveLayout(stages, desc.pushConstants, desc.layoutOptions);
 
   const VkComputePipelineCreateInfo pipelineInfo{
       .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
@@ -729,34 +445,26 @@ void Pipeline::createComputePipeline(const ComputePipelineDescriptor& desc) {
       .layout = _vkPipelineLayout,
   };
   const auto result = _context->vk().vkCreateComputePipelines(
-      _context->device(), VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &_vkPipeline);
+      _context->device(), _context->pipelineCache(), 1, &pipelineInfo, nullptr,
+      &_vkPipeline);
   checkPipelineCreation(result, "vkCreateComputePipelines");
   _context->setVkObjectName(_vkPipeline, VK_OBJECT_TYPE_PIPELINE, "Compute pipeline: " + _name);
 }
 
 VkDescriptorPool Pipeline::createDescriptorPool() const {
+  const uint32_t copies = _layout.sets.size() == 1 ? 512 : 16;
+  std::map<VkDescriptorType, uint32_t> capacities;
+  for (const auto& set : _layout.sets)
+    for (const auto& binding : set.bindings)
+      capacities[binding.descriptorType] += binding.descriptorCount * copies;
+
   std::vector<VkDescriptorPoolSize> poolSizes;
-  uint32_t maxSets = MAX_DESCRIPTOR_SETS;
-  VkDescriptorPoolCreateFlags flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-  if (_descriptorSetMode == DescriptorSetMode::Recyclable) {
-    const uint32_t copies = _setDescriptors.size() == 1 ? 512 : 16;
-    maxSets = copies * static_cast<uint32_t>(_setDescriptors.size());
-    std::map<VkDescriptorType, uint32_t> capacities;
-    for (const auto& set : _setDescriptors)
-      for (const auto& binding : set.bindings)
-        capacities[binding.descriptorType] += binding.descriptorCount * copies;
-    for (const auto& [type, count] : capacities) poolSizes.push_back({type, count});
-  } else {
-    flags |= VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
-    for (const auto& set : _setDescriptors)
-      for (const auto& binding : set.bindings)
-        poolSizes.push_back({binding.descriptorType, MAX_DESCRIPTOR_SETS});
-  }
+  for (const auto& [type, count] : capacities) poolSizes.push_back({type, count});
 
   const VkDescriptorPoolCreateInfo descriptorPoolInfo = {
       .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-      .flags = flags,
-      .maxSets = maxSets,
+      .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+      .maxSets = copies * static_cast<uint32_t>(_layout.sets.size()),
       .poolSizeCount = static_cast<uint32_t>(poolSizes.size()),
       .pPoolSizes = poolSizes.data(),
   };
@@ -784,8 +492,7 @@ std::pair<VkDescriptorSet, VkDescriptorPool> Pipeline::allocateOneDescriptorSet(
   for (auto pool = _descriptorPools.rbegin(); pool != _descriptorPools.rend(); ++pool) {
     const auto result = allocateFrom(*pool);
     if (result == VK_SUCCESS) return {set, *pool};
-    if (_descriptorSetMode != DescriptorSetMode::Recyclable ||
-        (result != VK_ERROR_OUT_OF_POOL_MEMORY && result != VK_ERROR_FRAGMENTED_POOL))
+    if (result != VK_ERROR_OUT_OF_POOL_MEMORY && result != VK_ERROR_FRAGMENTED_POOL)
       throw std::runtime_error("Cannot allocate descriptor set: " +
                                std::to_string(result));
   }
@@ -806,37 +513,73 @@ std::pair<VkDescriptorSet, VkDescriptorPool> Pipeline::allocateOneDescriptorSet(
   return {set, pool};
 }
 
-void Pipeline::createLayout(std::span<const VkPushConstantRange> pushConstants) {
+void Pipeline::resolveLayout(
+    std::span<const ShaderInterface* const> stages,
+    const std::vector<VkPushConstantRange>& pushConstants, const LayoutOptions& options,
+    const std::shared_ptr<const Pipeline>& layoutFrom) {
+  for (const ShaderInterface* stage : stages) {
+    for (const auto& b : stage->bindings) {
+      const bool known = std::any_of(_bindings.begin(), _bindings.end(),
+                                     [&](const ShaderBinding& e) { return e.name == b.name; });
+      if (!known) _bindings.push_back(b);
+    }
+    if (stage->pushConstants) {
+      _pushConstantSize = std::max(_pushConstantSize, stage->pushConstants->size);
+      for (const auto& field : stage->pushConstants->fields)
+        _pushConstantDataEnd = std::max(_pushConstantDataEnd, field.offset + field.size);
+    }
+  }
+
+  const bool build = !layoutFrom && _layout.sets.empty() && pushConstants.empty();
+  if (!build && (options.keepUnusedBindings || !options.arrayCapacities.empty()))
+    throw std::invalid_argument(
+        "Layout options apply only to layouts built from reflection: " + _name);
+  if (build) {
+    _layout = buildLayout(stages, options, _name);
+  } else {
+    _layoutOwner = layoutFrom;
+    _layout.pushConstants = pushConstants;
+    checkLayout(stages, layout(), _name);
+  }
+
+  if (_layoutOwner) {
+    _vkPipelineLayout = _layoutOwner->vkPipelineLayout();
+    _pushConstantStages = _layoutOwner->pushConstantStages();
+  } else {
+    for (const auto& range : _layout.pushConstants) _pushConstantStages |= range.stageFlags;
+    createLayout();
+  }
+}
+
+const PipelineLayoutDescriptor& Pipeline::layout() const {
+  return _layoutOwner ? _layoutOwner->layout() : _layout;
+}
+
+const ShaderBinding& Pipeline::binding(std::string_view name) const {
+  for (const auto& b : _bindings)
+    if (b.name == name) return b;
+  throw std::out_of_range("Pipeline '" + _name + "' has no shader parameter '" +
+                          std::string(name) + "'");
+}
+
+void Pipeline::requirePushConstantSize(size_t size) const {
+  if (size < _pushConstantDataEnd || size > _pushConstantSize)
+    throw std::logic_error("Pipeline '" + _name + "': C++ push constants are " +
+                           std::to_string(size) + " bytes, the shader block has " +
+                           std::to_string(_pushConstantDataEnd) + " bytes of fields in " +
+                           std::to_string(_pushConstantSize));
+}
+
+void Pipeline::createLayout() {
   // Vulkan indexes this array by set number, independent of declaration order.
-  std::vector<VkDescriptorSetLayout> layouts(_setDescriptors.size(), VK_NULL_HANDLE);
-#if defined(_WIN32)
-  constexpr VkDescriptorBindingFlags flagsToEnable =
-      VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
-      VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT;
-  const bool indexed = _descriptorSetMode == DescriptorSetMode::Indexed;
-#endif
-  for (const auto& set : _setDescriptors) {
+  std::vector<VkDescriptorSetLayout> layouts(_layout.sets.size(), VK_NULL_HANDLE);
+  for (const auto& set : _layout.sets) {
     if (set.set >= layouts.size() || layouts[set.set] != VK_NULL_HANDLE)
       throw std::invalid_argument("Pipeline descriptor set numbers must be unique and contiguous");
     auto& layout = _descriptorSets.try_emplace(set.set).first->second.vkLayout;
 
-#if defined(_WIN32)
-    std::vector<VkDescriptorBindingFlags> bindFlags(set.bindings.size(), flagsToEnable);
-    const VkDescriptorSetLayoutBindingFlagsCreateInfo extendedInfo{
-        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
-        .pNext = nullptr,
-        .bindingCount = static_cast<uint32_t>(set.bindings.size()),
-        .pBindingFlags = bindFlags.data(),
-    };
-#endif
-
     const VkDescriptorSetLayoutCreateInfo dslci = {
         .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-#if defined(_WIN32)
-        .pNext = indexed ? &extendedInfo : nullptr,
-        .flags =
-            indexed ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT_EXT : 0u,
-#endif
         .bindingCount = static_cast<uint32_t>(set.bindings.size()),
         .pBindings = !set.bindings.empty() ? set.bindings.data() : nullptr,
     };
@@ -855,8 +598,8 @@ void Pipeline::createLayout(std::span<const VkPushConstantRange> pushConstants) 
       .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
       .setLayoutCount = static_cast<uint32_t>(layouts.size()),
       .pSetLayouts = layouts.data(),
-      .pushConstantRangeCount = static_cast<uint32_t>(pushConstants.size()),
-      .pPushConstantRanges = pushConstants.data(),
+      .pushConstantRangeCount = static_cast<uint32_t>(_layout.pushConstants.size()),
+      .pPushConstantRanges = _layout.pushConstants.data(),
   };
   VkPipelineLayout layout = VK_NULL_HANDLE;
   const auto result =

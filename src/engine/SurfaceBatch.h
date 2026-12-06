@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <span>
+#include <vector>
 
 #include "GeometryWorkers.h"
 #include "MeshData.h"
@@ -13,6 +14,42 @@
 #include "SurfaceVertex.h"
 
 namespace whzengine::detail {
+// A texture of a material: its image and where the planner writes the image's
+// batch-local index (int32, -1 when view is null) into the parameter block.
+struct MaterialTexture {
+  VkImageView view = VK_NULL_HANDLE;
+  uint32_t offset = 0;
+};
+// A material as batches store it: the header, the parameter block of its
+// shader (a multiple of 16 bytes) and the textures it references. Draws with
+// the same shaderKey share a bin, and so a pipeline.
+struct MaterialRecord {
+  MaterialHeader header;
+  uint64_t shaderKey = 0;  // 0: the default G-buffer shader
+  std::vector<std::byte> params;
+  std::vector<MaterialTexture> textures;
+};
+// The default shader's record: constants plus four optional textures
+// (DefaultMaterialParams order) with their sampler-table indices.
+inline MaterialRecord DefaultMaterialRecord(glm::vec3 baseColor, float metallic,
+                                            float roughness,
+                                            const std::array<VkImageView, 4>& views = {},
+                                            const std::array<uint32_t, 4>& samplers = {}) {
+  MaterialRecord record;
+  record.header.baseColor = glm::vec4(baseColor, 1);
+  record.header.emission.a = metallic;
+  record.header.roughness = roughness;
+  DefaultMaterialParams params;
+  for (int i = 0; i < DefaultMaterialParams::SlotCount; ++i) {
+    params.samplers[i] = samplers[i];
+    if (views[i])
+      record.textures.push_back(
+          {views[i], uint32_t(offsetof(DefaultMaterialParams, textures) + i * 4)});
+  }
+  record.params.resize(sizeof(params));
+  std::memcpy(record.params.data(), &params, sizeof(params));
+  return record;
+}
 struct BatchSource {
   // Object-space vertices and their triangles; draw transforms are applied by
   // the vertex shaders. Each part becomes one draw.
@@ -21,13 +58,17 @@ struct BatchSource {
   std::span<const uint32_t> indices;
   std::span<const GeometryPart> parts;
   glm::ivec2 ids{};
-  bool supported = false;
-  float metallic = 0, roughness = 0;
-  std::array<VkImageView, 4> views{};
+  // Null draws with DefaultMaterialRecord's constants (white, dielectric).
+  const MaterialRecord* material = nullptr;
 };
 struct BatchLimits {
   size_t vertices = 0, indices = 0, draws = 0, textures = 0;
+  size_t materialBytes = SIZE_MAX;
 };
+inline size_t MaterialRecordBytes(const MaterialRecord& m) {
+  return sizeof(MaterialHeader) + (m.params.size() + kMaterialRecordAlignment - 1) /
+                                      kMaterialRecordAlignment * kMaterialRecordAlignment;
+}
 struct SurfaceBatchPlan {
   // One part of one group: where its vertices and indices live in the batch.
   struct Range {
@@ -36,70 +77,111 @@ struct SurfaceBatchPlan {
     size_t indexSource, indexDestination, indexCount;
   };
   std::vector<Range> ranges;
-  std::vector<std::pair<size_t, size_t>>
-      textures;  // First group and slot using each view.
-  std::vector<IndirectDrawAndMeshData> commands;
-  std::vector<Material> materials;
+  // First group and material texture using each view.
+  std::vector<std::pair<size_t, size_t>> textures;
+  // Sorted by bin; bin b holds commands [binFirst[b], binFirst[b + 1]).
+  std::vector<SurfaceDrawCommand> commands;
+  std::vector<uint64_t> binKeys;
+  std::vector<uint32_t> binFirst;
+  // Per bin: some record in it has kMaterialFlagShadowMasked.
+  std::vector<uint8_t> binMasked;
+  // Material records, each kMaterialRecordAlignment aligned; one per group.
+  std::vector<std::byte> materials;
+  // Indexed by meshIndex.
   std::vector<glm::ivec2> ids;
   std::vector<size_t> groups;
   size_t vertexCount = 0, indexCount = 0;
 };
+// Appends a record and returns its materialIndex (byte offset / 16).
+inline int32_t AppendMaterialRecord(std::vector<std::byte>& out, const MaterialRecord& m,
+                                    std::span<const int32_t> textureIndices) {
+  const size_t offset = out.size();
+  out.resize(offset + MaterialRecordBytes(m));
+  MaterialHeader header = m.header;
+  header.shaderKey = uint32_t(m.shaderKey);
+  header.paramOffset = uint32_t(offset + sizeof(MaterialHeader));
+  std::memcpy(out.data() + offset, &header, sizeof(header));
+  std::byte* block = out.data() + header.paramOffset;
+  std::memcpy(block, m.params.data(), m.params.size());
+  for (size_t t = 0; t < m.textures.size(); ++t)
+    std::memcpy(block + m.textures[t].offset, &textureIndices[t], sizeof(int32_t));
+  return int32_t(offset / kMaterialRecordAlignment);
+}
 
 // Every part must fit limits.vertices and limits.indices (BuildGeometry's limits).
 template <class Consume>
 void PlanSurfaceBatches(std::span<const BatchSource> sources, const BatchLimits& limits,
                         Consume&& consume) {
+  static const MaterialRecord kDefault = DefaultMaterialRecord(glm::vec3(1), 0, .5f);
   SurfaceBatchPlan plan;
   std::map<VkImageView, int32_t> textures;
+  // Record of each group already in the batch, and each bin's key.
+  std::map<size_t, int32_t> records;
+  std::map<uint64_t, uint32_t> bins;
   auto flush = [&] {
     if (plan.commands.empty()) return;
-    if (plan.materials.empty())
-      plan.materials.push_back({.padding = glm::vec2(0), .baseColor = glm::vec4(1)});
+    // Bins in first-use order; the sort keeps each bin's draws in plan order.
+    std::stable_sort(plan.commands.begin(), plan.commands.end(),
+                     [](const auto& a, const auto& b) { return a.bin < b.bin; });
+    plan.binFirst.assign(plan.binKeys.size() + 1, 0);
+    for (const auto& c : plan.commands) ++plan.binFirst[c.bin + 1];
+    for (size_t b = 1; b < plan.binFirst.size(); ++b)
+      plan.binFirst[b] += plan.binFirst[b - 1];
     consume(plan);
     plan = {};
     textures.clear();
+    records.clear();
+    bins.clear();
   };
+  std::vector<int32_t> maps;
   for (size_t group = 0; group < sources.size(); ++group) {
     const auto& s = sources[group];
+    const MaterialRecord& material = s.material ? *s.material : kDefault;
     for (size_t p = 0; p < s.parts.size(); ++p) {
       const GeometryPart& part = s.parts[p];
-      size_t newViews = 0;
-      for (auto it = s.views.begin(); it != s.views.end(); ++it)
-        if (*it && !textures.contains(*it) && std::find(s.views.begin(), it, *it) == it)
-          ++newViews;
+      size_t newViews = 0, recordBytes = 0;
+      if (!records.contains(group)) {
+        recordBytes = MaterialRecordBytes(material);
+        for (size_t t = 0; t < material.textures.size(); ++t) {
+          const VkImageView view = material.textures[t].view;
+          bool repeated = false;
+          for (size_t u = 0; u < t; ++u) repeated |= material.textures[u].view == view;
+          newViews += view && !repeated && !textures.contains(view);
+        }
+      }
       if (plan.commands.size() == limits.draws ||
+          plan.materials.size() + recordBytes > limits.materialBytes ||
           plan.vertexCount + part.vertexCount > limits.vertices ||
           plan.indexCount + part.indexCount > limits.indices ||
           textures.size() + newViews > limits.textures)
         flush();
 
-      std::array<int32_t, 4> maps{-1, -1, -1, -1};
-      for (size_t i = 0; i < maps.size(); ++i) {
-        if (!s.views[i]) continue;
-        auto [it, inserted] = textures.try_emplace(s.views[i], plan.textures.size());
-        if (inserted) plan.textures.emplace_back(group, i);
-        maps[i] = it->second;
+      // Every draw has a record: without one the G-buffer shader would fall
+      // back to placeholder values. A group's parts share one record.
+      auto record = records.find(group);
+      if (record == records.end()) {
+        maps.assign(material.textures.size(), -1);
+        for (size_t t = 0; t < maps.size(); ++t) {
+          const VkImageView view = material.textures[t].view;
+          if (!view) continue;
+          auto [it, inserted] = textures.try_emplace(view, plan.textures.size());
+          if (inserted) plan.textures.emplace_back(group, t);
+          maps[t] = it->second;
+        }
+        record = records.emplace(group, AppendMaterialRecord(plan.materials, material, maps))
+                     .first;
       }
-      int32_t material = -1;
-      if (s.supported) {
-        material = static_cast<int32_t>(plan.materials.size());
-        plan.materials.push_back({.baseColorTextureId = maps[0],
-                                  .baseColorSamplerId = 0,
-                                  .metallicRoughnessTextureId = maps[1],
-                                  .metallicRoughnessSamplerId = 0,
-                                  .normalTextureId = maps[2],
-                                  .normalSamplerId = 0,
-                                  .emissiveTextureId = maps[3],
-                                  .emissiveSamplerId = 0,
-                                  .metallicFactor = s.metallic,
-                                  .roughnessFactor = s.roughness,
-                                  .padding = glm::vec2(0),
-                                  .baseColor = glm::vec4(1)});
+      auto [bin, newBin] = bins.try_emplace(material.shaderKey, uint32_t(bins.size()));
+      if (newBin) {
+        plan.binKeys.push_back(material.shaderKey);
+        plan.binMasked.push_back(0);
       }
+      if (material.header.flags & kMaterialFlagShadowMasked) plan.binMasked[bin->second] = 1;
       // Indices are batch-absolute, so every draw has a zero vertex offset.
       VkDrawIndexedIndirectCommand cmd{part.indexCount, 1,
                                        static_cast<uint32_t>(plan.indexCount), 0, 0};
-      plan.commands.push_back({cmd, static_cast<uint32_t>(plan.ids.size()), material});
+      plan.commands.push_back(
+          {cmd, static_cast<uint32_t>(plan.ids.size()), record->second, bin->second});
       plan.ids.push_back(s.ids);
       plan.groups.push_back(group);
       plan.ranges.push_back({group, p, part.firstVertex, plan.vertexCount, part.vertexCount,

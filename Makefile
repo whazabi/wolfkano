@@ -5,7 +5,7 @@ GENERATOR ?= auto
 
 .PHONY: all configure build hydra clean rebuild debug release vcpkg-config install \
 	test test-hydra update-hydra-golden \
-	run-triangle run-mesh run-mesh-direct run-mesh-indirect run-gpu-culling run-deferred help
+	run-deferred help
 
 all: build
 
@@ -13,8 +13,19 @@ CMAKE ?= cmake
 CTEST ?= ctest
 BUILD_DIR ?= build
 JOBS ?= $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
-# vcpkg can build dependencies during CMake configuration.
-export VCPKG_MAX_CONCURRENCY ?= $(JOBS)
+# vcpkg can build dependencies during CMake configuration. Debug OpenUSD
+# translation units need up to ~3.5 GB each, so one job per core exhausts
+# memory (the kernel OOM killer stops the build). Cap the jobs by memory:
+# (MemTotal - VCPKG_MEM_RESERVE_MB) / VCPKG_MEM_PER_JOB_MB, at least 1 and at
+# most JOBS. Without /proc/meminfo the cap is JOBS.
+VCPKG_MEM_PER_JOB_MB ?= 4096
+VCPKG_MEM_RESERVE_MB ?= 8192
+VCPKG_MEM_JOBS := $(shell awk -v per=$(VCPKG_MEM_PER_JOB_MB) -v reserve=$(VCPKG_MEM_RESERVE_MB) \
+	'/^MemTotal:/ { n = int(($$2 / 1024 - reserve) / per); print (n < 1 ? 1 : n) }' \
+	/proc/meminfo 2>/dev/null)
+VCPKG_MEM_JOBS := $(or $(VCPKG_MEM_JOBS),$(JOBS))
+export VCPKG_MAX_CONCURRENCY ?= $(shell if [ $(JOBS) -lt $(VCPKG_MEM_JOBS) ]; \
+	then echo $(JOBS); else echo $(VCPKG_MEM_JOBS); fi)
 CMAKE_ARGS ?=
 CTEST_ARGS ?=
 
@@ -54,10 +65,8 @@ hydra: configure
 # Clean compiled outputs without deleting the cache or installed dependencies.
 # A failed configure can leave a cache/build.ninja without its companion files.
 clean:
-	@if [ -f "$(BUILD_DIR)/CMakeCache.txt" ] && \
-		{ { [ -f "$(BUILD_DIR)/build.ninja" ] && [ -f "$(BUILD_DIR)/CMakeFiles/rules.ninja" ]; } || \
-		  { [ -f "$(BUILD_DIR)/Makefile" ] && [ -f "$(BUILD_DIR)/CMakeFiles/Makefile2" ]; }; }; then \
-		$(CMAKE) --build "$(BUILD_DIR)" --config "$(CONFIG)" --target clean; \
+	@if [ -f "$(BUILD_DIR)/CMakeCache.txt" ]; then \
+		rm -r -f "$(BUILD_DIR)"; \
 	else \
 		echo "Skipping clean: no complete generated build system in $(BUILD_DIR). Run make configure to regenerate it."; \
 	fi
@@ -89,18 +98,9 @@ update-hydra-golden:
 	@echo "The current Hydra tests do not use golden images. Run make test-hydra." >&2
 	@exit 1
 
-run-triangle: EXAMPLE_DIR = triangle
-run-triangle: EXAMPLE = Triangle
-run-mesh: EXAMPLE = Mesh
-run-mesh-direct: EXAMPLE = MeshDirect
-run-mesh-indirect: EXAMPLE = MeshIndirect
-run-gpu-culling: EXAMPLE = MeshGPUCull
-run-deferred: EXAMPLE = Deferred
-
-EXAMPLE_DIR = mesh
-run-triangle run-mesh run-mesh-direct run-mesh-indirect run-gpu-culling run-deferred: build
-	@cd "$(BUILD_DIR)/src/examples/$(EXAMPLE_DIR)" && \
-		if [ -x "$(CONFIG)/$(EXAMPLE)" ]; then "./$(CONFIG)/$(EXAMPLE)"; else "./$(EXAMPLE)"; fi
+run-deferred: build
+	@cd "$(BUILD_DIR)/src/example" && \
+		if [ -x "$(CONFIG)/Deferred" ]; then "./$(CONFIG)/Deferred"; else "./Deferred"; fi
 
 help:
 	@echo "WHAZABI Renderer build targets"
@@ -108,11 +108,10 @@ help:
 	@echo "  hydra builds the hdWolfi plugin (e.g. make hydra CONFIG=Release)"
 	@echo "  vcpkg-config resets the CMake cache and configures with vcpkg"
 	@echo "  install, test, test-hydra"
-	@echo "  run-triangle, run-mesh, run-mesh-direct, run-mesh-indirect"
-	@echo "  run-gpu-culling, run-deferred"
+	@echo "  run-deferred runs the deferred example"
 	@echo ""
 	@echo "Configuration: CONFIG=Debug|Release (default: Debug)"
 	@echo "Unix: GENERATOR=auto|ninja|make (or a full CMake generator name)"
 	@echo "Unix: BUILD_DIR=build, JOBS=<cores>, VCPKG_ROOT=<path>"
-	@echo "Unix: VCPKG_MAX_CONCURRENCY defaults to JOBS for vcpkg dependencies"
+	@echo "Unix: VCPKG_MAX_CONCURRENCY defaults to min(JOBS, (RAM - VCPKG_MEM_RESERVE_MB) / VCPKG_MEM_PER_JOB_MB)"
 	@echo "Unix: CMAKE_ARGS, CTEST_ARGS, INSTALL_ARGS pass extra tool arguments"

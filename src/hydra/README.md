@@ -8,7 +8,7 @@ observers. WOLFI owns a headless Vulkan device, queue, and render targets throug
 AOVs, settings, convergence, and picking.
 
 Implemented primitives include meshes, cameras, render settings, instancers,
-basis curves, Preview Surface materials, face subsets, and basic scene lights.
+basis curves, MaterialX and UsdPreviewSurface materials, face subsets, and basic scene lights.
 Color, depth, prim ID, and instance ID render on WOLFI's device. Explicit
 `Map()` calls read them back, and explicit requests for Hgi textures populate
 host-compatible textures on demand.
@@ -218,20 +218,84 @@ The native prim factory handles `material`, `geomSubset`, `distantLight`,
 notices update renderer-owned session data. Meshes resolve inherited all-purpose
 material bindings and face subsets; no delegate adapter is involved.
 
-The adapter reads the universal `UsdPreviewSurface` network and maps its
-representable inputs to the reference mesh shaders:
+Materials are MaterialX. The plugin asks for the `mtlx` render context
+(`outputs:mtlx:surface`) and falls back to the universal network
+(`outputs:surface`). `MaterialNetwork.cpp` converts the surface terminal's
+network with hdMtlx (`HdMtlxCreateMtlxDocumentFromHdMaterialNetworkInterface`)
+against the bundled library (`resources/materialx`). The engine generates and
+compiles a shader per graph shape (`src/engine/README.md`). Before converting:
 
-- Base-color, normal and emissive textures; metallic/roughness scalar factors or
-  a compatible combined texture. Constant diffuse/emissive colors, texture
-  scale/bias and opacity/cutout inputs are intentionally ignored by the shaders.
-- Direct `UsdUVTexture` connections, source color space, wrapping and missing-file fallback.
-- `UsdPrimvarReader_float2` UV sources, including indexed and face-varying primvars.
+- UsdPreviewSurface nodes are renamed to their MaterialX definitions
+  (`ND_UsdPreviewSurface_surfaceshader`, `ND_UsdUVTexture_23`,
+  `ND_UsdPrimvarReader_*`, `ND_UsdTransform2d`).
+- Asset paths are replaced by their resolved paths.
+- USD wrap modes become MaterialX address modes (`repeat` is `periodic`).
+- `sourceColorSpace` becomes the file's `colorspace`: `sRGB` decodes, `raw`
+  does not, and `auto` decodes textures feeding `diffuseColor`, `emissiveColor`
+  or `specularColor`.
+- Nodes are matched to their definitions: undeclared inputs (Bistro's
+  UsdPreviewSurface `specular`) and empty parameters are dropped, parameters
+  take the definition's types (USD `float4` for a `color4` scale), and a
+  connection whose output type differs from the input's goes through a
+  `convert` node (a texture's `color3` into the `vector3` normal). hdMtlx
+  would otherwise write documents that fail MaterialX validation, with a
+  warning per material.
+
+Until a material's shader has compiled (or when conversion or generation fails),
+the engine draws constants read from the surface node: base or diffuse color,
+emission, metallic and roughness. Frames stay unconverged while shaders
+compile, so usdview keeps drawing and usdrecord waits for the final image.
+Compiled material shaders persist across sessions in `HD_WOLFI_SHADER_CACHE`
+(default `$XDG_CACHE_HOME/hdwolfi`, else `~/.cache/hdwolfi`; on Windows
+`%LOCALAPPDATA%/hdwolfi`; empty or `0` disables it): SPIR-V in `spirv/` and
+the Vulkan pipeline cache in `pipelines.bin`. A warm cache turns a material
+shader's ~100–300 ms of Slang into about a millisecond. The CTest Hydra tests
+use a cache in the build tree.
+MaterialX `filename` inputs with `<UDIM>` load the tiles 1001 to 1100 found
+next to the first one. `HD_WOLFI_WATCH_SHADERS=1` recompiles material shaders when the bundle's
+`resources/engine-shaders` change (for example `material_surfaces.slang`),
+at the next redraw; failed edits keep the previous shaders and print Slang's
+diagnostics. Lighting and the other fixed passes do not reload.
+`HD_WOLFI_DUMP_SHADERS` writes each converted document (`.mtlx`) and generated
+module (`<key>.slang`) to its value when that is a directory path, else to
+`<temp>/hdwolfi-shaders`.
+
+hdWolfi links hdMtlx, so the host USD must be built with MaterialX
+(`libusd_hdMtlx`); `.mtlx` file references also need usdMtlx. The plugin
+bundles the MaterialX libraries the engine uses. Host and plugin must share
+one MaterialX build (shared libraries, same version), or each gets its own
+registry.
+
+`tools/build-usdview-host.sh [PREFIX]` builds such a host on Linux: OpenUSD
+26.08 with vcpkg's usd port patches, Python, usdview, Vulkan and MaterialX,
+against the renderer's vcpkg tree (`build/vcpkg_installed`, from
+`make configure`) and an existing Python 3.12 runtime with PySide6
+(`HOST_PYTHON`, default `/opt/openusd/26.08/python`). It then builds and
+installs the plugin into the same prefix (default `~/opt/openusd/26.08-mtlx`),
+rewrites run paths relative to the prefix, and writes launchers
+(`launchers/usdview`, `testusdview`, `usdview-wolfi`, `usdpython`). The
+launchers set `PXR_MTLX_STDLIB_SEARCH_PATHS` to the prefix's MaterialX
+`libraries`; without it hdMtlx and usdMtlx look in the build-time vcpkg path.
+The `/opt/openusd/26.08` install predates MaterialX support and cannot load
+the current plugin. The prefix is relocatable (run paths and launchers are
+relative to it; `share/pxr` keeps absolute paths, used only to build plugins),
+so build as a user and copy it into place; `/opt` needs root:
+
+```sh
+tools/build-usdview-host.sh                  # ~/opt/openusd/26.08-mtlx
+sudo cp -a ~/opt/openusd/26.08-mtlx /opt/openusd/26.08-mtlx
+```
+
+Geometry, textures and lights:
+
+- Primvar texture coordinates, including indexed and face-varying primvars.
   Normals honor interpolation; missing normals use flat triangle normals. Normal
   textures use authored or generated tangents. UV seams and tangent handedness
   seams keep separate vertices; other shared corners are welded.
 - Hio texture loading through the host's installed image plugins. Integer images
-  upload as RGBA8; floating-point images retain floating-point storage. Textures
-  and samplers are cached by asset path/color-space/wrap configuration.
+  upload as RGBA8; floating-point images retain floating-point storage, both with
+  a full mip chain. Textures are cached by asset path and color space; wrap
+  modes select one of the renderer's 32 shared samplers.
 - Up to 16 visible scene lights with color, intensity, exposure, transform,
   color temperature and independent shadows. Sphere, rect and disk lights use
   point-light shading unless they have a shaping cone; rect and disk lights emit
@@ -245,12 +309,12 @@ representable inputs to the reference mesh shaders:
   shadowed directional suns; the rest lights through spherical harmonics and
   a prefiltered reflection probe, occluded by SSAO. The image
   shows as the background.
-  Untextured meshes use gray (0.5).
-- Geometry, depth, IDs and shadow maps remain opaque. CPU picking is geometric.
+  Meshes without a supported material use their displayColor.
+- Partial opacity is a screen-space dither in the G-buffer pass (color, depth
+  and IDs) that TAA resolves; shadow maps cut out MaterialX materials whose
+  opacity is connected or below 1 with the same dither. CPU picking is geometric.
 
-This is a Preview Surface subset, not a general shader compiler. MaterialX,
-shader interface indirection, specular-workflow/clearcoat/IOR/displacement inputs,
-UV transform graphs, UDIMs, mip generation, filtered transparent compositing,
+Displacement, filtered transparent compositing,
 light linking, area integration, dome `poleAxis`, mirrored-ball
 or cube-map dome formats and multiple simultaneous domes are not implemented. SSAO and scene-light shadows are enabled by default.
 Unsupported surface/node
@@ -261,9 +325,11 @@ scene lights.
 
 `tests/hydra/UsdviewSurfaceTest.py` with `tests/hydra/resources/surface.usda`
 checks visible texture channels, inherited binding, face-subset overrides,
-texture edits, shader disconnection, material/light removal, intensity edits and
-the reference's opaque treatment of opacity inputs through a real USD stage. Run using the same matching-runtime
-`testusdview` setup described above. Surface resources are incremental:
+texture edits, shader disconnection, material/light removal, intensity edits,
+texture scale, constant colors, and opacity (texture alpha and an opacity of 0
+cutting the surface away) through a real USD stage. Run it with the
+MaterialX-enabled host's `launchers/testusdview --renderer WOLFI --testScript
+../UsdviewSurfaceTest.py surface.usda` from `tests/hydra/resources`. Surface resources are incremental:
 camera/state/light changes retain local-space vertex buffers. See the performance-plan implementation record for measurements.
 
 `UsdviewBistroMaterialTest.py` is an optional smoke test for the locally converted
@@ -281,7 +347,7 @@ raw timing records. Geometry is immutable and shared by snapshots. Mesh state,
 material/subset changes and shared lighting update their own GPU resources;
 local-space vertex buffers survive camera, transform and visibility changes.
 Deferred geometry writes the G-buffer, depth and both integer IDs together,
-using the reference opaque material evaluation. Engine lighting resolves the G-buffer into the host
+using the generated material shaders (or the default shader). Engine lighting resolves the G-buffer into the host
 color target; engine curves preserve scene depth. GPU frustum culling packs
 visible draws and supplies the indirect draw count per batch. Two
 completion-protected frame slots avoid waiting at the end of every render.
@@ -440,17 +506,15 @@ It does not require shader files beside the usdview executable. The native
 shared geometry, visible shadowing, effect toggles, picking and resource lifetime.
 `UsdviewEngineEffectsTest.py` exercises settings through an actual Hydra host.
 
-Geometry writes six reference G-buffer channels (base color, world normal,
-emissive, metallic/roughness, world position, velocity) followed by primitive
-and instance IDs, requiring eight color attachments. The six internal channels
-consume 56 bytes/pixel per frame slot, before allocation alignment; IDs, depth,
-AO, shadow maps, and host output are additional. Selection is a separate overlay.
+Geometry writes six G-buffer channels (four RGBA16F, one RGBA32UI for the
+extended material model, RG32F velocity; packing in the engine's
+`gbuffer_pack.slang`) followed by primitive and instance IDs, requiring eight
+color attachments. World positions are reconstructed from depth. The six
+internal channels consume 56 bytes/pixel per frame slot, before allocation
+alignment; IDs, depth, AO, shadow maps, and host output are additional.
+Selection is a separate overlay.
 
-Material behavior intentionally follows the example: absent base-color textures
-produce gray (0.5), constant diffuse/emissive colors and texture scale/bias are
-ignored, and geometry/shadows remain opaque even with opacity or cutout inputs.
-Normal maps use tangent-space reconstruction. Combined metallic/roughness maps
-use blue/green channels with scalar factors; separate or incompatible maps use
-scalar factors and are not decoded or baked. Authored tangents are retained;
-missing tangents are generated from positions/UVs. Engine shaders and includes
+Materials are MaterialX (see Materials above); meshes without a supported
+material use displayColor. Authored tangents are retained; missing tangents are
+generated from positions/UVs. Engine shaders and includes
 are exclusively `.slang`; the example shader directory remains independent.

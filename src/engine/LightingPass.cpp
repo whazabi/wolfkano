@@ -4,23 +4,13 @@ namespace whzengine {
 void LightingPass::initPipeline(whzcore::Context& context, const std::string& directory,
                                 VkFormat output, VkFormat depth) {
   constexpr auto fragment = VK_SHADER_STAGE_FRAGMENT_BIT;
-  // G-buffer, horizon scan, shadow maps and emission; frame data; dome
-  // background, indirect diffuse, direct radiance and world probe; shadow
-  // map depths for the PCSS blocker search.
-  std::vector<VkDescriptorSetLayoutBinding> bindings;
-  for (uint32_t i = 0; i < 14; ++i)
-    bindings.push_back({i,
-                        i == 8 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
-                               : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                        1, fragment});
-
   const auto vertexShader = context.createShaderModule(
       directory + "/fullscreen.slang", VK_SHADER_STAGE_VERTEX_BIT, "vertexMain");
   const auto lighting = directory + "/lighting.slang";
   const auto compositeShader = context.createShaderModule(lighting, fragment, "fragmentMain");
   const auto directShader = context.createShaderModule(lighting, fragment, "fragmentDirect");
-  _pipeline = context.createGraphicsPipeline({
-      .sets = {{0, bindings}},
+  // Keep the bindings both lighting entry points need in the shared layout.
+  _pipeline = whzcore::Pipeline::createGraphics(context, {
       .vertexShader = vertexShader,
       .fragmentShader = compositeShader,
       .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR},
@@ -31,10 +21,9 @@ void LightingPass::initPipeline(whzcore::Context& context, const std::string& di
       .depthTestEnabled = true,
       .depthWriteEnabled = true,
       .depthCompareOp = VK_COMPARE_OP_ALWAYS,
-      .descriptorSetMode = whzcore::Pipeline::DescriptorSetMode::Recyclable,
-  });
-  _direct = context.createGraphicsPipeline({
-      .sets = {{0, std::move(bindings)}},
+      .layoutOptions = {.keepUnusedBindings = true},
+  }, "Lighting composite");
+  _direct = whzcore::Pipeline::createGraphics(context, {
       .vertexShader = vertexShader,
       .fragmentShader = directShader,
       .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR},
@@ -43,7 +32,7 @@ void LightingPass::initPipeline(whzcore::Context& context, const std::string& di
       .cullMode = VK_CULL_MODE_NONE,
       .depthTestEnabled = false,
       .depthWriteEnabled = false,
-      .descriptorSetMode = whzcore::Pipeline::DescriptorSetMode::Recyclable,
-  });
+      .layoutFrom = _pipeline,
+  }, "Lighting direct");
 }
 }  // namespace whzengine

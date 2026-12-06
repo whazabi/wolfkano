@@ -1,0 +1,130 @@
+<?xml version="1.0"?>
+<materialx version="1.39">
+  <!--
+    Wolfi's code-generation target. It inherits genslang, so every standard
+    node uses MaterialX's Slang implementation unless this library overrides
+    it.
+
+    The surface shader nodes are overridden: WolfiShaderGenerator registers a
+    C++ implementation under each name below that calls `function` from
+    engine/shaders/material_surfaces.slang, which fills the G-buffer's
+    WolfiSurface instead of building BSDF closures.
+  -->
+  <targetdef name="genwolfi" inherit="genslang" />
+
+  <implementation name="IM_standard_surface_surfaceshader_genwolfi"
+                  nodedef="ND_standard_surface_surfaceshader" target="genwolfi"
+                  function="wolfi_standard_surface" />
+  <implementation name="IM_standard_surface_surfaceshader_100_genwolfi"
+                  nodedef="ND_standard_surface_surfaceshader_100" target="genwolfi"
+                  function="wolfi_standard_surface" />
+  <implementation name="IM_open_pbr_surface_surfaceshader_genwolfi"
+                  nodedef="ND_open_pbr_surface_surfaceshader" target="genwolfi"
+                  function="wolfi_open_pbr_surface" />
+  <implementation name="IM_gltf_pbr_surfaceshader_genwolfi"
+                  nodedef="ND_gltf_pbr_surfaceshader" target="genwolfi"
+                  function="wolfi_gltf_pbr" />
+  <implementation name="IM_UsdPreviewSurface_surfaceshader_genwolfi"
+                  nodedef="ND_UsdPreviewSurface_surfaceshader" target="genwolfi"
+                  function="wolfi_usd_preview_surface" />
+  <implementation name="IM_surface_unlit_genwolfi"
+                  nodedef="ND_surface_unlit" target="genwolfi"
+                  function="wolfi_surface_unlit" />
+  <implementation name="IM_mix_surfaceshader_genwolfi"
+                  nodedef="ND_mix_surfaceshader" target="genwolfi"
+                  function="wolfi_mix_surface" />
+
+  <!--
+    Closure graphs: BSDF, EDF and VDF nodes ending in a surface node. They
+    build a WolfiClosure, which surface turns into the G-buffer's
+    WolfiSurface (material_surfaces.slang). measured_edf has no
+    implementation: its file input would take a texture.
+  -->
+  <implementation name="IM_surface_genwolfi"
+                  nodedef="ND_surface" target="genwolfi"
+                  function="wolfi_surface" />
+  <implementation name="IM_oren_nayar_diffuse_bsdf_genwolfi"
+                  nodedef="ND_oren_nayar_diffuse_bsdf" target="genwolfi"
+                  function="wolfi_oren_nayar_diffuse_bsdf" />
+  <implementation name="IM_burley_diffuse_bsdf_genwolfi"
+                  nodedef="ND_burley_diffuse_bsdf" target="genwolfi"
+                  function="wolfi_burley_diffuse_bsdf" />
+  <implementation name="IM_translucent_bsdf_genwolfi"
+                  nodedef="ND_translucent_bsdf" target="genwolfi"
+                  function="wolfi_translucent_bsdf" />
+  <implementation name="IM_subsurface_bsdf_genwolfi"
+                  nodedef="ND_subsurface_bsdf" target="genwolfi"
+                  function="wolfi_subsurface_bsdf" />
+  <implementation name="IM_dielectric_bsdf_genwolfi"
+                  nodedef="ND_dielectric_bsdf" target="genwolfi"
+                  function="wolfi_dielectric_bsdf" />
+  <implementation name="IM_generalized_schlick_bsdf_genwolfi"
+                  nodedef="ND_generalized_schlick_bsdf" target="genwolfi"
+                  function="wolfi_generalized_schlick_bsdf" />
+  <implementation name="IM_conductor_bsdf_genwolfi"
+                  nodedef="ND_conductor_bsdf" target="genwolfi"
+                  function="wolfi_conductor_bsdf" />
+  <implementation name="IM_sheen_bsdf_genwolfi"
+                  nodedef="ND_sheen_bsdf" target="genwolfi"
+                  function="wolfi_sheen_bsdf" />
+  <implementation name="IM_chiang_hair_bsdf_genwolfi"
+                  nodedef="ND_chiang_hair_bsdf" target="genwolfi"
+                  function="wolfi_chiang_hair_bsdf" />
+  <implementation name="IM_uniform_edf_genwolfi"
+                  nodedef="ND_uniform_edf" target="genwolfi"
+                  function="wolfi_uniform_edf" />
+  <implementation name="IM_conical_edf_genwolfi"
+                  nodedef="ND_conical_edf" target="genwolfi"
+                  function="wolfi_conical_edf" />
+  <implementation name="IM_generalized_schlick_edf_genwolfi"
+                  nodedef="ND_generalized_schlick_edf" target="genwolfi"
+                  function="wolfi_generalized_schlick_edf" />
+  <implementation name="IM_absorption_vdf_genwolfi"
+                  nodedef="ND_absorption_vdf" target="genwolfi"
+                  function="wolfi_absorption_vdf" />
+  <implementation name="IM_anisotropic_vdf_genwolfi"
+                  nodedef="ND_anisotropic_vdf" target="genwolfi"
+                  function="wolfi_anisotropic_vdf" />
+  <implementation name="IM_layer_bsdf_genwolfi"
+                  nodedef="ND_layer_bsdf" target="genwolfi"
+                  function="wolfi_layer_closure" />
+  <implementation name="IM_layer_vdf_genwolfi"
+                  nodedef="ND_layer_vdf" target="genwolfi"
+                  function="wolfi_layer_closure" />
+  <implementation name="IM_mix_bsdf_genwolfi"
+                  nodedef="ND_mix_bsdf" target="genwolfi"
+                  function="wolfi_mix_closure" />
+  <implementation name="IM_mix_edf_genwolfi"
+                  nodedef="ND_mix_edf" target="genwolfi"
+                  function="wolfi_mix_closure" />
+  <implementation name="IM_mix_vdf_genwolfi"
+                  nodedef="ND_mix_vdf" target="genwolfi"
+                  function="wolfi_mix_closure" />
+  <implementation name="IM_add_bsdf_genwolfi"
+                  nodedef="ND_add_bsdf" target="genwolfi"
+                  function="wolfi_add_closure" />
+  <implementation name="IM_add_edf_genwolfi"
+                  nodedef="ND_add_edf" target="genwolfi"
+                  function="wolfi_add_closure" />
+  <implementation name="IM_add_vdf_genwolfi"
+                  nodedef="ND_add_vdf" target="genwolfi"
+                  function="wolfi_add_closure" />
+  <implementation name="IM_multiply_bsdfC_genwolfi"
+                  nodedef="ND_multiply_bsdfC" target="genwolfi"
+                  function="wolfi_multiply_closure_color" />
+  <implementation name="IM_multiply_bsdfF_genwolfi"
+                  nodedef="ND_multiply_bsdfF" target="genwolfi"
+                  function="wolfi_multiply_closure_float" />
+  <implementation name="IM_multiply_edfC_genwolfi"
+                  nodedef="ND_multiply_edfC" target="genwolfi"
+                  function="wolfi_multiply_closure_color" />
+  <implementation name="IM_multiply_edfF_genwolfi"
+                  nodedef="ND_multiply_edfF" target="genwolfi"
+                  function="wolfi_multiply_closure_float" />
+  <implementation name="IM_multiply_vdfC_genwolfi"
+                  nodedef="ND_multiply_vdfC" target="genwolfi"
+                  function="wolfi_multiply_closure_color" />
+  <implementation name="IM_multiply_vdfF_genwolfi"
+                  nodedef="ND_multiply_vdfF" target="genwolfi"
+                  function="wolfi_multiply_closure_float" />
+</materialx>

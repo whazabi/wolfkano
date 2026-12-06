@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<materialx version="1.39" colorspace="lin_rec709">
+  <image name="picture" type="color3">
+    <input name="filtertype" type="string" value="linear" />
+    <input name="file" type="filename" value="other.png" colorspace="srgb_texture" />
+    <input name="vaddressmode" type="string" value="periodic" />
+    <input name="uaddressmode" type="string" value="constant" />
+  </image>
+  <surface_unlit name="flat" type="surfaceshader">
+    <input name="opacity" type="float" value="1.0" />
+    <input name="emission_color" type="color3" nodename="picture" />
+    <input name="emission" type="float" value="0.5" />
+  </surface_unlit>
+  <surfacematerial name="Resampled" type="material">
+    <input name="surfaceshader" type="surfaceshader" nodename="flat" />
+  </surfacematerial>
+</materialx>

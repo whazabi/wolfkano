@@ -516,10 +516,17 @@ int main(int argc, char** argv) {
   sceneIndex->DirtyPrims(
       {{kMeshPath, HdDataSourceLocatorSet(HdSelectionsSchema::GetDefaultLocator())}});
   control->Execute({kTaskPath});
+  // The selection outline rings the mesh's silhouette; its interior keeps its shading.
   const auto* selectedPixels = static_cast<const unsigned char*>(color->Map());
   const size_t center = (kHeight / 2 * kWidth + kWidth / 2) * 4;
-  const bool highlighted =
-      selectedPixels && selectedPixels[center] > 200 && selectedPixels[center + 2] < 60;
+  const auto outline = [&](int x, int y) {
+    const auto* p = selectedPixels + (y * kWidth + x) * 4;
+    return p[0] > 200 && p[1] > 100 && p[1] < 180 && p[2] < 60;
+  };
+  bool rowOutlined = false;
+  for (int x = 0; selectedPixels && x < kWidth; ++x)
+    rowOutlined = rowOutlined || outline(x, kHeight / 2);
+  const bool highlighted = rowOutlined && !outline(kWidth / 2, kHeight / 2);
   color->Unmap();
   sceneIndex->AddPrims({{kTaskPath, HdPrimTypeTokens->task, TaskDataSource()}});
   control->Execute({kTaskPath});

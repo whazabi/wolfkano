@@ -16,6 +16,11 @@ There is no engine GLSL fallback. Installed bundles include the Slang compiler
 and SPIR-V optimizer library.
 
 The bindless path uses `common.slang`, `gbuffer.slang` and `shadowPass.slang`.
+`gbuffer.slang` holds the vertex stage; the fragment stage is
+`gbuffer_material.slang`, which evaluates a material module through
+`wolfiLoadParams`, `wolfiSetVertexData` and `wolfiEvaluate`. The default
+material (`material_default.slang`) reads the header and four textures;
+generated MaterialX materials replace it (`material/` below).
 The renderer packs object-space vertices and builds texture, material and draw
 tables. Each batch records one multi-draw indirect command per pass.
 
@@ -27,8 +32,19 @@ is a float3 position (12 bytes) plus `SurfaceAttributes` (16 bytes): an
 octahedral snorm16 normal, an octahedral 15-bit tangent with its handedness bit,
 and a float2 UV (`SurfaceVertex.h`, decoded in `common.slang`). A batch's vertex
 buffer holds the position stream, then the attribute stream at an offset aligned
-for storage descriptors. Shadow passes read positions only. Draws take their
-material from the draw record. The index buffer stores batch-absolute vertex
+for storage descriptors. Opaque shadow passes read positions only (masked
+materials below). Draws take their
+material from the draw record (`SurfaceDrawCommand`, 32 bytes): its
+`materialIndex` is the byte offset / 16 of a material record, a 64-byte
+`MaterialHeader` (base color, opacity, emission, metallic, roughness) followed
+by the material shader's parameter block (`MeshData.h`, `common.slang`). The
+default shader's block holds four batch-local texture indices and their
+sampler-table indices. A batch's draws are sorted into bins, one per material
+shader; each bin is its own indirect draw, and a push constant gives the
+vertex shader the bin's first command slot. GPU culling compacts every bin into
+its own range with its own count. Textures upload with a full mip chain, and set
+2 is a fixed table of 32 samplers (address mode u × v × linear/nearest,
+`SamplerTable.h`; the index encoding is in `SamplerIndex.h`). The index buffer stores batch-absolute vertex
 indices, so every draw has a zero vertex offset. A geometry splits into parts
 when it would exceed a batch's vertex or index limit, and a part is never split
 across batches. The `batchVertices` and `batchIndices` stats report the totals.
@@ -49,12 +65,108 @@ enable `dynamicRendering`, `multiDrawIndirect`,
 `shaderSampledImageArrayNonUniformIndexing` at device creation. Context creation
 throws if no physical device supports these features.
 
-The algorithms follow the original `examples/mesh/resources/shaders` sources:
-six G-buffer outputs, tangent-space normal reconstruction, metallic/roughness
-blue/green channels, emissive textures, velocity, spotlight BRDF/cone/distance
+The G-buffer is packed by `gbuffer_pack.slang`: base color and specular
+weight; octahedral shading and geometric normals; emission and coat roughness;
+metallic, roughness, dielectric F0 and coat weight; an RGBA32_UINT target with
+specular color, model flags, sheen, coat normal, transmission, opacity and coat
+F0; velocity. No target stores positions: lighting and SSAO reconstruct them
+from the camera depth (`frame.slang`, which removes the TAA jitter). Shadow
+lookups move the reconstructed position off its surface, toward the light, by
+the depth's rounding (`worldPositionError`); otherwise surfaces shadow
+themselves wherever it lands just behind the shadow map's depth. Materials
+fill a `GBufferSurface`; partial opacity is a screen-space dither that TAA
+resolves.
+
+Direct and image-based lighting share one surface model, `bsdf.slang`: a GGX
+coat over Charlie sheen over a metal/dielectric base (GGX specular with
+height-correlated Smith visibility and specular color, Lambert diffuse,
+thin-walled transmission). Transmission sees the world probe straight
+through the surface, blurred by roughness, and passes lights from behind
+through a GGX lobe of the base roughness around the view ray's continuation
+(the light mirrored to the front, as glTF's thin-walled transmission). Scene
+geometry behind a transmissive surface is not visible through it. Layers pass on what
+the layer above leaves of its directional albedo, and specular lobes carry
+Fdez-Agüera's multiple-scattering energy compensation, so white materials
+reflect all the energy of a uniform environment. The directional albedos come
+from a 128² table (`BrdfLut`, `brdf_lut.slang`: split-sum A and B, sheen
+albedo) that the first recorded frame computes; lighting samples it at
+binding 14.
+
+MaterialX materials compile through `material/` (`whazabi_material`, no
+Vulkan). `WolfiShaderGenerator` is MaterialX's Slang generator retargeted as
+`genwolfi`: it emits only the pattern graph, ending in Wolfi's surface-node
+functions (`material_surfaces.slang`), which fill a `GBufferSurface`. Every
+input value, texture indices included, is read from the material record by
+the generated `wolfiLoadParams`, so materials with the same graph shape share
+one source, one key (`ShaderKey`) and one pipeline. `MaterialGenerator`
+normalizes a material (flattened, nodes renamed in a fixed walk), generates
+it and returns a `MaterialInstance`: the shared shader with its parameter
+layout, the parameter bytes, texture bindings with sampler-table indices and
+color spaces (the shader decodes color spaces, so textures upload
+unconverted), and the primvars it reads. `GBufferModuleSource` makes the
+complete fragment module; generated modules include `material_prelude.slang`.
+
+The renderer draws scene materials that carry a MaterialX document
+(`SurfaceMaterial::mtlx`) with generated shaders. Set
+`RendererCreateInfo::materialLibrary` to a library root. Sync generates each
+material once per document; `MaterialShaderCache` compiles each shader key
+on worker threads and the next Record publishes it. Each bin of draws binds
+its shader's pipeline once ready; until then, or if generation or compilation
+fails, the default shader draws the material's `SurfaceMaterial` constants
+(the record header). `WaitForMaterialShaders` blocks until queued compiles
+finish. The glTF loader converts its materials to `gltf_pbr` documents.
+
+Set `RendererCreateInfo::shaderCacheDirectory` to keep compiled material
+SPIR-V across runs. A file is named by the shader key and
+`ShaderSourceFingerprint`, a hash of the Slang build tag and every `.slang`
+file in the shader directory, so an edited engine shader or a new Slang never
+reuses stale code. Files are validated (header, key, fingerprint, size) and
+written atomically; unreadable ones are recompiled and rewritten. Stats:
+`materialSpirvCacheHits`, `materialSpirvCacheWrites`. `pipelineCachePath`
+keeps the Vulkan pipeline cache.
+
+UDIM textures: a file name containing `<UDIM>` loads the tiles 1001 to 1100
+that exist on disk. The record gets a table of their image indices after the
+parameter block (-1 for missing tiles), and the texture field points at it
+(`wolfiLoadTexture` in `material_prelude.slang`). Sampling picks the tile under
+the texture coordinate, clamps within it and samples with the continuous
+coordinates' gradients; coordinates outside the 10 × 10 tiles and missing
+tiles read as zero. Stat: `materialUdimTextures`.
+
+Hot reload: `Renderer::ReloadMaterialShaders()`, or
+`RendererCreateInfo::watchShaderSources` (Sync checks the shader directory's
+`.slang` names, times and sizes at most twice a second), recompiles every
+held material shader when `ShaderSourceFingerprint` changed. Materials keep
+drawing with their current pipelines until the replacements are ready; a
+replacement that fails to compile keeps them and prints the diagnostics
+(`materialShaderReloads`, `materialShaderReloadFailures`). Only material
+modules reload; the fixed passes (lighting, SSAO, the default material) keep
+the shaders they were created with.
+
+Shadow maps honor opacity. A generated material is masked
+(`MaterialInstance::masked`, header flag `kMaterialFlagShadowMasked`) when an
+opacity input of its surface (`opacity`, `geometry_opacity`, glTF's
+`alpha_mode`, also through `mix`) is connected or not at its opaque default.
+Each shader compiles a second entry point, `fragmentShadow`
+(`gbuffer_material.slang`), paired with `shadowPass.slang`'s `vertexMasked`.
+Shadow passes draw a batch in one opaque draw unless a bin holds a masked
+record and its shadow pipeline is ready; then each bin draws separately, the
+masked ones with their shader's shadow pipeline, which evaluates opacity
+for flagged records and discards with the G-buffer's dither (PCF filters it).
+Other records in such a bin stay opaque. The default shader's shadows stay
+opaque.
+
+Other algorithms follow the original example shaders (since removed):
+tangent-space normal reconstruction, metallic/roughness
+blue/green channels, emissive textures, velocity, spotlight cone/distance
 calculations and 16-tap PCF. SSAO is a horizon scan (below).
 Primitive/instance IDs occupy color attachments seven/eight. Devices must support
-eight fragment color outputs and twelve fragment samplers. Selection is drawn as a separate Slang overlay.
+eight fragment color outputs and 32 samplers per stage and set. Selection is a
+screen-space outline: a full-screen pass compares the ID outputs with the
+selected prims and marks their visible pixels in an `S8_UINT` stencil image, and
+a second pass, stencil-tested to the unmarked pixels, colors those within two
+pixels of a mark (`selection.slang`). Devices must support sampled `S8_UINT`
+stencil attachments.
 
 Supply `FrameRequest.view`, `projection`, `camera`, and a stable `cameraId`.
 Previous-view history follows recorded frames rather than frame-slot reuse;
@@ -88,7 +200,7 @@ white. Like EEVEE's world lighting, `EnvironmentPass` splits the image when
 - World probe: the remaining residual image becomes band-two spherical
   harmonics of its irradiance (computed on the CPU, passed in the frame data)
   for diffuse light, and a 128-pixel cube prefiltered for six GGX roughness
-  levels for specular light, with Karis' analytic environment BRDF.
+  levels for specular light, weighted by the BSDF's lookup table.
 - Background: like Storm's skydome, the full image becomes a half-float cube
   whose faces are a quarter of the image width (at most 2048) with a full mip
   chain. It is sampled trilinearly with the hardware-selected mip, so detail
@@ -122,7 +234,7 @@ jittering, and `taaConverged` reports 1. History is two half-float images shared
 slots, so hosts must submit frames in order; it resets on a resize, a
 `cameraId` change or a frame without TAA. Known limits: velocity has camera
 motion only (moving objects rely on clipping), curves and the selection
-overlay take the velocity beneath them, and the depth and ID outputs carry
+outline take the velocity beneath them, and the depth and ID outputs carry
 the jitter.
 Each shadow comparison uses reversed depth and receiver-plane PCF.
 `FrameRequest.shadowFilter` selects the filter: `ShadowFilter::PCF` (default)
@@ -163,17 +275,22 @@ Lighting runs in three passes after the G-buffer, without ray tracing:
 `FrameRequest.lightDistanceScale` converts scene distances to meters. The native
 default is .001 for the original example, and Hydra defaults to 1.
 
-SSAO adapts the world-space G-buffer into RH view space through frame
-binding 4. UV Y flips for the negative viewport, and orthographic projections use
+SSAO reconstructs world positions from the camera depth and adapts them into RH
+view space through frame binding 4. UV Y flips for the negative viewport, and orthographic projections use
 a constant view vector. Its noise is stable from frame to frame and resolved
 spatially, so it needs no history images.
 
-Materials intentionally follow the example contract. Untextured base color is
-gray (0.5). Constant diffuse/emissive colors, texture scale/bias and opacity/cutout
-inputs do not affect shading; geometry and shadows remain opaque. Combined
-metallic/roughness textures must share source, UV, wrapping and color space, with
-green roughness and blue metallic channels. Otherwise scalar factors are used,
-without decoding the incompatible textures or baking. Authored tangents are kept;
+Without a MaterialX library (or before a material's generated shader is
+ready) materials use the default shader, which follows the older example
+contract. The constant diffuse color multiplies the base-color texture (glTF
+semantics); a mesh without a usable material uses its displayColor with
+metallic 0 and roughness 0.5. Constant emissive colors, texture scale/bias and
+opacity/cutout inputs do not affect that shader. Combined metallic/roughness
+textures must share source, UV, wrapping and color space, with green roughness
+and blue metallic channels. Otherwise scalar factors are used, without
+decoding the incompatible textures or baking. Generated MaterialX shaders
+evaluate the whole graph, including scale, constants and opacity (a
+screen-space dither that TAA resolves); shadow maps stay opaque. Authored tangents are kept;
 missing tangents are generated from geometry/UVs.
 
 The six internal G-buffer images total 56 bytes/pixel per frame slot, excluding

@@ -176,11 +176,6 @@ function Show-Help {
     Write-Host "  test-hydra    - Build and run the HdWolfi CTest tests"
     Write-Host "  update-hydra-golden - Unsupported (Hydra tests do not use golden images)"
     Write-Host "  install       - Install the project"
-    Write-Host "  run-triangle  - Run the Triangle example"
-    Write-Host "  run-mesh      - Run the Mesh example"
-    Write-Host "  run-mesh-direct - Run the MeshDirect example"
-    Write-Host "  run-mesh-indirect - Run the MeshIndirect example"
-    Write-Host "  run-gpu-culling - Run the GPU Culling example"
     Write-Host "  run-deferred - Run the Deferred Shading example"
     Write-Host ""
     Write-Host "Available generators:" -ForegroundColor Green
@@ -600,9 +595,9 @@ function Initialize-RuntimeEnvironment {
 }
 
 function Invoke-Example {
-    param([string]$Directory, [string]$Example)
+    param([string]$Example)
     Initialize-RuntimeEnvironment
-    $exampleDir = Join-Path $BUILD_DIR "src/examples/$Directory"
+    $exampleDir = Join-Path $BUILD_DIR "src/example"
     Push-Location $exampleDir
     try {
         $exePath = "./$Config/$Example.exe"
@@ -614,34 +609,9 @@ function Invoke-Example {
     }
 }
 
-function Invoke-RunTriangle {
-    Invoke-Build
-    Invoke-Example "triangle" "Triangle"
-}
-
-function Invoke-RunMesh {
-    Invoke-Build
-    Invoke-Example "mesh" "Mesh"
-}
-
-function Invoke-RunMeshDirect {
-    Invoke-Build
-    Invoke-Example "mesh" "MeshDirect"
-}
-
-function Invoke-RunMeshIndirect {
-    Invoke-Build
-    Invoke-Example "mesh" "MeshIndirect"
-}
-
-function Invoke-RunGpuCulling {
-    Invoke-Build
-    Invoke-Example "mesh" "MeshGPUCull"
-}
-
 function Invoke-RunDeferred {
     Invoke-Build
-    Invoke-Example "mesh" "Deferred"
+    Invoke-Example "Deferred"
 }
 
 # Main execution logic
@@ -687,21 +657,6 @@ switch ($Target.ToLower()) {
     "update-hydra-golden" {
         Write-Error "The current Hydra tests do not use golden images. Run .\make.ps1 test-hydra."
         exit 1
-    }
-    "run-triangle" { 
-        Invoke-RunTriangle 
-    }
-    "run-mesh" { 
-        Invoke-RunMesh 
-    }
-    "run-mesh-direct" { 
-        Invoke-RunMeshDirect 
-    }
-    "run-mesh-indirect" { 
-        Invoke-RunMeshIndirect 
-    }
-    "run-gpu-culling" { 
-        Invoke-RunGpuCulling 
     }
     "run-deferred" { 
         Invoke-RunDeferred 

@@ -6,6 +6,8 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <filesystem>
+#include <span>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -13,7 +15,6 @@
 
 #include "CommandQueueManager.h"
 #include "PhysicalDevice.h"
-#include "Pipeline.h"
 #include "ShaderModule.h"
 #include "SlangInclude.h"
 #include "Swapchain.h"
@@ -21,8 +22,6 @@
 
 namespace whzcore {
 
-class FrameBuffer;
-class RenderPass;
 class Sampler;
 class Texture;
 
@@ -75,10 +74,8 @@ class Context final {
   const VolkDeviceTable& vk() const { return _deviceDispatch; }
   const VolkInstanceTable& instanceVk() const { return _instanceDispatch; }
   uint32_t graphicsQueueFamily() const { return _graphicsQueueFamily; }
-  bool drawIndirectCountEnabled() const { return _drawIndirectCountEnabled; }
 
   static bool _enableMultiViewFlag;
-  static void enableDefaultFeatures();
   static void enableMultiView();
 
   static void enableBufferDeviceAddressFeature();
@@ -87,10 +84,6 @@ class Context final {
 
   static bool isMultiviewEnabled();
 
-  static void enableFragmentDensityMapFeatures();
-
-  static void enableFragmentDensityMapOffsetFeatures();
-  static void enableIndirectRenderingFeature();
   static void enableSynchronization2Feature();
 
   void createSwapchain(VkFormat format, VkColorSpaceKHR colorSpace,
@@ -121,10 +114,6 @@ class Context final {
                                               Buffer* actualBuffer,
                                               const std::string& name = "") const;
 
-  void uploadToGPUBuffer(CommandQueueManager& cmdManager, VkCommandBuffer commandBuffer,
-                         Buffer* gpuBuffer, const void* data, long totalSize,
-                         uint64_t gpuBufferOffset = 0) const;
-
   CommandQueueManager createGraphicsCommandQueue(uint32_t count,
                                                  uint32_t concurrentNumCmds,
                                                  const std::string& name = "",
@@ -135,23 +124,12 @@ class Context final {
                                                  const std::string& name = "",
                                                  int transferQueueIdx = -1);
 
-  std::shared_ptr<RenderPass> createRenderPass(
-      const std::vector<std::shared_ptr<Texture>>& attachments,
-      const std::vector<VkAttachmentLoadOp>& loadOp,
-      const std::vector<VkAttachmentStoreOp>& storeOp,
-      const std::vector<VkImageLayout>& layout, VkPipelineBindPoint bindPoint,
-      const std::vector<std::shared_ptr<Texture>>& resolveAttachments = {},
-      const std::string& name = "") const;
-
-  std::unique_ptr<FrameBuffer> createFramebuffer(
-      VkRenderPass renderPass,
-      const std::vector<std::shared_ptr<Texture>>& colorAttachments,
-      std::shared_ptr<Texture> depthAttachment,
-      std::shared_ptr<Texture> stencilAttachment, const std::string& name = "") const;
-
   std::shared_ptr<ShaderModule> createShaderModule(const std::string& filePath,
                                                    VkShaderStageFlagBits stages,
                                                    const std::string& entryPoint);
+  // From compiled SPIR-V and its reflected interface.
+  std::shared_ptr<ShaderModule> createShaderModule(std::span<const uint32_t> spirv,
+                                                   ShaderInterface interface) const;
 
   std::shared_ptr<Texture> createTexture(
       VkImageType type, VkFormat format, VkImageCreateFlags createFlags,
@@ -173,12 +151,15 @@ class Context final {
                                          bool compareEnable, VkCompareOp compareOp,
                                          const std::string& name = "") const;
 
-  std::shared_ptr<Pipeline> createGraphicsPipeline(
-      const Pipeline::GraphicsPipelineDescriptor& desc,
-      const std::string& name = "") const;
-  std::shared_ptr<Pipeline> createComputePipeline(
-      const Pipeline::ComputePipelineDescriptor& desc,
-      const std::string& name = "") const;
+  // Used by every pipeline on this device. Vulkan synchronizes access
+  // to it, so worker threads may create pipelines concurrently.
+  VkPipelineCache pipelineCache() const { return _pipelineCache; }
+  // Seeds the cache from a file written by savePipelineCache. Data from
+  // another driver, device or cache version is ignored. Call before other
+  // threads create pipelines. Returns whether the file's data was used.
+  bool loadPipelineCache(const std::filesystem::path& file);
+  // Writes the cache, e.g. at shutdown. Returns false on I/O errors.
+  bool savePipelineCache(const std::filesystem::path& file) const;
 
   template <typename T>
   void setVkObjectName(T handle, VkObjectType type, const std::string& name) const {
@@ -216,13 +197,13 @@ class Context final {
       .apiVersion = VK_API_VERSION_1_4,
   };
   uint32_t _graphicsQueueFamily = 0;
-  bool _drawIndirectCountEnabled = false;
   VolkDeviceTable _deviceDispatch{};
   VolkInstanceTable _instanceDispatch{};
   VkInstance _instance = VK_NULL_HANDLE;
   PhysicalDevice _physicalDevice;
   VkDevice _device = VK_NULL_HANDLE;
   VmaAllocator _allocator = nullptr;
+  VkPipelineCache _pipelineCache = VK_NULL_HANDLE;
   VkSurfaceKHR _surface = VK_NULL_HANDLE;
   Slang::ComPtr<slang::IGlobalSession> _slangGlobalSession;
   std::map<std::string, Slang::ComPtr<slang::ISession>> _slangSessions;
@@ -248,8 +229,5 @@ class Context final {
   static VkPhysicalDeviceRayTracingPipelineFeaturesKHR _rayTracingPipelineFeatures;
   static VkPhysicalDeviceRayQueryFeaturesKHR _rayQueryFeatures;
   static VkPhysicalDeviceMultiviewFeatures _multiviewFeatures;
-  static VkPhysicalDeviceFragmentDensityMapFeaturesEXT _fragmentDensityMapFeatures;
-  static VkPhysicalDeviceFragmentDensityMapOffsetFeaturesQCOM
-      _fragmentDensityMapOffsetFeatures;
 };
 }  // namespace whzcore

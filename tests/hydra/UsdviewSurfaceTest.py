@@ -36,14 +36,16 @@ def testUsdviewInputFunction(appController):
     a,b=shot('rgb');dominant(a,1);dominant(b,1)
     texture.GetAttribute('inputs:file').Set(Sdf.AssetPath('surface-gray.png'))
     a,b=shot('gray')
-    # The reference blue ambient term tints otherwise neutral gray.
-    assert min(a)>30 and a[0] < a[1] < a[2] and a == b, (a,b)
+    # Gray under the white light stays gray: the ambient fill is near-neutral
+    # since 6fba6eb (it was blue before and tinted this check).
+    assert min(a)>30 and max(a)-min(a) <= 4 and a == b, (a,b)
     texture.GetAttribute('inputs:file').Set(Sdf.AssetPath('surface-gray-alpha.png'))
     texture.CreateAttribute('outputs:a',Sdf.ValueTypeNames.Float)
     opacity=stage.GetPrimAtPath('/World/Material/Surface').CreateAttribute('inputs:opacity',Sdf.ValueTypeNames.Float)
     opacity.SetConnections([texture.GetPath().AppendProperty('outputs:a')])
     a,b=shot('gray-alpha')
-    # Reference geometry deliberately ignores opacity and alpha cutouts.
+    # Texture alpha drives opacity (dithered, resolved by TAA); the samples
+    # land between opaque and transparent texels and stay partly covered.
     assert min(a)>30 and min(b)>30, (a,b)
     opacity.SetConnections([]);opacity.Set(1)
     texture.GetAttribute('inputs:file').Set(Sdf.AssetPath('surface-hdr.hdr'))
@@ -53,8 +55,9 @@ def testUsdviewInputFunction(appController):
     assert a[0]>90 and a[0]>a[1]*2, a
     hdr=a
     texture.GetAttribute('inputs:scale').Set(Gf.Vec4f(1))
-    a,b=shot('hdr-scale-ignored')
-    assert a == hdr, (a,hdr)
+    a,b=shot('hdr-scale')
+    # MaterialX applies UsdUVTexture's scale: four times the radiance.
+    assert a[0] > hdr[0] and a[0]>a[1]*2, (a,hdr)
     texture.GetAttribute('inputs:sourceColorSpace').Set('sRGB')
     texture.GetAttribute('inputs:file').Set(Sdf.AssetPath('surface-blue.png'))
     a,b=shot('blue')
@@ -64,7 +67,7 @@ def testUsdviewInputFunction(appController):
     surface.GetAttribute('inputs:diffuseColor').SetConnections([])
     surface.GetAttribute('inputs:diffuseColor').Set(Gf.Vec3f(.8,.1,.05))
     a,b=shot('constant')
-    assert min(a)>40 and min(b)>40, (a,b)
+    dominant(a,0); dominant(b,0)
     constant=a
     # A face subset must override the inherited mesh binding and dirty independently.
     blue = UsdShade.Material.Define(stage, '/World/Blue')
@@ -84,7 +87,8 @@ def testUsdviewInputFunction(appController):
     a,b=shot('subset-removed');assert a == constant
     surface.CreateAttribute('inputs:opacity', Sdf.ValueTypeNames.Float).Set(0)
     a,b=shot('cutout')
-    assert a == constant, (a,constant)
+    # Opacity 0 removes the surface; the background shows through.
+    assert a != constant and max(a)-min(a) <= 2, (a,constant)
     surface.GetAttribute('inputs:opacity').Set(1)
     # Point-light transforms must change attenuation without changing geometry.
     light.GetAttribute('inputs:intensity').Set(0)
@@ -102,4 +106,4 @@ def testUsdviewInputFunction(appController):
     stage.GetPrimAtPath('/World/Material').SetActive(False)
     a,b=shot('unbound')
     assert min(a)>0 and max(a)<240, a
-    print('PASS: reference textures, ignored scale/cutouts/constants, material/subset edits, positional attenuation and camera fallback')
+    print('PASS: MaterialX textures, scale, opacity and constants, material/subset edits, positional attenuation and camera fallback')

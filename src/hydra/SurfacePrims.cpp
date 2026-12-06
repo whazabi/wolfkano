@@ -1,5 +1,7 @@
 #include "SurfacePrims.h"
 
+#include "MaterialNetwork.h"
+
 #include <pxr/base/tf/diagnostic.h>
 #include <pxr/imaging/hd/geomSubsetSchema.h>
 #include <pxr/imaging/hd/materialBindingSchema.h>
@@ -41,16 +43,6 @@ T P(const HdContainerDataSourceHandle& n, const char* key, T fallback) {
   const VtValue v = Param(n, key);
   return v.IsHolding<T>() ? v.UncheckedGet<T>() : fallback;
 }
-HdMaterialConnectionSchema Connection(const HdContainerDataSourceHandle& node,
-                                      const char* key) {
-  const auto inputs = Child(node, "inputConnections");
-  const auto connections =
-      inputs ? HdVectorDataSource::Cast(inputs->Get(TfToken(key))) : nullptr;
-  return HdMaterialConnectionSchema(
-      connections && connections->GetNumElements()
-          ? HdContainerDataSource::Cast(connections->GetElement(0))
-          : nullptr);
-}
 HdContainerDataSourceHandle Node(const HdContainerDataSourceHandle& nodes,
                                  const HdMaterialConnectionSchema& c) {
   const TfToken name = Value(c.GetUpstreamNodePath(), TfToken());
@@ -63,13 +55,6 @@ HdContainerDataSourceHandle Terminal(const HdMaterialNetworkSchema& net,
                                      const char* name) {
   return Node(net.GetNodes().GetContainer(),
               HdMaterialConnectionSchema(Child(net.GetTerminals().GetContainer(), name)));
-}
-std::string StringParam(const HdContainerDataSourceHandle& n, const char* key,
-                        const char* fallback) {
-  auto v = Param(n, key);
-  if (v.IsHolding<TfToken>()) return v.UncheckedGet<TfToken>().GetString();
-  if (v.IsHolding<std::string>()) return v.UncheckedGet<std::string>();
-  return fallback;
 }
 glm::vec3 Vec(const GfVec3f& v) { return {v[0], v[1], v[2]}; }
 glm::vec4 Vec(const GfVec4f& v) { return {v[0], v[1], v[2], v[3]}; }
@@ -105,68 +90,10 @@ void HdWolfiMaterial::_Dirty(const HdSceneIndexObserver::DirtiedPrimEntry&,
 }
 void HdWolfiMaterial::_Sync(const HdsiPrimManagingSceneIndexObserver* o) {
   _source = _GetLatestSource(o);
-  const auto net = HdMaterialSchema::GetFromParent(_source).GetMaterialNetwork();
-  const auto surface = Terminal(net, "surface");
-  HdWolfiMaterialData data;
-  data.supported = Id(surface) == TfToken("UsdPreviewSurface");
-  if (!data.supported) {
-    TF_WARN("HdWolfi material %s requires UsdPreviewSurface; using displayColor",
+  HdWolfiMaterialData data = HdWolfiConvertMaterial(_primPath, _source);
+  if (!data.supported)
+    TF_WARN("HdWolfi material %s has no surface shader; using displayColor",
             _primPath.GetText());
-    _registration = _session->UpsertMaterial(_primPath, std::move(data));
-    return;
-  }
-  data.diffuse = Vec(P(surface, "diffuseColor", GfVec3f(.18f)));
-  data.emissive = Vec(P(surface, "emissiveColor", GfVec3f(0)));
-  data.roughness = P(surface, "roughness", .5f);
-  data.metallic = P(surface, "metallic", 0.f);
-  data.opacity = P(surface, "opacity", 1.f);
-  data.opacityThreshold = P(surface, "opacityThreshold", 0.f);
-  const char* inputs[] = {"diffuseColor", "roughness",     "metallic",
-                          "normal",       "emissiveColor", "opacity"};
-  const auto nodes = net.GetNodes().GetContainer();
-  for (int i = 0; i < 6; ++i) {
-    const auto connection = Connection(surface, inputs[i]);
-    const auto tex = Node(nodes, connection);
-    if (!tex) continue;
-    if (Id(tex) != TfToken("UsdUVTexture")) {
-      TF_WARN("HdWolfi unsupported connection to %s on %s", inputs[i],
-              _primPath.GetText());
-      continue;
-    }
-    if (i == 0) data.diffuse = glm::vec3(1);
-    if (i == 1) data.roughness = 1;
-    if (i == 2) data.metallic = 1;
-    if (i == 4) data.emissive = glm::vec3(1);
-    if (i == 5) data.opacity = 1;
-    auto& t = data.textures[i];
-    t.connected = true;
-    const auto asset = P(tex, "file", SdfAssetPath());
-    t.file =
-        asset.GetResolvedPath().empty() ? asset.GetAssetPath() : asset.GetResolvedPath();
-    const auto cs = StringParam(tex, "sourceColorSpace", "auto");
-    t.srgb = cs == "sRGB" || (cs == "auto" && (i == 0 || i == 4));
-    t.scale = Vec(P(tex, "scale", i == 3 ? GfVec4f(2) : GfVec4f(1)));
-    t.bias = Vec(P(tex, "bias", i == 3 ? GfVec4f(-1) : GfVec4f(0)));
-    t.fallback = Vec(P(tex, "fallback", GfVec4f(0, 0, 0, 1)));
-    t.wrapS = TfToken(StringParam(tex, "wrapS", "repeat"));
-    t.wrapT = TfToken(StringParam(tex, "wrapT", "repeat"));
-    const TfToken output = Value(connection.GetUpstreamNodeOutputName(), TfToken("rgb"));
-    const std::string channels = "rgba";
-    if (output.GetString().size() == 1) {
-      auto n = channels.find(output.GetString());
-      if (n != std::string::npos) t.channel = int(n);
-    }
-    const auto reader = Node(nodes, Connection(tex, "st"));
-    if (reader && Id(reader) == TfToken("UsdPrimvarReader_float2")) {
-      t.uvName = TfToken(StringParam(reader, "varname", "st"));
-    } else if (reader) {
-      TF_WARN("HdWolfi unsupported texture coordinate graph on %s", _primPath.GetText());
-    }
-  }
-  if (std::getenv("HD_WOLFI_DUMP_SHADERS"))
-    TF_WARN("HdWolfi material %s diffuse=(%g,%g,%g), texture='%s', uv='%s'",
-            _primPath.GetText(), data.diffuse.x, data.diffuse.y, data.diffuse.z,
-            data.textures[0].file.c_str(), data.textures[0].uvName.GetText());
   _registration = _session->UpsertMaterial(_primPath, std::move(data));
 }
 HdWolfiGeomSubset::HdWolfiGeomSubset(HdContainerDataSourceHandle s, const SdfPath& p,
@@ -223,7 +150,14 @@ void HdWolfiLight::_Sync(const HdsiPrimManagingSceneIndexObserver* o) {
   data.intensity =
       P(node, "intensity", _type == HdPrimTypeTokens->distantLight ? 50000.f : 1.f);
   data.exposure = P(node, "exposure", 0.f);
-  if (!P(node, "normalize", false)) data.intensity *= EmitterSize(_type, node);
+  if (!P(node, "normalize", false)) {
+    data.intensity *= EmitterSize(_type, node);
+  } else if (_type == HdPrimTypeTokens->sphereLight) {
+    // Normalization divides by the full surface area (4 pi r^2), but a sphere
+    // faces any point with only its pi r^2 disc, so it reaches a quarter of
+    // the intensity. Disk, rect and distant lights face it with all of it.
+    data.intensity *= .25f;
+  }
   data.coneAngle = P(node, "shaping:cone:angle", 180.f);
   // Rect and disk lights emit only from their front (-Z) face.
   if (_type == HdPrimTypeTokens->rectLight || _type == HdPrimTypeTokens->diskLight)

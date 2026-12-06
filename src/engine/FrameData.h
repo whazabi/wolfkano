@@ -32,6 +32,7 @@ struct FrameData {
   } dome;
   // X: this frame's index into the temporal noise sequence, which rotates
   // stochastic filter taps from frame to frame so TAA averages them.
+  // YZ: the G-buffer's TAA jitter in NDC, which depth reconstruction removes.
   glm::vec4 noise{};
 };
 static_assert(sizeof(FrameData::Light) == 464);

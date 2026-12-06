@@ -13,19 +13,17 @@ void SkinningPass::ensure(whzcore::Context& context, const std::string& director
   if (_pipeline) return;
   _context = &context;
   constexpr auto compute = VK_SHADER_STAGE_COMPUTE_BIT;
-  constexpr auto storage = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+  // The layout comes from the shader's reflection: pose, skin and vertex sets.
   const auto shader = context.createShaderModule(
       (std::filesystem::path(directory) / "skinning.slang").string(), compute, "main");
-  _pipeline = context.createComputePipeline({
-      .sets = {
-          {POSE_SET, {{0, storage, 1, compute}}},
-          {SKIN_SET, {{0, storage, 1, compute}}},
-          {VERTEX_SET, {{0, storage, 1, compute}}},
-      },
+  _pipeline = whzcore::Pipeline::createCompute(context, {
       .computeShader = shader,
-      .pushConstants = {{compute, 0, sizeof(Constants)}},
-      .descriptorSetMode = whzcore::Pipeline::DescriptorSetMode::Recyclable,
-  });
+  }, "Skinning");
+  _pipeline->requirePushConstants<Constants>();
+  for (uint32_t set = 0; set < DESCRIPTOR_SET_COUNT; ++set)
+    if (_pipeline->setOf(setParameters[set]) != set)
+      throw std::logic_error(std::string("skinning.slang moved ") + setParameters[set] +
+                             " out of set " + std::to_string(set));
 }
 
 std::shared_ptr<SkinningPass::Set> SkinningPass::makeSet(
@@ -34,8 +32,7 @@ std::shared_ptr<SkinningPass::Set> SkinningPass::makeSet(
   result->pipeline = _pipeline;
   result->set = _pipeline->allocateDescriptorSet(set);
   result->buffer = std::move(buffer);
-  _pipeline->updateBufferDescriptor(result->set, 0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                                    *result->buffer);
+  _pipeline->updateBufferDescriptor(result->set, setParameters[set], *result->buffer);
   return result;
 }
 

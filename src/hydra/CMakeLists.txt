@@ -12,6 +12,7 @@ set(HYDRA_SOURCES
     SceneIndex.cpp
     SkinningSceneIndex.cpp
     Session.cpp
+    MaterialNetwork.cpp
     SurfacePrims.cpp
     EngineAdapter.cpp
     GLContext.cpp
@@ -32,6 +33,7 @@ set(HYDRA_HEADERS
     Renderer.h
     SceneIndex.h
     Session.h
+    MaterialNetwork.h
     SurfacePrims.h
     EngineAdapter.h
     GLContext.h
@@ -56,6 +58,7 @@ target_link_libraries(${PROJECT_NAME}
         hd
         hdx
         hdsi
+        hdMtlx
         hgi
         hgiInterop
         hgiVulkan
@@ -146,6 +149,29 @@ install(IMPORTED_RUNTIME_ARTIFACTS slang::slang slang::slang-glslang
     RUNTIME DESTINATION bin COMPONENT HdWolfiPlugin)
 
 add_dependencies(hdWolfi hdWolfiShaderResources)
+
+# Material shader generation links MaterialX dynamically (one registry shared
+# with hdMtlx); bundle the libraries the engine uses.
+install(IMPORTED_RUNTIME_ARTIFACTS
+        MaterialXCore MaterialXFormat MaterialXGenShader MaterialXGenHw MaterialXGenSlang
+    LIBRARY DESTINATION lib COMPONENT HdWolfiPlugin
+    RUNTIME DESTINATION bin COMPONENT HdWolfiPlugin)
+
+# MaterialX standard library and Wolfi's definitions (layout described in
+# src/engine/material/CMakeLists.txt). Code generation reads them at runtime.
+whazabi_material_library_target(hdWolfiMaterialXResources
+    "${_HD_WOLFI_BUILD_BUNDLE}/resources/materialx")
+add_dependencies(hdWolfi hdWolfiMaterialXResources)
+install(CODE [[
+    file(REMOVE_RECURSE
+        "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/plugin/usd/hdWolfi/resources/materialx")
+]] COMPONENT HdWolfiPlugin)
+install(DIRECTORY "${WHAZABI_MATERIALX_STDLIB_DIR}/"
+    DESTINATION plugin/usd/hdWolfi/resources/materialx/libraries
+    COMPONENT HdWolfiPlugin)
+install(DIRECTORY "${WHAZABI_MATERIAL_WOLFI_DIR}/"
+    DESTINATION plugin/usd/hdWolfi/resources/materialx/wolfi
+    COMPONENT HdWolfiPlugin)
 
 if(UNIX AND NOT APPLE)
     # Do not export engine or third-party static-library implementations into a

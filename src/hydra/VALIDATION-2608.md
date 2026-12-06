@@ -221,7 +221,9 @@ The final captured viewport was visually inspected.
 Raw results and caveats are retained in
 `tests/hydra/resources/performance-results-2026-11-15.json`, with a reproducible
 `UsdviewPerformanceTest.py`. Later sections record completed loading work;
-texture budgeting and indirect draw batching remain future opportunities. Existing
+texture budgeting remains a future opportunity. Indirect draw batching has since
+landed with the engine's deferred renderer (GPU-culled `vkCmdDrawIndexedIndirectCount`
+per material bin). Existing
 material, lighting and postprocessing feature limits remain unchanged.
 
 The system plugin has not been replaced. To install the validated optimized

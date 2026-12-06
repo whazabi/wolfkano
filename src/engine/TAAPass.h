@@ -6,6 +6,7 @@
 #include <string>
 
 #include "core/Context.h"
+#include "core/Pipeline.h"
 namespace whzengine {
 // Temporal anti-aliasing resolve (see shaders/taa.slang): blends the jittered
 // linear HDR scene color with the reprojected, neighborhood-clipped history.
@@ -21,8 +22,6 @@ class TAAPass {
     float stillWeight = 0;
     glm::vec3 padding{0};
   };
-  static constexpr uint32_t constantsSize = 96;
-  static_assert(sizeof(Constants) == constantsSize);
   // Halton(2, 3) sub-pixel offsets in pixels, in [-0.5, 0.5), cycling every
   // `cycle` frames: jitterCount while moving, stillSamples for a still image,
   // which is final once it has accumulated that many samples.

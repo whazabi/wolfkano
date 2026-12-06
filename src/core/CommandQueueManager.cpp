@@ -140,16 +140,6 @@ void CommandQueueManager::waitForCompletion() {
   deallocateResources();
 }
 
-void CommandQueueManager::waitForAllCompletions() {
-  for (size_t i = 0; auto& fence : _fences) {
-    VK_CHECK(_dispatch->vkWaitForFences(_device, 1, &fence, true, UINT32_MAX));
-    VK_CHECK(_dispatch->vkResetFences(_device, 1, &fence));
-    _isSubmitted[i++] = false;
-  }
-  _bufferToDispose.clear();
-  deallocateResources();
-}
-
 VkCommandBuffer CommandQueueManager::getCmdBufferToBegin() {
   VK_CHECK(_dispatch->vkWaitForFences(_device, 1, &_fences[_fenceCurrentIndex], true,
                                       UINT32_MAX));

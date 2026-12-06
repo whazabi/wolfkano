@@ -6,6 +6,7 @@
 #endif
 #include <fastgltf/core.hpp>
 #include <fastgltf/tools.hpp>
+#include <MaterialXCore/Document.h>
 
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
@@ -17,6 +18,8 @@
 #include <string>
 #include <vector>
 
+#include "material/MaterialSource.h"
+
 namespace whzengine {
 namespace {
 std::optional<fastgltf::Asset> ReadAsset(const std::filesystem::path& path) {
@@ -26,7 +29,13 @@ std::optional<fastgltf::Asset> ReadAsset(const std::filesystem::path& path) {
               << fastgltf::getErrorName(file.error()) << '\n';
     return std::nullopt;
   }
-  fastgltf::Parser parser;
+  // The material extensions the gltf_pbr documents carry (GltfMaterialDocument).
+  using fastgltf::Extensions;
+  fastgltf::Parser parser(
+      Extensions::KHR_texture_transform | Extensions::KHR_materials_clearcoat |
+      Extensions::KHR_materials_emissive_strength | Extensions::KHR_materials_ior |
+      Extensions::KHR_materials_sheen | Extensions::KHR_materials_specular |
+      Extensions::KHR_materials_transmission | Extensions::KHR_materials_volume);
   auto asset = parser.loadGltf(file.get(), path.parent_path(),
                                fastgltf::Options::LoadExternalBuffers);
   if (!asset) {
@@ -203,7 +212,145 @@ void LoadMeshes(const fastgltf::Asset& asset, RenderScene& output) {
       });
 }
 
+namespace mx = MaterialX;
+
+// A glTF material as a MaterialX gltf_pbr graph over gltf_colorimage,
+// gltf_image and gltf_normalmap nodes. Files are image indices, which the
+// loader's ImageProvider decodes. Extension textures (clearcoat, sheen,
+// specular, transmission) are not converted; their factors are.
+class GltfMaterialDocument {
+ public:
+  explicit GltfMaterialDocument(const fastgltf::Asset& asset) : _asset(asset) {}
+
+  std::shared_ptr<const material::MaterialSource> Build(const fastgltf::Material& material) {
+    _document = mx::createDocument();
+    _document->setColorSpace("lin_rec709");
+    _count = 0;
+    const auto& pbr = material.pbrData;
+    auto shader = _document->addNode("gltf_pbr", "surface", "surfaceshader");
+    const auto& base = pbr.baseColorFactor;
+    if (auto image = Image(pbr.baseColorTexture, "gltf_colorimage", "multioutput", true)) {
+      image->setInputValue("color", mx::Color4(base.x(), base.y(), base.z(), base.w()));
+      Connect(shader, "base_color", "color3", image, "outcolor");
+      Connect(shader, "alpha", "float", image, "outa");
+    } else {
+      shader->setInputValue("base_color", mx::Color3(base.x(), base.y(), base.z()));
+      shader->setInputValue("alpha", float(base.w()));
+    }
+    if (auto image = Image(pbr.metallicRoughnessTexture, "gltf_image", "vector3", false)) {
+      auto channels = _document->addNode("separate3", Name(), "multioutput");
+      Connect(channels, "in", "vector3", image);
+      Connect(shader, "metallic", "float", Scale(channels, "outz", pbr.metallicFactor));
+      Connect(shader, "roughness", "float", Scale(channels, "outy", pbr.roughnessFactor));
+    } else {
+      shader->setInputValue("metallic", float(pbr.metallicFactor));
+      shader->setInputValue("roughness", float(pbr.roughnessFactor));
+    }
+    if (auto image = Image(material.normalTexture, "gltf_normalmap", "vector3", false))
+      Connect(shader, "normal", "vector3", image);
+    if (auto image = Image(material.occlusionTexture, "gltf_image", "vector3", false)) {
+      auto channels = _document->addNode("separate3", Name(), "multioutput");
+      Connect(channels, "in", "vector3", image);
+      Connect(shader, "occlusion", "float", channels, "outx");
+    }
+    const auto& emissive = material.emissiveFactor;
+    const mx::Color3 emissiveFactor(emissive.x(), emissive.y(), emissive.z());
+    if (auto image = Image(material.emissiveTexture, "gltf_image", "color3", true)) {
+      auto scaled = _document->addNode("multiply", Name(), "color3");
+      Connect(scaled, "in1", "color3", image);
+      scaled->setInputValue("in2", emissiveFactor);
+      Connect(shader, "emissive", "color3", scaled);
+    } else {
+      shader->setInputValue("emissive", emissiveFactor);
+    }
+    shader->setInputValue("emissive_strength", float(material.emissiveStrength));
+    shader->setInputValue("ior", float(material.ior));
+    shader->setInputValue("alpha_mode", int(material.alphaMode));  // OPAQUE, MASK, BLEND
+    shader->setInputValue("alpha_cutoff", float(material.alphaCutoff));
+    if (const auto& coat = material.clearcoat) {
+      shader->setInputValue("clearcoat", float(coat->clearcoatFactor));
+      shader->setInputValue("clearcoat_roughness", float(coat->clearcoatRoughnessFactor));
+    }
+    if (const auto& sheen = material.sheen) {
+      const auto& color = sheen->sheenColorFactor;
+      shader->setInputValue("sheen_color", mx::Color3(color.x(), color.y(), color.z()));
+      shader->setInputValue("sheen_roughness", float(sheen->sheenRoughnessFactor));
+    }
+    if (const auto& specular = material.specular) {
+      const auto& color = specular->specularColorFactor;
+      shader->setInputValue("specular", float(specular->specularFactor));
+      shader->setInputValue("specular_color", mx::Color3(color.x(), color.y(), color.z()));
+    }
+    if (const auto& transmission = material.transmission)
+      shader->setInputValue("transmission", float(transmission->transmissionFactor));
+    if (const auto& volume = material.volume)
+      shader->setInputValue("thickness", float(volume->thicknessFactor));
+    auto output = _document->addMaterialNode("material", shader);
+    auto source = std::make_shared<material::MaterialSource>();
+    source->document = _document;
+    source->element = output->getName();
+    return source;
+  }
+
+ private:
+  std::string Name() { return "n" + std::to_string(_count++); }
+  static void Connect(const mx::NodePtr& node, const std::string& input, const std::string& type,
+                      const mx::NodePtr& upstream, const std::string& output = {}) {
+    auto in = node->addInput(input, type);
+    in->setConnectedNode(upstream);
+    if (!output.empty()) in->setOutputString(output);
+  }
+  // upstream.output × factor (float).
+  mx::NodePtr Scale(const mx::NodePtr& upstream, const std::string& output, float factor) {
+    auto node = _document->addNode("multiply", Name(), "float");
+    Connect(node, "in1", "float", upstream, output);
+    node->setInputValue("in2", factor);
+    return node;
+  }
+  template <class Info>
+  mx::NodePtr Image(const Info& info, const std::string& category, const std::string& type,
+                    bool srgb) {
+    if (!info) return nullptr;
+    const auto& texture = _asset.textures.at(info->textureIndex);
+    if (!texture.imageIndex) return nullptr;
+    auto node = _document->addNode(category, Name(), type);
+    auto file = node->addInput("file", "filename");
+    file->setValueString(std::to_string(*texture.imageIndex));
+    if (srgb) file->setColorSpace("srgb_texture");
+    if (texture.samplerIndex) {
+      const auto& sampler = _asset.samplers.at(*texture.samplerIndex);
+      auto address = [](fastgltf::Wrap wrap) {
+        return wrap == fastgltf::Wrap::ClampToEdge      ? "clamp"
+               : wrap == fastgltf::Wrap::MirroredRepeat ? "mirror"
+                                                        : "periodic";
+      };
+      node->setInputValue("uaddressmode", std::string(address(sampler.wrapS)));
+      node->setInputValue("vaddressmode", std::string(address(sampler.wrapT)));
+      if (sampler.magFilter == fastgltf::Filter::Nearest)
+        node->setInputValue("filtertype", std::string("closest"));
+    }
+    size_t set = info->texCoordIndex;
+    if (const auto& transform = info->transform) {
+      if (transform->texCoordIndex) set = *transform->texCoordIndex;
+      node->setInputValue("offset", mx::Vector2(transform->uvOffset.x(), transform->uvOffset.y()));
+      node->setInputValue("scale", mx::Vector2(transform->uvScale.x(), transform->uvScale.y()));
+      node->setInputValue("rotate", float(transform->rotation * 180 / 3.14159265358979));
+    }
+    if (set) {
+      auto coordinates = _document->addNode("texcoord", Name(), "vector2");
+      coordinates->setInputValue("index", int(set));
+      Connect(node, "texcoord", "vector2", coordinates);
+    }
+    return node;
+  }
+
+  const fastgltf::Asset& _asset;
+  mx::DocumentPtr _document;
+  int _count = 0;
+};
+
 void LoadMaterials(const fastgltf::Asset& asset, RenderScene& output) {
+  GltfMaterialDocument documents(asset);
   for (const auto& material : asset.materials) {
     SurfaceMaterial surface;
     surface.supported = true;
@@ -236,6 +383,7 @@ void LoadMaterials(const fastgltf::Asset& asset, RenderScene& output) {
       surface.textures[3].bias = glm::vec4(-1, -1, -1, 0);
     }
     if (surface.textures[4].connected) surface.emissive = glm::vec3(1);
+    surface.mtlx = documents.Build(material);
     output.materials.emplace(std::to_string(output.materials.size()), std::move(surface));
   }
 }
