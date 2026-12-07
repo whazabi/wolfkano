@@ -684,9 +684,11 @@ int main(int argc, char**) {
                        CpuBsdf(s, V, table)(L);
     // At this pixel the 4x4 PCF's horizontal bilinear comparisons are
     // 0.25, 0.75, 1, 1, repeated across four rows: fractional visibility 0.75.
-    // Horizon visibility (0.4) occludes only the ambient fill.
+    // Horizon visibility (0.4) occludes only the ambient fill, which
+    // transmission passes through instead of reflecting.
     return glm::vec4(direct * visibility + emissive +
-                         glm::vec3(frame.ambientCount) * base * multiBounce(ao.w, base),
+                         glm::vec3(frame.ambientCount) * base * (1.f - s.transmission) *
+                             multiBounce(ao.w, base),
                      1);
   };
   auto drawLighting = [&] {

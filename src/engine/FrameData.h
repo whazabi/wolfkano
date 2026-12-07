@@ -34,6 +34,9 @@ struct FrameData {
   // stochastic filter taps from frame to frame so TAA averages them.
   // YZ: the G-buffer's TAA jitter in NDC, which depth reconstruction removes.
   glm::vec4 noise{};
+  // Camera-relative world space to clip space (projection * view without
+  // translation, unjittered): the inverse of inverseViewRotationProjection.
+  glm::mat4 viewRotationProjection{1};
 };
 static_assert(sizeof(FrameData::Light) == 464);
 static_assert(sizeof(FrameData::Dome) == 240);
@@ -41,5 +44,7 @@ static_assert(offsetof(FrameData, lights) == 112);
 static_assert(offsetof(FrameData, inverseViewRotationProjection) == 112 + maxLights * 464);
 static_assert(offsetof(FrameData, dome) == 112 + maxLights * 464 + 64);
 static_assert(offsetof(FrameData, noise) == 112 + maxLights * 464 + 64 + 240);
-static_assert(sizeof(FrameData) == 112 + maxLights * 464 + 64 + 240 + 16);
+static_assert(offsetof(FrameData, viewRotationProjection) ==
+              112 + maxLights * 464 + 64 + 240 + 16);
+static_assert(sizeof(FrameData) == 112 + maxLights * 464 + 64 + 240 + 16 + 64);
 }  // namespace whzengine::detail

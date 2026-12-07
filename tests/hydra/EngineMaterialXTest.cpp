@@ -677,6 +677,122 @@ int main(int argc, char** argv) {
     std::filesystem::remove_all(tiles);
   }
 
+  // Transmission: transmissive materials are drawn after opaque lighting and
+  // refract the lit opaque scene. No dome and no lights: what a glass quad
+  // shows is only the unlit ground behind it, which the dome-only
+  // transmission rendered black.
+  {
+    renderer = std::make_unique<Renderer>(info);
+    RenderScene glass;
+    glass.sceneVersion = glass.meshVersion = glass.materialVersion = glass.lightingVersion = 1;
+    // A quad of half size `half` around center, turned by angle (radians)
+    // about the Y axis; its normal faces +Z before the turn, -Z when flipped.
+    auto quad = [&](const std::string& name, glm::vec3 center, glm::vec2 half, float angle,
+                    bool flip, const std::string& material) {
+      const glm::mat3 turn = glm::mat3(glm::rotate(glm::mat4(1), angle, glm::vec3(0, 1, 0)));
+      std::vector<Vertex> vertices;
+      for (const glm::vec2 corner : std::array<glm::vec2, 4>{
+               {{-half.x, -half.y}, {half.x, -half.y}, {half.x, half.y}, {-half.x, half.y}}}) {
+        Vertex vertex{};
+        vertex.position = center + turn * glm::vec3(corner, 0);
+        vertex.normal = turn * glm::vec3(0, 0, flip ? -1 : 1);
+        vertex.texCoord = glm::vec2(corner.x > 0, corner.y > 0);
+        vertices.push_back(vertex);
+      }
+      RenderMesh mesh;
+      mesh.geometry = MakeRenderGeometry(std::move(vertices), {0, 1, 2, 0, 2, 3});
+      mesh.revision = 1;
+      mesh.material = material;
+      glass.meshes.insert_or_assign(name, std::move(mesh));
+    };
+    auto setMaterial = [&](const std::string& name, const std::string& shader) {
+      SurfaceMaterial material;
+      material.supported = true;
+      material.revision = glass.materials.contains(name) ? glass.materials[name].revision + 1 : 1;
+      material.mtlx = Source(MaterialDocument(shader));
+      glass.materials[name] = material;
+    };
+    auto unlit = [](const char* color) {
+      return std::string(R"(<surface_unlit name="S" type="surfaceshader">
+        <input name="emission" type="float" value="1" />
+        <input name="emission_color" type="color3" value=")") +
+             color + R"(" /></surface_unlit>)";
+    };
+    auto glassShader = [](const char* color, const char* ior, bool thin) {
+      return std::string(R"(<standard_surface name="S" type="surfaceshader">
+        <input name="base" type="float" value="0" />
+        <input name="specular_roughness" type="float" value="0" />
+        <input name="transmission" type="float" value="1" />
+        <input name="transmission_color" type="color3" value=")") +
+             color + R"(" /><input name="specular_IOR" type="float" value=")" + ior +
+             R"(" /><input name="thin_walled" type="boolean" value=")" +
+             (thin ? "true" : "false") + R"(" /></standard_surface>)";
+    };
+    setMaterial("red", unlit("1, 0, 0"));
+    setMaterial("green", unlit("0, 1, 0"));
+    setMaterial("clear", glassShader("1, 1, 1", "1.5", true));
+    setMaterial("tinted", glassShader("0, 1, 0", "1.5", true));
+    quad("ground", {0, 0, 0}, {1, 1}, 0, false, "red");
+    quad("clear", {-.5f, 0, .5f}, {.35f, .9f}, 0, false, "clear");
+    quad("tinted", {.5f, 0, .5f}, {.35f, .9f}, 0, false, "tinted");
+    renderer->Sync(glass, images);
+    renderer->WaitForMaterialShaders();
+    frame.visibleMeshes = {"ground", "clear", "tinted"};
+    frame.enableShadows = false;
+    frame.enableCameraLight = false;
+    frame.camera = {0, 0, 3};
+    frame.view = glm::lookAtRH(frame.camera, glm::vec3(0), glm::vec3(0, 1, 0));
+    frame.projection = OrthographicProjection(-1, 1, -1, 1, .5, 10);
+    render();
+    auto color = [&](float x) {
+      const int column = std::clamp(int((x + 1) / 2 * kWidth), 0, kWidth - 1);
+      const auto* p = static_cast<const unsigned char*>(pixels->map()) +
+                      ((kHeight / 2) * kWidth + column) * 4;
+      return glm::ivec3(p[0], p[1], p[2]);
+    };
+    const glm::ivec3 bare = color(0), clear = color(-.5f), tinted = color(.5f);
+    std::cout << "transmission: ground " << bare.r << ", through clear glass " << clear.r
+              << "," << clear.g << "," << clear.b << ", through green glass " << tinted.r
+              << "," << tinted.g << "," << tinted.b << "\n";
+    if (bare.r < 200) Fail("the unlit red ground should be red");
+    if (clear.r < bare.r * 85 / 100 || clear.g > 20 || clear.b > 20)
+      Fail("clear glass should show the red ground behind it");
+    if (tinted.r > 30) Fail("green glass should block the red ground behind it");
+
+    // Refraction: a solid slab (front and back faces 0.2 apart) turned 40
+    // degrees over a ground split into red (x < 0) and green halves. With IOR
+    // 1 the boundary is seen where it is; with IOR 1.5 the refracted ray
+    // lands elsewhere, so some pixels across the boundary change color.
+    quad("ground", {-.5f, 0, 0}, {.5f, 1}, 0, false, "red");
+    quad("right", {.5f, 0, 0}, {.5f, 1}, 0, false, "green");
+    const float angle = glm::radians(40.f);
+    const glm::vec3 normal(std::sin(angle), 0, std::cos(angle));
+    quad("front", glm::vec3(0, 0, .5f) + .1f * normal, {.5f, .9f}, angle, false, "slab");
+    quad("back", glm::vec3(0, 0, .5f) - .1f * normal, {.5f, .9f}, angle, true, "slab");
+    glass.meshes.erase("clear");
+    glass.meshes.erase("tinted");
+    auto row = [&](const char* ior) {
+      setMaterial("slab", glassShader("1, 1, 1", ior, false));
+      ++glass.meshVersion;
+      ++glass.materialVersion;
+      renderer->Sync(glass, images);
+      renderer->WaitForMaterialShaders();
+      frame.visibleMeshes = {"ground", "right", "front", "back"};
+      render();
+      std::vector<int> greener;  // Per column: green dominates red
+      for (int column = 0; column < kWidth; ++column) {
+        const glm::ivec3 c = color((column + .5f) / kWidth * 2 - 1);
+        greener.push_back(c.g > c.r);
+      }
+      return greener;
+    };
+    const auto straight = row("1.0"), refracted = row("1.5");
+    int changed = 0;
+    for (int column = 0; column < kWidth; ++column) changed += straight[column] != refracted[column];
+    std::cout << "refraction: " << changed << " columns change color through a 40-degree slab\n";
+    if (changed < 1) Fail("a solid slab of IOR 1.5 should displace what it shows");
+  }
+
   std::cout << "material shaders: " << stat("materialShaderCompileMs") << " ms Slang, "
             << stat("materialPipelineMs") << " ms pipelines\n";
   std::filesystem::remove_all(spirvCache);

@@ -342,6 +342,26 @@ bool MayBeTransparent(const mx::NodePtr& surface, int depth = 0) {
   }
   return !OpaqueInput(surface, "opacity") || !OpaqueInput(surface, "geometry_opacity");
 }
+
+// MaterialInstance::transmissive for a surface shader node of a normalized
+// document: an input that is absent keeps the definitions' default of zero.
+bool MayTransmit(const mx::NodePtr& surface, int depth = 0) {
+  if (!surface || depth > 16) return false;
+  if (surface->getCategory() == "mix") {
+    for (const char* layer : {"fg", "bg"})
+      if (const mx::InputPtr input = surface->getInput(layer))
+        if (MayTransmit(input->getConnectedNode(), depth + 1)) return true;
+    return false;
+  }
+  for (const char* name : {"transmission", "transmission_weight"}) {
+    const mx::InputPtr input = surface->getInput(name);
+    if (!input) continue;
+    if (input->hasNodeName() || input->hasOutputString() || input->hasInterfaceName())
+      return true;
+    if (input->hasValueString() && std::stof(input->getValueString()) > 0.0f) return true;
+  }
+  return false;
+}
 }  // namespace
 
 mx::DocumentPtr NormalizeMaterial(const mx::ElementPtr& element, const MaterialLibrary& library) {
@@ -416,6 +436,7 @@ MaterialInstance MaterialGenerator::Generate(const mx::ElementPtr& element) {
   instance.primvars = std::move(data->primvars);
   instance.warnings = std::move(data->warnings);
   instance.masked = MayBeTransparent(terminal);
+  instance.transmissive = MayTransmit(terminal);
   instance.shader = std::move(shader);
   return instance;
 }
