@@ -316,6 +316,8 @@ struct BindlessBatch {
   std::vector<uint32_t> binFirst;
   // Bins whose shadows evaluate opacity (SurfaceBatchPlan::binMasked).
   std::vector<uint8_t> binMasked;
+  // Bins drawn after opaque lighting (SurfaceBatchPlan::binTransmissive).
+  std::vector<uint8_t> binTransmissive;
   std::vector<size_t> groups;
   // Where each group part's vertices and indices live, for in-place patches.
   std::vector<detail::SurfaceBatchPlan::Range> ranges;
@@ -398,6 +400,9 @@ struct TargetSet {
   // Stencil 1 on visible selected pixels, outlined by the selection passes.
   std::shared_ptr<whzcore::Texture> selectionStencil;
   std::shared_ptr<whzcore::Texture> cameraDepth, shadow;
+  // Transmission (lighting.slang's fragmentTransmission): the lit opaque scene
+  // with mips, its camera depth, and the farthest transmissive surfaces.
+  std::shared_ptr<whzcore::Texture> opaqueColor, opaqueDepth, transmissiveBackDepth;
   // Nearest occluders of the shadow maps, for the PCSS blocker search.
   std::shared_ptr<ShadowNearestPass::Pyramid> shadowNearest;
   std::shared_ptr<EnvironmentPass::Environment> environment;
@@ -579,7 +584,7 @@ struct Renderer::Impl {
   std::map<std::string, std::shared_ptr<EnvironmentPass::Environment>> environments;
   std::shared_ptr<EnvironmentPass::Environment> whiteEnvironment;
   std::shared_ptr<whzcore::Pipeline> geometryPass, lightingPass, directLightingPass, shadowPass,
-      ssaoPass,
+      ssaoPass, transmissionLightingPass, transmissiveDepthPass,
       cullingPass, linePass, selectionMarkPass, displayPass, taaPass, selectionOutlinePass;
   std::shared_ptr<whzcore::Sampler> nearest, comparison;
   std::vector<std::shared_ptr<whzcore::Sampler>> samplerTable;
@@ -1161,6 +1166,7 @@ struct Renderer::Impl {
     record.header.roughness = material.roughness;
     record.header.flags = kMaterialFlagGeneratedParams;
     if (instance.masked) record.header.flags |= kMaterialFlagShadowMasked;
+    if (instance.transmissive) record.header.flags |= kMaterialFlagTransmissive;
     record.shaderKey = instance.shader->key;
     record.params = instance.params;
     // images parallels record.textures: batches look images up by index.
@@ -1415,11 +1421,30 @@ struct Renderer::Impl {
     lighting.initPipeline(*context, info.shaderDirectory, kSceneColorFormat, kDepthFormat);
     lightingPass = lighting.pipeline();
     directLightingPass = lighting.directPipeline();
+    transmissionLightingPass = lighting.transmissionPipeline();
     brdfLut = std::make_shared<BrdfLut>();
     brdfLut->init(*context, info.shaderDirectory);
     deferredShadow.initPipeline(*context, info.shaderDirectory, kDepthFormat, textureCapacity,
                                 true);
     shadowPass = deferredShadow.pipeline();
+    // The farthest transmissive surface of each pixel, from positions alone:
+    // the shadow pass's stages and layout, keeping the smallest reversed depth.
+    {
+      const auto shader = info.shaderDirectory + "/shadowPass.slang";
+      transmissiveDepthPass = Pipeline::createGraphics(*context, {
+          .vertexShader = context->createShaderModule(shader, VK_SHADER_STAGE_VERTEX_BIT,
+                                                      "vertexMain"),
+          .fragmentShader = context->createShaderModule(shader, VK_SHADER_STAGE_FRAGMENT_BIT,
+                                                        "fragmentMain"),
+          .dynamicStates = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR},
+          .depthTextureFormat = kDepthFormat,
+          .cullMode = VK_CULL_MODE_NONE,
+          .depthTestEnabled = true,
+          .depthWriteEnabled = true,
+          .depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
+          .layoutFrom = shadowPass,
+      }, "Transmissive back depth");
+    }
     shadowNearestPass.init(context, info.shaderDirectory);
     ssao.initPipeline(*context, info.shaderDirectory);
     ssaoPass = ssao.pipeline();
@@ -1580,6 +1605,7 @@ struct Renderer::Impl {
           batch.binKeys = std::move(plan.binKeys);
           batch.binFirst = std::move(plan.binFirst);
           batch.binMasked = std::move(plan.binMasked);
+          batch.binTransmissive = std::move(plan.binTransmissive);
           batch.groups = std::move(plan.groups);
           batch.ranges = std::move(plan.ranges);
           batch.layout = data.layout;
@@ -1779,8 +1805,28 @@ struct Renderer::Impl {
     t->radianceView = {t->radiance->vkImageView()};
     t->sceneColor = context->createTexture(
         VK_IMAGE_TYPE_2D, kSceneColorFormat, 0,
-        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+            VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
         {extent.width, extent.height, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    // The mip chain blurs what rough transmissive surfaces refract.
+    t->opaqueColor = context->createTexture(
+        VK_IMAGE_TYPE_2D, kSceneColorFormat, 0,
+        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+            VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+        {extent.width, extent.height, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, true,
+        VK_SAMPLE_COUNT_1_BIT, "Opaque color");
+    // Attachment usage only for the depth read-only layout.
+    t->opaqueDepth = context->createTexture(
+        VK_IMAGE_TYPE_2D, kDepthFormat, 0,
+        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+        {extent.width, extent.height, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false,
+        VK_SAMPLE_COUNT_1_BIT, "Opaque depth");
+    t->transmissiveBackDepth = context->createTexture(
+        VK_IMAGE_TYPE_2D, kDepthFormat, 0,
+        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        {extent.width, extent.height, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, false,
+        VK_SAMPLE_COUNT_1_BIT, "Transmissive back depth");
     t->sceneColorView = {t->sceneColor->vkImageView()};
     t->selectionStencil = context->createTexture(
         VK_IMAGE_TYPE_2D, kSelectionStencilFormat, 0,
@@ -1788,7 +1834,8 @@ struct Renderer::Impl {
         {extent.width, extent.height, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     t->cameraDepth = context->createTexture(
         VK_IMAGE_TYPE_2D, kDepthFormat, 0,
-        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+            VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
         {extent.width, extent.height, 1}, 1, 1, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     t->shadow = std::make_shared<whzcore::Texture>(
         *context, VK_IMAGE_TYPE_2D, kDepthFormat, 0,
@@ -1810,7 +1857,9 @@ struct Renderer::Impl {
     {
       // Every lighting.slang texture; the composite and direct pipelines share
       // this set's layout.
-      const std::array<std::pair<const char*, VkDescriptorImageInfo>, 15> images{{
+      const VkSampler linearClamp =
+          samplerTable[SamplerIndex(SamplerAddress::Clamp, SamplerAddress::Clamp)]->vkSampler();
+      const std::array<std::pair<const char*, VkDescriptorImageInfo>, 18> images{{
           {"gBufferNormals", {nearest->vkSampler(), t->gbuffer[1]->vkImageView(), readOnly}},
           {"gBufferMaterial", {nearest->vkSampler(), t->gbuffer[3]->vkImageView(), readOnly}},
           {"gBufferBaseColor", {nearest->vkSampler(), t->gbuffer[0]->vkImageView(), readOnly}},
@@ -1831,6 +1880,10 @@ struct Renderer::Impl {
           {"shadowNearest",
            {shadowNearestPass.sampler().vkSampler(), t->shadowNearest->sampledView,
             VK_IMAGE_LAYOUT_GENERAL}},
+          {"opaqueColor", {linearClamp, t->opaqueColor->vkImageView(), readOnly}},
+          {"opaqueDepth", {nearest->vkSampler(), t->opaqueDepth->vkImageView(), depthReadOnly}},
+          {"transmissiveBackDepth",
+           {nearest->vkSampler(), t->transmissiveBackDepth->vkImageView(), depthReadOnly}},
       }};
       std::array<VkWriteDescriptorSet, images.size() + 1> writes;
       for (size_t i = 0; i < images.size(); ++i)
@@ -2217,8 +2270,10 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
       dome);
   // Camera-relative and inverted in double: un-projecting through the full view
   // matrix subtracts nearly equal world positions and quantizes the view rays.
-  data.inverseViewRotationProjection = glm::mat4(glm::inverse(
-      glm::dmat4(request.projection) * glm::dmat4(glm::dmat3(glm::dmat4(request.view)))));
+  const glm::dmat4 viewRotationProjection =
+      glm::dmat4(request.projection) * glm::dmat4(glm::dmat3(glm::dmat4(request.view)));
+  data.inverseViewRotationProjection = glm::mat4(glm::inverse(viewRotationProjection));
+  data.viewRotationProjection = glm::mat4(viewRotationProjection);
   if (dome) {
     data.dome.rotation = glm::mat4(glm::inverse(DomeRotation(*dome)));
     data.dome.scaleMips = glm::vec4(LightScale(*dome), EnvironmentPass::probeMips);
@@ -2402,7 +2457,20 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   stamp(1);
   // Material pipelines this frame binds; the frame's lifetime keeps them.
   std::vector<std::shared_ptr<whzcore::Pipeline>> materialPipelines;
-  auto draw = [&](const std::shared_ptr<whzcore::Pipeline>& pass, bool shadows) {
+  // Which bins a camera pass draws: opaque ones in the G-buffer pass,
+  // transmissive ones after opaque lighting (with their materials, or
+  // positions only for their back depth). Shadow passes draw every bin.
+  enum class Bins { Opaque, Transmissive, TransmissiveDepth };
+  auto isTransmissive = [](const BindlessBatch& batch, size_t b) {
+    return b < batch.binTransmissive.size() && batch.binTransmissive[b];
+  };
+  bool anyTransmissive = false;
+  if (bindless)
+    for (const auto& batch : *r.batches)
+      for (size_t b = 0; b < batch.binKeys.size(); ++b)
+        anyTransmissive |= isTransmissive(batch, b) && batch.binFirst[b + 1] > batch.binFirst[b];
+  auto draw = [&](const std::shared_ptr<whzcore::Pipeline>& pass, bool shadows,
+                  Bins bins = Bins::Opaque) {
     if (!bindless) return;
     // Material pipelines share pass's layout, so bound sets and push
     // constants survive switching between them.
@@ -2463,10 +2531,11 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
       // Each bin draws its own range; drawBase locates its records (gbuffer.slang).
       for (size_t b = 0; b < batch.binKeys.size(); ++b) {
         const uint32_t first = batch.binFirst[b], count = batch.binFirst[b + 1] - first;
-        if (!count) continue;
+        if (!count || isTransmissive(batch, b) != (bins != Bins::Opaque)) continue;
         // A bin's own pipeline once compiled, the default shader until then.
+        // The back depth draws positions with pass alone.
         std::shared_ptr<whzcore::Pipeline> pipeline;
-        if (batch.binKeys[b] && r.materialShaders)
+        if (batch.binKeys[b] && r.materialShaders && bins != Bins::TransmissiveDepth)
           pipeline = r.materialShaders->Find(batch.binKeys[b]);
         const whzcore::Pipeline* use = pipeline ? pipeline.get() : pass.get();
         if (use != bound) {
@@ -2477,7 +2546,11 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
             std::find(materialPipelines.begin(), materialPipelines.end(), pipeline) ==
                 materialPipelines.end())
           materialPipelines.push_back(std::move(pipeline));
-        pass->updatePushConstants(cmd, VK_SHADER_STAGE_VERTEX_BIT, sizeof(first), &first);
+        if (bins == Bins::TransmissiveDepth)  // ShadowDraw: after the view-projection
+          pass->updatePushConstants(cmd, VK_SHADER_STAGE_VERTEX_BIT, sizeof(glm::mat4),
+                                    sizeof(first), &first);
+        else
+          pass->updatePushConstants(cmd, VK_SHADER_STAGE_VERTEX_BIT, sizeof(first), &first);
         if (useCulled)
           v.vkCmdDrawIndexedIndirectCount(cmd, gpu.culled->vkBuffer(), first * stride,
                                           gpu.drawCount->vkBuffer(), b * sizeof(uint32_t),
@@ -2591,6 +2664,67 @@ FrameResult Renderer::Record(VkCommandBuffer cmd, const FrameRequest& request,
   r.lightingPass->bindDescriptorSets(cmd, std::span(&targets->lightingSet, 1));
   v.vkCmdDraw(cmd, 4, 1, 0, 0);
   v.vkCmdEndRendering(cmd);
+  if (anyTransmissive) {
+    // Transmissive surfaces refract the lit opaque scene: copy it (with mips
+    // for roughness) and its depth, draw the transmissive bins into the
+    // G-buffer over the opaque surfaces, find their farthest surfaces for the
+    // thickness, and shade them over the scene color.
+    const VkExtent3D size{extent.width, extent.height, 1};
+    ImageBarrier(*r.context, cmd, *targets->sceneColor, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    ImageBarrier(*r.context, cmd, *targets->opaqueColor, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    ImageBarrier(*r.context, cmd, *targets->cameraDepth, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    ImageBarrier(*r.context, cmd, *targets->opaqueDepth, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    const VkImageSubresourceLayers color{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        depthLayers{VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+    const VkImageCopy colorCopy{color, {}, color, {}, size}, depthCopy{depthLayers, {}, depthLayers, {}, size};
+    v.vkCmdCopyImage(cmd, targets->sceneColor->vkImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                     targets->opaqueColor->vkImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                     &colorCopy);
+    v.vkCmdCopyImage(cmd, targets->cameraDepth->vkImage(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                     targets->opaqueDepth->vkImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
+                     &depthCopy);
+    targets->opaqueColor->generateMips(cmd);  // Leaves it shader-readable
+    ImageBarrier(*r.context, cmd, *targets->opaqueDepth,
+                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+
+    for (auto& g : targets->gbuffer)
+      ImageBarrier(*r.context, cmd, *g, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    ImageBarrier(*r.context, cmd, *targets->cameraDepth,
+                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    beginRenderingCmd(v, cmd, targets->extent, targets->geometryViews,
+                      targets->cameraDepth->vkImageView(), {}, VK_ATTACHMENT_LOAD_OP_LOAD);
+    r.geometryPass->bind(cmd);
+    draw(r.geometryPass, false, Bins::Transmissive);
+    v.vkCmdEndRendering(cmd);
+
+    // Reversed depth: clear to the near plane and keep the smallest.
+    ImageBarrier(*r.context, cmd, *targets->transmissiveBackDepth,
+                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    const VkClearValue nearClear{.depthStencil = {1.f, 0}};
+    beginRenderingCmd(v, cmd, targets->extent, {},
+                      targets->transmissiveBackDepth->vkImageView(), std::span(&nearClear, 1));
+    r.transmissiveDepthPass->bind(cmd);
+    // The G-buffer's jittered view-projection (gbuffer.slang).
+    const glm::mat4 cameraVp = jitter * request.projection * request.view;
+    r.transmissiveDepthPass->updatePushConstants(cmd, VK_SHADER_STAGE_VERTEX_BIT,
+                                                 sizeof(cameraVp), &cameraVp);
+    draw(r.transmissiveDepthPass, false, Bins::TransmissiveDepth);
+    v.vkCmdEndRendering(cmd);
+
+    for (auto& g : targets->gbuffer)
+      ImageBarrier(*r.context, cmd, *g, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    ImageBarrier(*r.context, cmd, *targets->cameraDepth,
+                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    ImageBarrier(*r.context, cmd, *targets->transmissiveBackDepth,
+                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    ImageBarrier(*r.context, cmd, *targets->sceneColor, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+    beginRenderingCmd(v, cmd, targets->extent, targets->sceneColorView,
+                      targets->outputDepthView, {}, VK_ATTACHMENT_LOAD_OP_LOAD);
+    r.transmissionLightingPass->bind(cmd);
+    r.transmissionLightingPass->bindDescriptorSets(cmd, std::span(&targets->lightingSet, 1));
+    v.vkCmdDraw(cmd, 4, 1, 0, 0);
+    v.vkCmdEndRendering(cmd);
+  }
   stamp(9);
   stamp(10);
   struct Lifetime {

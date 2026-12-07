@@ -85,6 +85,9 @@ struct SurfaceBatchPlan {
   std::vector<uint32_t> binFirst;
   // Per bin: some record in it has kMaterialFlagShadowMasked.
   std::vector<uint8_t> binMasked;
+  // Per bin: its records have kMaterialFlagTransmissive. Transmissive and
+  // other records never share a bin, even with one shader.
+  std::vector<uint8_t> binTransmissive;
   // Material records, each kMaterialRecordAlignment aligned; one per group.
   std::vector<std::byte> materials;
   // Indexed by meshIndex.
@@ -117,7 +120,7 @@ void PlanSurfaceBatches(std::span<const BatchSource> sources, const BatchLimits&
   std::map<VkImageView, int32_t> textures;
   // Record of each group already in the batch, and each bin's key.
   std::map<size_t, int32_t> records;
-  std::map<uint64_t, uint32_t> bins;
+  std::map<std::pair<uint64_t, bool>, uint32_t> bins;
   auto flush = [&] {
     if (plan.commands.empty()) return;
     // Bins in first-use order; the sort keeps each bin's draws in plan order.
@@ -171,10 +174,13 @@ void PlanSurfaceBatches(std::span<const BatchSource> sources, const BatchLimits&
         record = records.emplace(group, AppendMaterialRecord(plan.materials, material, maps))
                      .first;
       }
-      auto [bin, newBin] = bins.try_emplace(material.shaderKey, uint32_t(bins.size()));
+      const bool transmissive = material.header.flags & kMaterialFlagTransmissive;
+      auto [bin, newBin] =
+          bins.try_emplace({material.shaderKey, transmissive}, uint32_t(bins.size()));
       if (newBin) {
         plan.binKeys.push_back(material.shaderKey);
         plan.binMasked.push_back(0);
+        plan.binTransmissive.push_back(transmissive);
       }
       if (material.header.flags & kMaterialFlagShadowMasked) plan.binMasked[bin->second] = 1;
       // Indices are batch-absolute, so every draw has a zero vertex offset.

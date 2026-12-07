@@ -1,8 +1,11 @@
-// Deferred lighting in two passes sharing one descriptor layout:
+// Deferred lighting in three passes sharing one descriptor layout:
 // - fragmentDirect writes the direct radiance of scene lights and dome suns,
 //   plus emission, which SSAO reads for indirect light.
 // - fragmentMain composites direct light with world (dome probe and ambient
 //   fill) and indirect light, occluded by SSAO.
+// - fragmentTransmission shades transmissive surfaces, which a second
+//   G-buffer pass draws over the opaque ones after fragmentMain, refracting
+//   a copy of the lit opaque scene.
 // G-buffer targets (gbuffer_pack.slang): RT1, RT3, RT0, camera depth, RT4.
 layout(set = 0, binding = 0) Sampler2D gBufferNormals;
 layout(set = 0, binding = 1) Sampler2D gBufferMaterial;
@@ -36,9 +39,20 @@ layout(set = 0, binding = 14) Sampler2D brdfLut;
 // Nearest-occluder pyramid of the shadow maps (shadow_nearest.slang): level 0
 // is half their width, each texel the largest reversed depth it covers.
 layout(set = 0, binding = 15) Sampler2DArray<float> shadowNearest;
+// Transmission (fragmentTransmission): fragmentMain's output with a mip chain
+// (linear, clamped), the camera depth of the opaque surfaces alone, and the
+// farthest transmissive surface of each pixel (reversed depth, 1 where none).
+layout(set = 0, binding = 16) Sampler2D opaqueColor;
+layout(set = 0, binding = 17) Sampler2D<float> opaqueDepth;
+layout(set = 0, binding = 18) Sampler2D<float> transmissiveBackDepth;
 
 struct FragmentInput {
   float2 texCoord : TEXCOORD0;
+};
+
+struct FragmentOutput {
+  float4 color : SV_Target;
+  float depth : SV_Depth;
 };
 
 // Pixel-center UV of a camera pixel. The G-buffer is read with nearest
@@ -442,10 +456,30 @@ HorizonResult resolveHorizon(int2 pixel, float3 position, float3 normal) {
   return result;
 }
 
-// Direct light of scene lights and dome suns, plus emission. Background is black.
-float3 shadeDirect(float4 worldPos, float2 pixel) {
-  if (worldPos.w == 0.0) return float3(0.0);
-  const GBufferSurface s = loadSurface(int2(pixel));
+// The dome world probe along a direction, blurred for a GGX roughness (its
+// mips are prefiltered for it); black without a dome.
+float3 sampleProbeAlong(float3 direction, float roughness) {
+  if (frame.dome.scaleMips.w <= 0.0) return float3(0.0);
+  return worldProbe.SampleLevel(toDome(direction), roughness * (frame.dome.scaleMips.w - 1.0))
+             .rgb * frame.dome.scaleMips.rgb;
+}
+
+struct ProbeRadiance {
+  float3 specular;  // Along the base reflection
+  float3 coat;      // Along the coat reflection
+};
+
+ProbeRadiance sampleProbe(GBufferSurface s, float3 V) {
+  ProbeRadiance p;
+  p.specular = sampleProbeAlong(reflect(-V, s.shadingNormal), max(s.roughness, bsdfMinRoughness));
+  p.coat = s.coatWeight > 0.0
+      ? sampleProbeAlong(reflect(-V, s.coatNormal), max(s.coatRoughness, bsdfMinRoughness))
+      : float3(0.0);
+  return p;
+}
+
+// Direct light of scene lights and dome suns on surface s, plus emission.
+float3 shadeDirect(GBufferSurface s, float4 worldPos, float2 pixel) {
   float3 finalColor = s.emission;
   const float3 V = normalize(frame.camera.xyz - worldPos.xyz);
   const BsdfSetup bsdf = setupBsdf(s, V, brdfLut);
@@ -495,6 +529,12 @@ float3 shadeDirect(float4 worldPos, float2 pixel) {
   return finalColor;
 }
 
+// Direct light of the pixel's G-buffer surface. Background is black.
+float3 shadeDirect(float4 worldPos, float2 pixel) {
+  if (worldPos.w == 0.0) return float3(0.0);
+  return shadeDirect(loadSurface(int2(pixel)), worldPos, pixel);
+}
+
 float4 shade(FragmentInput input, int2 pixel, float4 worldPos, float3 background) {
   if (worldPos.w == 0.0) {
     if (frame.dome.flags.x != 0.0) return float4(background, 1.0);
@@ -517,32 +557,121 @@ float4 shade(FragmentInput input, int2 pixel, float4 worldPos, float3 background
       : N;
   float3 occlusion = multiBounce(h.visibility, basecolor);
 
-  // Fill light: the scene's ambient color, unaffected by the surface material.
-  finalColor += frame.ambientCount.rgb * basecolor * occlusion;
+  // Fill light: the scene's ambient color, unaffected by the surface material
+  // apart from what transmission passes through instead.
+  finalColor += frame.ambientCount.rgb * basecolor * (1.0 - s.transmission) * occlusion;
   // Dome world probe and screen-space indirect light.
   float3 worldRadiance = frame.dome.scaleMips.rgb * domeIrradianceAt(bentNormal) / domePi;
-  float3 specularRadiance = float3(0.0), coatRadiance = float3(0.0),
-         transmittedRadiance = float3(0.0);
-  if (frame.dome.scaleMips.w > 0.0) {
-    // The probe's mips are prefiltered for GGX roughness.
-    const float lodScale = frame.dome.scaleMips.w - 1.0;
-    const float3 scale = frame.dome.scaleMips.rgb;
-    specularRadiance =
-        worldProbe.SampleLevel(toDome(reflect(-V, N)), roughness * lodScale).rgb * scale;
-    if (s.coatWeight > 0.0) {
-      const float coatRoughness = max(s.coatRoughness, bsdfMinRoughness);
-      coatRadiance = worldProbe.SampleLevel(toDome(reflect(-V, s.coatNormal)),
-                                            coatRoughness * lodScale).rgb * scale;
-    }
-    // Thin-walled: the world behind the surface, blurred by its roughness.
-    if (s.transmission > 0.0)
-      transmittedRadiance =
-          worldProbe.SampleLevel(toDome(-V), roughness * lodScale).rgb * scale;
-  }
-  finalColor += evaluateAmbient(bsdf, specularRadiance, coatRadiance, transmittedRadiance,
+  const ProbeRadiance probe = sampleProbe(s, V);
+  // Transmissive surfaces are shaded by fragmentTransmission; the dome
+  // straight through covers any that reach this pass.
+  float3 transmittedRadiance = float3(0.0);
+  if (s.transmission > 0.0) transmittedRadiance = sampleProbeAlong(-V, roughness);
+  finalColor += evaluateAmbient(bsdf, probe.specular, probe.coat, transmittedRadiance,
                                 worldRadiance * occlusion + h.indirect,
                                 specularOcclusion(bsdf.NdotV, h.visibility, roughness));
   return float4(finalColor, 1.0);
+}
+
+// IOR of a dielectric from its reflectance at normal incidence (iorToF0's
+// inverse); 1 for no reflectance.
+float f0ToIor(float f0) {
+  const float r = sqrt(saturate(f0));
+  return (1.0 + r) / max(1.0 - r, 1e-3);
+}
+
+// Radiance arriving at P through a transmissive surface, from the lit opaque
+// scene (opaqueColor) where the transmitted ray lands on screen, else from the
+// dome. frontDepth is the surface's camera depth.
+//
+// Thin-walled surfaces pass the view ray straight through. Solid ones refract
+// it into the body, cross it and refract it out (Filament's solid-sphere
+// approximation, the exit normal bent halfway back toward the entry normal).
+// The body's thickness along the view ray is the distance to the farthest
+// transmissive surface behind P, limited by the opaque scene behind.
+// Roughness blurs the result through opaqueColor's mips.
+float3 transmittedRadiance(GBufferSurface s, float3 P, float3 V, int2 pixel, float frontDepth) {
+  float2 size;
+  opaqueDepth.GetDimensions(size.x, size.y);
+  const float2 uv = (float2(pixel) + 0.5) / size;
+  const float3 N = s.shadingNormal;
+  const float NdotV = max(dot(N, V), 1e-4);
+
+  const float behindDepth = opaqueDepth.Load(int3(pixel, 0));
+  const bool background = isBackgroundDepth(behindDepth);
+  // The opaque scene's distance behind P along the view ray.
+  const float behind =
+      background ? 1e30 : distance(P, worldPositionFromDepth(uv, behindDepth));
+
+  float3 direction = -V, exitPoint = P;
+  float inside = 0.0;
+  if ((s.flags & GBUFFER_FLAG_THIN_WALLED) == 0u) {
+    const float ior = max(f0ToIor(s.specularF0), 1.0);
+    const float backDepth = transmissiveBackDepth.Load(int3(pixel, 0));
+    // Reversed depth: smaller is farther.
+    if (backDepth < frontDepth)
+      inside = min(distance(P, worldPositionFromDepth(uv, backDepth)), behind);
+    const float3 r = refract(-V, N, 1.0 / ior);
+    const float NdotR = dot(N, r);
+    // A sphere's chords are proportional to their cosines at the entry point.
+    exitPoint = P + r * (inside * min(-NdotR / NdotV, 4.0));
+    const float3 exitNormal = normalize(NdotR * r - 0.5 * N);
+    direction = refract(r, exitNormal, ior);
+    // Total internal reflection: keep the ray inside's direction.
+    direction = dot(direction, direction) > 0.0 ? normalize(direction) : r;
+  }
+
+  const float roughness = max(s.roughness, bsdfMinRoughness);
+  const float alpha = roughness * roughness;
+  // The lobe's footprint, roughly alpha of the half screen.
+  const float lod = log2(max(alpha * 0.5 * size.y, 1.0));
+  const float4 clip = background
+      ? clipFromWorld(direction, 0.0)
+      : clipFromWorld(exitPoint + direction * max(behind - inside, 0.0), 1.0);
+  float2 hitUv = uvFromClip(clip);
+  if (clip.w > 0.0 && all(hitUv >= 0.0) && all(hitUv <= 1.0)) {
+    // Opaque surfaces in front of the transmissive one are not behind it:
+    // fall back to the straight view.
+    if (opaqueDepth.SampleLevel(hitUv, 0.0) > frontDepth) hitUv = uv;
+    return opaqueColor.SampleLevel(hitUv, lod).rgb;
+  }
+  return sampleProbeAlong(direction, roughness);
+}
+
+// Transmissive surfaces over the opaque scene: direct light (with the
+// mirrored transmission lobe for lights behind), probe reflections and the
+// refracted scene. SSAO, which covers only the opaque scene, is not applied.
+[shader("fragment")]
+FragmentOutput fragmentTransmission(FragmentInput input, float4 position : SV_Position) {
+  const int2 pixel = int2(position.xy);
+  const float depth = gBufferDepth.Load(int3(pixel, 0));
+  if (isBackgroundDepth(depth) || depth == opaqueDepth.Load(int3(pixel, 0))) discard;
+  const float4 worldPos = float4(worldPositionFromDepth(pixelUv(pixel), depth), 1.0);
+  GBufferSurface s = loadSurface(pixel);
+  const float3 V = normalize(frame.camera.xyz - worldPos.xyz);
+  // Glass is seen from either side (a window from inside, an open mesh's far
+  // face): shade the side facing the camera.
+  if (dot(s.geometricNormal, V) < 0.0) {
+    s.geometricNormal = -s.geometricNormal;
+    s.shadingNormal = -s.shadingNormal;
+    s.coatNormal = -s.coatNormal;
+  }
+  const BsdfSetup bsdf = setupBsdf(s, V, brdfLut);
+
+  float3 color = shadeDirect(s, worldPos, position.xy);
+  color += frame.ambientCount.rgb * s.baseColor * (1.0 - s.transmission);
+  const float3 worldRadiance =
+      frame.dome.scaleMips.rgb * domeIrradianceAt(s.shadingNormal) / domePi;
+  const ProbeRadiance probe = sampleProbe(s, V);
+  float3 transmitted = float3(0.0);
+  if (s.transmission > 0.0)
+    transmitted = transmittedRadiance(s, worldPos.xyz, V, pixel, depth);
+  color += evaluateAmbient(bsdf, probe.specular, probe.coat, transmitted, worldRadiance, 1.0);
+
+  FragmentOutput output;
+  output.color = float4(color, 1.0);
+  output.depth = frame.settings.x != 0.0 ? 1.0 - depth : depth;
+  return output;
 }
 
 [shader("fragment")]
@@ -550,11 +679,6 @@ float4 fragmentDirect(FragmentInput input, float4 position : SV_Position) : SV_T
   return float4(
       shadeDirect(surfacePosition(int2(position.xy)), position.xy), 1.0);
 }
-
-struct FragmentOutput {
-  float4 color : SV_Target;
-  float depth : SV_Depth;
-};
 
 [shader("fragment")]
 FragmentOutput fragmentMain(FragmentInput input, float4 position : SV_Position) {

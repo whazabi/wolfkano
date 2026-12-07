@@ -62,6 +62,10 @@ inline constexpr uint32_t kMaterialFlagGeneratedParams = 1u << 0;
 // ShadowMasked: the material may be partly transparent (MaterialInstance::
 // masked), so shadow maps evaluate its opacity instead of drawing it opaque.
 inline constexpr uint32_t kMaterialFlagShadowMasked = 1u << 1;
+// Transmissive: the material may transmit light (MaterialInstance::
+// transmissive). Its draws leave the opaque G-buffer pass and are drawn after
+// opaque lighting, over a copy of the lit scene they refract.
+inline constexpr uint32_t kMaterialFlagTransmissive = 1u << 2;
 struct MaterialHeader {
   glm::vec4 baseColor{1};  // rgb; a: opacity
   glm::vec4 emission{0};   // rgb; a: metallic

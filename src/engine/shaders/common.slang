@@ -75,6 +75,7 @@ struct IndirectDrawDataAndMeshData {
 // flags: kMaterialFlag* in MeshData.h.
 static const uint MATERIAL_FLAG_GENERATED_PARAMS = 1u << 0;
 static const uint MATERIAL_FLAG_SHADOW_MASKED = 1u << 1;
+static const uint MATERIAL_FLAG_TRANSMISSIVE = 1u << 2;
 struct MaterialHeader {
   float4 baseColor;  // rgb; a: opacity
   float4 emission;   // rgb; a: metallic

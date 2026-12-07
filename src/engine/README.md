@@ -80,11 +80,20 @@ resolves.
 Direct and image-based lighting share one surface model, `bsdf.slang`: a GGX
 coat over Charlie sheen over a metal/dielectric base (GGX specular with
 height-correlated Smith visibility and specular color, Lambert diffuse,
-thin-walled transmission). Transmission sees the world probe straight
-through the surface, blurred by roughness, and passes lights from behind
-through a GGX lobe of the base roughness around the view ray's continuation
-(the light mirrored to the front, as glTF's thin-walled transmission). Scene
-geometry behind a transmissive surface is not visible through it. Layers pass on what
+transmission). Transmissive materials (`MaterialInstance::transmissive`,
+header flag `kMaterialFlagTransmissive`) get bins of their own, which the
+G-buffer pass skips. After the opaque composite, the frame copies the lit scene
+(with mips) and its depth, draws the transmissive bins into the G-buffer over
+the opaque surfaces, draws their farthest depth (positions only, for the
+thickness), and shades them with `lighting.slang`'s `fragmentTransmission`.
+Thin-walled surfaces show the scene straight behind them. Solid ones refract
+the view ray in and out (Filament's solid-sphere approximation, IOR from the
+specular F0). Roughness blurs through the copy's mips, and the dome probe covers
+rays that leave the screen. Lights behind a transmissive surface pass through a GGX
+lobe of the base roughness around the view ray's continuation (the light
+mirrored to the front, as glTF's thin-walled transmission). One transmissive
+layer refracts only the opaque scene: glass behind glass is not seen through
+glass. Layers pass on what
 the layer above leaves of its directional albedo, and specular lobes carry
 Fdez-Agüera's multiple-scattering energy compensation, so white materials
 reflect all the energy of a uniform environment. The directional albedos come

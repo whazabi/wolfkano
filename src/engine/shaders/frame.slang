@@ -29,6 +29,8 @@ struct Frame {
     // X: temporal noise index, which changes every TAA frame. YZ: the
     // G-buffer's TAA jitter in NDC.
     float4 noise;
+    // Camera-relative world space to clip space, unjittered.
+    column_major float4x4 viewRotationProjection;
 };
 #ifndef FRAME_BINDING
 #define FRAME_BINDING 7
@@ -52,6 +54,18 @@ float3 worldPositionFromDepth(float2 uv, float depth) {
   float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) - frame.noise.yz;
   float4 p = mul(frame.inverseViewRotationProjection, float4(ndc, depth, 1.0));
   return frame.camera.xyz + p.xyz / p.w;
+}
+
+// Pixel UV in [0, 1] of a camera-relative clip position: the inverse of
+// worldPositionFromDepth's mapping, with the G-buffer's jitter added back.
+float2 uvFromClip(float4 clip) {
+  const float2 ndc = clip.xy / clip.w + frame.noise.yz;
+  return float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+}
+
+// Clip position of a world point (w = 1) or of a direction toward infinity (w = 0).
+float4 clipFromWorld(float3 p, float w) {
+  return mul(frame.viewRotationProjection, float4(w != 0.0 ? p - frame.camera.xyz : p, w));
 }
 
 // How far worldPositionFromDepth may be from the rasterized surface: the

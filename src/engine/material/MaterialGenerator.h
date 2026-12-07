@@ -55,6 +55,11 @@ struct MaterialInstance {
   // connected or not at its opaque default. Shadow maps evaluate the
   // opacity of masked materials and draw the others opaque.
   bool masked = false;
+  // The surface may transmit light: a transmission input (transmission,
+  // transmission_weight) of it or of a mixed surface is connected or above
+  // zero. Transmissive materials are drawn after opaque lighting, over the lit
+  // scene behind them.
+  bool transmissive = false;
 };
 
 // Primvar names read from the vertex slots: common UV set and color names.

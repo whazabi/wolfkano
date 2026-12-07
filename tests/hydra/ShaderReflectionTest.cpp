@@ -253,8 +253,8 @@ int main(int argc, char** argv) {
     // Lighting keeps every declared binding: both pipelines share writes.
     const ShaderInterface* stages[] = {&at("lighting.slang:fragmentDirect")};
     const auto layout = whzcore::buildLayout(stages, {{}, true}, "lighting direct");
-    Check(layout.sets.size() == 1 && layout.sets[0].bindings.size() == 16,
-          "lighting keeps all 16 bindings, got " +
+    Check(layout.sets.size() == 1 && layout.sets[0].bindings.size() == 19,
+          "lighting keeps all 19 bindings, got " +
               std::to_string(layout.sets.empty() ? 0 : layout.sets[0].bindings.size()));
   }
 
@@ -364,7 +364,7 @@ int main(int argc, char** argv) {
                 {FIELD(FrameData, view), FIELD(FrameData, camera), FIELD(FrameData, settings),
                  FIELD(FrameData, ambientCount), FIELD(FrameData, lights),
                  FIELD(FrameData, inverseViewRotationProjection), FIELD(FrameData, dome),
-                 FIELD(FrameData, noise)});
+                 FIELD(FrameData, noise), FIELD(FrameData, viewRotationProjection)});
     CheckStruct("Frame.lights[]", FieldType(frame, "lights")->getElementTypeLayout(),
                 sizeof(FrameData::Light),
                 {FIELD(FrameData::Light, position), FIELD(FrameData::Light, direction),
